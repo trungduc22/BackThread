@@ -1,14 +1,17 @@
 # BackThread
 
+[![Release](https://img.shields.io/github/v/release/trungduc22/BackThread?include_prereleases&label=release&style=flat-square)](https://github.com/trungduc22/BackThread/releases/tag/v0.2.0-beta.1)
 [![CI](https://github.com/trungduc22/BackThread/actions/workflows/ci.yml/badge.svg)](https://github.com/trungduc22/BackThread/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square)](#developer-quick-start)
-[![Platforms: Windows x64 + iOS ARM64](https://img.shields.io/badge/platforms-Windows%2010%2F11%20x64%20%7C%20iOS%2012%E2%80%9315%2B%20ARM64-0078D4?style=flat-square)](#architecture--feature-maturity)
+[![Platforms: Windows x64 + iOS ARM64](https://img.shields.io/badge/platforms-Windows%2010%2F11%20x64%20%7C%20iOS%2012%E2%80%9315%2B%20ARM64-0078D4?style=flat-square)](#feature--branch-maturity)
 
 **Give an old iPhone (iOS 12–15) sitting in your drawer a second life on your Windows desk.** **BackThread** pairs a Windows 10/11 PC (`.NET 10`, WinUI 3) with an older iPhone (`ARM64`, Objective-C / C11) over **Apple USB (`usbmux`)** or **pinned Wi-Fi LAN TLS** for live 48 kHz WASAPI audio routing, independent External PiP video handoff, top-bar desktop notifications, Spotify/YouTube media integration, and bounded file/hash offload jobs.
 
-> **Current Maturity (`0.2.0` pre-release / `0` published GitHub Releases):**
-> BackThread is under active development across `master` and open feature PRs. Its 3-OS CI (`ubuntu-latest`, `windows-latest`, `macos-latest`) builds `BackThread.Desktop.sln` (`.NET 10`, WinUI 3 on `NativeShellKit`), runs `.NET`, `C11` (ASan/UBSan), and `Python` automated suites, smoke-tests `BackThread.Daemon`, and compiles `BackThread-iOS15.ipa`. Historical physical iPhone 6 (`iOS 12.5.8`) USB hardware runs passed up through `0.1.2`/`6c2fb35`, whereas `.NET 10` desktop WinUI UI, Wi-Fi LAN TLS, MSIX `UserNotificationListener`, and iOS 15 physical device playback await live desktop/hardware execution.
+> **Try It in 30 Seconds ([`v0.2.0-beta.1` Pre-Release](https://github.com/trungduc22/BackThread/releases/tag/v0.2.0-beta.1)):**
+> Download **`BackThread-Windows-x64.zip`** (self-contained, no `.NET` SDK needed), extract it, and run **`BackThread.Daemon.exe`** + **`BackThread.App.exe`**. An unsigned `BackThread-iOS15.ipa` (compiled & Mach-O validated on `macos-latest` CI) and `SHA256SUMS.txt` are included in the same release.
+>
+> *Maturity note:* 3-OS CI (`ubuntu-latest`, `windows-latest`, `macos-latest`), `BackThread.Daemon --smoke-test`, and live Windows WinUI 3 GUI execution pass. Historical USB hardware runs passed on iPhone 6 (`iOS 12.5.8`) through `0.1.2`; recent `.NET 10` Wi-Fi LAN TLS, MSIX `UserNotificationListener`, and physical iOS 15 playback still await live device QA.
 
 ---
 
