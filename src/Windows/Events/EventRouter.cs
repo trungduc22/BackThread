@@ -51,11 +51,29 @@ public sealed class EventRouter
         lock (gate)
         {
             if (BlockedSources.Contains(e.Source)) return null;
-            foreach (var id in seen.Where(p => p.Value <= time).Select(p => p.Key).ToArray()) seen.Remove(id);
-            if (seen.ContainsKey(e.Id)) return null;
+            if (seen.TryGetValue(e.Id, out DateTimeOffset existingExpiry) && existingExpiry > time) return null;
+            if (seen.Count >= 64)
+            {
+                List<string>? expired = null;
+                foreach (var pair in seen)
+                {
+                    if (pair.Value <= time)
+                        (expired ??= []).Add(pair.Key);
+                }
+                if (expired is not null)
+                {
+                    foreach (var id in expired)
+                        seen.Remove(id);
+                }
+            }
             if (time - window >= TimeSpan.FromSeconds(1)) { window = time; inWindow = 0; }
             if (++inWindow > 10) return null;
-            if (seen.Count >= 256) seen.Remove(seen.Keys.First());
+            if (seen.Count >= 256)
+            {
+                using var enumerator = seen.Keys.GetEnumerator();
+                if (enumerator.MoveNext())
+                    seen.Remove(enumerator.Current);
+            }
             seen[e.Id] = e.ExpiresUtc;
             e = e with
             {
