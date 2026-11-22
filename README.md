@@ -1,6 +1,6 @@
 # BackThread
 
-[![Release](https://img.shields.io/github/v/release/trungduc22/BackThread?include_prereleases&label=release&style=flat-square)](https://github.com/trungduc22/BackThread/releases/tag/v0.2.0-beta.1)
+[![Release](https://img.shields.io/github/v/release/trungduc22/BackThread?include_prereleases&label=release&style=flat-square)](https://github.com/trungduc22/BackThread/releases/tag/v0.2.0-beta.2)
 [![CI](https://github.com/trungduc22/BackThread/actions/workflows/ci.yml/badge.svg)](https://github.com/trungduc22/BackThread/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square)](#developer-quick-start)
@@ -8,10 +8,10 @@
 
 **Give an old iPhone (iOS 12–18) sitting in your drawer a second life on your Windows desk.** **BackThread** pairs a Windows 10/11 PC (`.NET 10`, WinUI 3) with an iPhone (`ARM64`, Objective-C / C11 — `.ipa`, TrollStore `.tipa`, rootful & rootless `.deb`) over **Apple USB (`usbmux`)** or **pinned Wi-Fi LAN TLS** for live 48 kHz WASAPI audio routing, Spotify-TV-style ambient media controls, independent External PiP video handoff, top-bar desktop notifications, and bounded file/hash offload jobs.
 
-> **Try It in 30 Seconds ([`v0.2.0-beta.1` Pre-Release](https://github.com/trungduc22/BackThread/releases/tag/v0.2.0-beta.1)):**
-> Download **`BackThread-Windows-x64.zip`** (self-contained, no `.NET` SDK needed), extract it, and run **`BackThread.Daemon.exe`** + **`BackThread.App.exe`**. An unsigned `BackThread-iOS15.ipa` (compiled & Mach-O validated on `macos-latest` CI) and `SHA256SUMS.txt` are included in the same release.
+> **Try It in 30 Seconds ([`v0.2.0-beta.2` Pre-Release](https://github.com/trungduc22/BackThread/releases/tag/v0.2.0-beta.2)):**
+> Download **`BackThread-Windows-x64.zip`** (self-contained, no `.NET` SDK needed), extract it, and run **`BackThread.Daemon.exe`** + **`BackThread.App.exe`**. Ready-to-install iOS 13–18 packages (**`.ipa`**, TrollStore **`.tipa`**, **rootful `.deb`**, and **rootless `.deb`**) plus `SHA256SUMS.txt` are included in the same release.
 >
-> *Maturity note:* 3-OS CI (`ubuntu-latest`, `windows-latest`, `macos-latest`), `BackThread.Daemon --smoke-test`, and live Windows WinUI 3 GUI execution pass. Historical USB hardware runs passed on iPhone 6 (`iOS 12.5.8`) through `0.1.2`; recent `.NET 10` Wi-Fi LAN TLS, MSIX `UserNotificationListener`, and physical iOS 15 playback still await live device QA.
+> *Maturity note:* 3-OS CI (`ubuntu-latest`, `windows-latest`, `macos-latest` compiling & ad-hoc signing `arm64` iOS 13–18), `51/51` `.NET` tests, `C11` ASan/UBSan palette/protocol tests, `BackThread.Daemon --smoke-test`, and live Windows Spotify-TV WinUI 3 GUI execution pass. Historical USB hardware runs passed on iPhone 6 (`iOS 12.5.8`) through `0.1.2`; live physical iOS 13–18 device QA for the new `.ipa`/`.tipa`/`.deb` packages is pending.
 
 ---
 
