@@ -12,10 +12,18 @@
 
 ---
 
-## Architecture & Visual Preview
+## Screenshots & Architecture
+
+### Windows Desktop Dashboard (WinUI 3 · Live Capture)
+
+| Media, WASAPI Audio Routing & Per-App Mixer | Live Overview & Daemon IPC |
+| :---: | :---: |
+| ![BackThread Windows Media & Audio](docs/images/desktop-media-audio.png) | ![BackThread Windows Overview](docs/images/desktop-overview.png) |
+
+### System Architecture & iOS UI Layout
 
 ![BackThread Architecture Diagram](docs/images/hybrid-media-architecture.png)
-*System architecture diagram (`docs/images/hybrid-media-architecture.png`). Note: the iOS screen previews below are rendered UIKit design mockups (`BTTheme`), not live hardware photos.*
+*System architecture diagram (`docs/images/hybrid-media-architecture.png`). Note: the iOS Now Playing preview below is a rendered UIKit design mockup (`BTTheme`), not a live hardware photo.*
 
 ![BackThread Now Playing & 3-Mode Audio Mockup](docs/images/ui-now-playing-mode-a.png)
 
