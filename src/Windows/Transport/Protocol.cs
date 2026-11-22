@@ -50,16 +50,28 @@ public static class Wire
     }
     public static async ValueTask<Frame> ReadAsync(Stream stream, CancellationToken ct)
     {
-        byte[] h = new byte[HeaderSize];
-        await stream.ReadExactlyAsync(h, ct);
-        if (BinaryPrimitives.ReadUInt32LittleEndian(h.AsSpan(4)) != Magic || BinaryPrimitives.ReadUInt16LittleEndian(h.AsSpan(8)) != Version)
-            throw new InvalidDataException("Unsupported BackThread protocol");
-        var channel = (LogicalChannel)BinaryPrimitives.ReadUInt16LittleEndian(h.AsSpan(10));
-        uint size = BinaryPrimitives.ReadUInt32LittleEndian(h);
-        if (size > Limit(channel)) throw new InvalidDataException("Frame too large");
+        byte[] h = ArrayPool<byte>.Shared.Rent(HeaderSize);
+        LogicalChannel channel;
+        uint size, seq;
+        ulong ts;
+        try
+        {
+            await stream.ReadExactlyAsync(h.AsMemory(0, HeaderSize), ct);
+            if (BinaryPrimitives.ReadUInt32LittleEndian(h.AsSpan(4, 4)) != Magic || BinaryPrimitives.ReadUInt16LittleEndian(h.AsSpan(8, 2)) != Version)
+                throw new InvalidDataException("Unsupported BackThread protocol");
+            channel = (LogicalChannel)BinaryPrimitives.ReadUInt16LittleEndian(h.AsSpan(10, 2));
+            size = BinaryPrimitives.ReadUInt32LittleEndian(h.AsSpan(0, 4));
+            if (size > Limit(channel)) throw new InvalidDataException("Frame too large");
+            seq = BinaryPrimitives.ReadUInt32LittleEndian(h.AsSpan(12, 4));
+            ts = BinaryPrimitives.ReadUInt64LittleEndian(h.AsSpan(16, 8));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(h);
+        }
         byte[] payload = new byte[checked((int)size)];
         await stream.ReadExactlyAsync(payload, ct);
-        return new(channel, BinaryPrimitives.ReadUInt32LittleEndian(h.AsSpan(12)), BinaryPrimitives.ReadUInt64LittleEndian(h.AsSpan(16)), payload);
+        return new(channel, seq, ts, payload);
     }
     public static async ValueTask WriteAsync(Stream stream, Frame frame, CancellationToken ct)
     {

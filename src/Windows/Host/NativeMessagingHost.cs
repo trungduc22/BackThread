@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Net.Http.Headers;
 using System.Text;
@@ -29,34 +30,45 @@ public static class NativeMessagingHost
         };
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
 
-        while (!ct.IsCancellationRequested)
+        byte[] lenBuf = ArrayPool<byte>.Shared.Rent(4);
+        try
         {
-            byte[] lenBuf = new byte[4];
-            int headerRead = await ReadExactAsync(input, lenBuf, ct);
-            if (headerRead == 0) break;
-            if (headerRead < 4) return 1;
-            int length = BinaryPrimitives.ReadInt32LittleEndian(lenBuf);
-            if (length <= 0 || length > MaxMessageBytes)
+            while (!ct.IsCancellationRequested)
             {
-                await WriteNativeMessageAsync(output, new { ok = false, error = "Invalid native message size" }, ct);
-                return 1;
-            }
-            byte[] msgBytes = new byte[length];
-            if (await ReadExactAsync(input, msgBytes, ct) != length) return 1;
+                int headerRead = await ReadExactAsync(input, lenBuf.AsMemory(0, 4), ct);
+                if (headerRead == 0) break;
+                if (headerRead < 4) return 1;
+                int length = BinaryPrimitives.ReadInt32LittleEndian(lenBuf.AsSpan(0, 4));
+                if (length <= 0 || length > MaxMessageBytes)
+                {
+                    await WriteNativeMessageAsync(output, new { ok = false, error = "Invalid native message size" }, ct);
+                    return 1;
+                }
 
-            object reply;
-            try
-            {
-                using var doc = JsonDocument.Parse(msgBytes);
-                reply = await DispatchAsync(doc.RootElement, http, ct);
+                byte[] msgBytes = ArrayPool<byte>.Shared.Rent(length);
+                object reply;
+                try
+                {
+                    if (await ReadExactAsync(input, msgBytes.AsMemory(0, length), ct) != length) return 1;
+                    using var doc = JsonDocument.Parse(msgBytes.AsMemory(0, length));
+                    reply = await DispatchAsync(doc.RootElement, http, ct);
+                }
+                catch (Exception ex) when (ex is JsonException or IOException or HttpRequestException or TaskCanceledException)
+                {
+                    reply = new { ok = false, error = ex.Message };
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(msgBytes);
+                }
+                await WriteNativeMessageAsync(output, reply, ct);
             }
-            catch (Exception ex) when (ex is JsonException or IOException or HttpRequestException or TaskCanceledException)
-            {
-                reply = new { ok = false, error = ex.Message };
-            }
-            await WriteNativeMessageAsync(output, reply, ct);
+            return 0;
         }
-        return 0;
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(lenBuf);
+        }
     }
 
     public static async Task<object> DispatchAsync(JsonElement request, HttpClient http, CancellationToken ct)
@@ -98,12 +110,12 @@ public static class NativeMessagingHost
         await output.FlushAsync(ct);
     }
 
-    private static async Task<int> ReadExactAsync(Stream stream, byte[] buffer, CancellationToken ct)
+    private static async Task<int> ReadExactAsync(Stream stream, Memory<byte> buffer, CancellationToken ct)
     {
         int offset = 0;
         while (offset < buffer.Length)
         {
-            int n = await stream.ReadAsync(buffer.AsMemory(offset), ct);
+            int n = await stream.ReadAsync(buffer[offset..], ct);
             if (n == 0) return offset;
             offset += n;
         }

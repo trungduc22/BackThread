@@ -124,6 +124,14 @@ public sealed class LoopbackBridge
 
         int framesPerPacket = packetMs * 48; // 480 for 10ms, 960 for 20ms
         int bytesPerPacket = framesPerPacket * PcmRing.BytesPerSample;
+        // Connection bounds audio queue to 8 frames (DropOldest); a 16-slot buffer ring prevents any aliasing with zero per-frame allocations.
+        byte[][]? pcmPool = null;
+        if (!fixture)
+        {
+            pcmPool = new byte[16][];
+            for (int i = 0; i < pcmPool.Length; i++) pcmPool[i] = new byte[bytesPerPacket];
+        }
+        int poolIndex = 0;
         long sample = 0;
         long epoch = Stopwatch.GetTimestamp();
         double nextMs = 0;
@@ -184,9 +192,15 @@ public sealed class LoopbackBridge
                 int burst = 0;
                 do
                 {
-                    byte[] pcm = fixture ? PcmRing.Sine(sample, framesPerPacket) : new byte[bytesPerPacket];
-                    if (!fixture)
+                    byte[] pcm;
+                    if (fixture)
                     {
+                        pcm = PcmRing.Sine(sample, framesPerPacket);
+                    }
+                    else
+                    {
+                        pcm = pcmPool![poolIndex];
+                        poolIndex = (poolIndex + 1) & 15;
                         if (Ring.Count > 0 && Environment.TickCount64 - Interlocked.Read(ref lastCapture) > 150) Ring.Clear();
                         Ring.Read(pcm);
                     }

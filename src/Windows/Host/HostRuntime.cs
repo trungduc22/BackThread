@@ -857,7 +857,17 @@ public sealed class HostRuntime : IDisposable
 
     private async Task MediaLoopAsync(Connection c, CancellationToken ct)
     {
-        string? lastFingerprint = null;
+        bool hasLastSnapshot = false;
+        PlaybackOwner lastOwner = default;
+        PlaybackMode lastMode = default;
+        long lastGen = 0;
+        string? lastProvider = null;
+        string? lastSnapSource = null;
+        string? lastSnapTitle = null;
+        string? lastSnapArtist = null;
+        string? lastSnapState = null;
+        int lastSnapPosSec = 0;
+
         while (!ct.IsCancellationRequested)
         {
             try
@@ -879,10 +889,32 @@ public sealed class HostRuntime : IDisposable
                 if (!Router.ShouldSuppressWindowsMediaPush)
                 {
                     var current = Router.CurrentState;
-                    string fp = $"{current.Owner}|{current.Mode}|{current.Generation}|{current.Provider}|{snap?.Source}|{snap?.Title}|{snap?.Artist}|{snap?.State}|{(int)(snap?.PositionSeconds ?? 0)}";
-                    if (config.Transport == "localhost" || !string.Equals(fp, lastFingerprint, StringComparison.Ordinal))
+                    int posSec = (int)(snap?.PositionSeconds ?? 0);
+                    bool changed = !hasLastSnapshot
+                        || config.Transport == "localhost"
+                        || current.Owner != lastOwner
+                        || current.Mode != lastMode
+                        || current.Generation != lastGen
+                        || !string.Equals(current.Provider, lastProvider, StringComparison.Ordinal)
+                        || !string.Equals(snap?.Source, lastSnapSource, StringComparison.Ordinal)
+                        || !string.Equals(snap?.Title, lastSnapTitle, StringComparison.Ordinal)
+                        || !string.Equals(snap?.Artist, lastSnapArtist, StringComparison.Ordinal)
+                        || !string.Equals(snap?.State, lastSnapState, StringComparison.Ordinal)
+                        || posSec != lastSnapPosSec;
+
+                    if (changed)
                     {
-                        lastFingerprint = fp;
+                        hasLastSnapshot = true;
+                        lastOwner = current.Owner;
+                        lastMode = current.Mode;
+                        lastGen = current.Generation;
+                        lastProvider = current.Provider;
+                        lastSnapSource = snap?.Source;
+                        lastSnapTitle = snap?.Title;
+                        lastSnapArtist = snap?.Artist;
+                        lastSnapState = snap?.State;
+                        lastSnapPosSec = posSec;
+
                         await c.SendAsync(LogicalChannel.Media, Message.Create("media.state", new
                         {
                             owner = current.Owner.ToString(),

@@ -96,6 +96,14 @@ public sealed class LocalApi(HostRuntime host, int port, byte[] key)
             protocolVersion = HiberDeskApi.ProtocolVersion,
             supportedOperations = HiberDeskApi.SupportedOperations
         });
+        application.MapGet("/v1/lopitan/capabilities", () => LopitanTaskAdapter.DescribeCapabilities(host));
+        application.MapPost("/v1/lopitan/execute", async (HttpContext c) =>
+            await LopitanTaskAdapter.ExecuteAsync(host, await Body<LopitanTaskAdapter.LopitanTaskRequestDto>(c), c.RequestAborted));
+        application.MapPost("/v1/lopitan/cancel", async (HttpContext c) =>
+        {
+            var b = await Body<LopitanCancelRequest>(c);
+            return await LopitanTaskAdapter.CancelAsync(host, b.TaskId, b.Generation, b.Reason, c.RequestAborted);
+        });
         application.MapGet("/v1/status", () => host.Status);
         application.MapGet("/v1/telemetry", () => host.LatestTelemetry);
         application.MapGet("/v1/lan/status", () => host.LanStatus);
@@ -293,4 +301,5 @@ public sealed class LocalApi(HostRuntime host, int port, byte[] key)
     private sealed record SeekRequest(double Seconds);
     private sealed record SpotifyTransferRequest(string DeviceId, bool? Play);
     private sealed record SpotifyQueueRequest(string Uri);
+    private sealed record LopitanCancelRequest(string TaskId, long Generation = 0, string? Reason = null);
 }
