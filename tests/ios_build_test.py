@@ -14,7 +14,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from ios_build_support import debian_rootless, macho, verify_adhoc, write_debian, write_ipa
+from ios_build_support import debian, debian_rootless, macho, verify_adhoc, write_debian, write_ipa, write_tipa
 
 BUILD = (ROOT / os.environ.get('BACKTHREAD_IOS_BUILD_DIR', 'artifacts/ios-build')).resolve()
 if not BUILD.is_relative_to(ROOT / 'artifacts') or BUILD == ROOT / 'artifacts':
@@ -77,7 +77,13 @@ class IosProfileAndPlistTests(unittest.TestCase):
             self.assertEqual('15.0.0', parsed['minimumOS'])
             self.assertEqual('chained fixups', parsed['linkMetadataFormat'])
 
-    def test_rootless_deb_and_deterministic_ipa(self):
+            ios13_bin = pathlib.Path(tmp) / 'ios13'
+            ios13_bin.write_bytes(self._synthetic_macho(13, 0x80000034))
+            parsed13 = macho(ios13_bin, profile='ios13')
+            self.assertEqual('13.0.0', parsed13['minimumOS'])
+            self.assertEqual('chained fixups', parsed13['linkMetadataFormat'])
+
+    def test_rootful_rootless_deb_and_deterministic_ipa_tipa(self):
         import zipfile
         with tempfile.TemporaryDirectory() as tmp:
             app = pathlib.Path(tmp) / 'BackThread.app'
@@ -93,6 +99,18 @@ class IosProfileAndPlistTests(unittest.TestCase):
             with zipfile.ZipFile(ipa1, 'r') as zf:
                 self.assertIn('Payload/BackThread.app/BackThread', zf.namelist())
                 self.assertIn('Payload/BackThread.app/Info.plist', zf.namelist())
+
+            tipa = pathlib.Path(tmp) / 'BackThread.tipa'
+            write_tipa(tipa, app, epoch=1700000000)
+            self.assertEqual(ipa1.read_bytes(), tipa.read_bytes())
+
+            deb_rootful = pathlib.Path(tmp) / 'rootful.deb'
+            debian(deb_rootful, (ROOT / 'src/iOS/control').read_bytes(), app, epoch=0)
+            rf_archive = members(deb_rootful)
+            with tarfile.open(fileobj=io.BytesIO(rf_archive['control.tar.gz'])) as tar:
+                self.assertIn('Architecture: iphoneos-arm\n', tar.extractfile('./control').read().decode())
+            with tarfile.open(fileobj=io.BytesIO(rf_archive['data.tar.gz'])) as tar:
+                self.assertIn('./Applications/BackThread.app/BackThread', set(tar.getnames()))
 
             deb = pathlib.Path(tmp) / 'rootless.deb'
             debian_rootless(deb, (ROOT / 'src/iOS/control').read_bytes(), app, epoch=0)

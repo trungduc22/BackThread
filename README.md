@@ -4,9 +4,9 @@
 [![CI](https://github.com/trungduc22/BackThread/actions/workflows/ci.yml/badge.svg)](https://github.com/trungduc22/BackThread/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square)](#developer-quick-start)
-[![Platforms: Windows x64 + iOS ARM64](https://img.shields.io/badge/platforms-Windows%2010%2F11%20x64%20%7C%20iOS%2012%E2%80%9315%2B%20ARM64-0078D4?style=flat-square)](#feature--branch-maturity)
+[![Platforms: Windows x64 + iOS 12–18 ARM64](https://img.shields.io/badge/platforms-Windows%2010%2F11%20x64%20%7C%20iOS%2012%E2%80%9318%20ARM64-0078D4?style=flat-square)](#ios-target--packaging-matrix)
 
-**Give an old iPhone (iOS 12–15) sitting in your drawer a second life on your Windows desk.** **BackThread** pairs a Windows 10/11 PC (`.NET 10`, WinUI 3) with an older iPhone (`ARM64`, Objective-C / C11) over **Apple USB (`usbmux`)** or **pinned Wi-Fi LAN TLS** for live 48 kHz WASAPI audio routing, independent External PiP video handoff, top-bar desktop notifications, Spotify/YouTube media integration, and bounded file/hash offload jobs.
+**Give an old iPhone (iOS 12–18) sitting in your drawer a second life on your Windows desk.** **BackThread** pairs a Windows 10/11 PC (`.NET 10`, WinUI 3) with an iPhone (`ARM64`, Objective-C / C11 — `.ipa`, TrollStore `.tipa`, rootful & rootless `.deb`) over **Apple USB (`usbmux`)** or **pinned Wi-Fi LAN TLS** for live 48 kHz WASAPI audio routing, Spotify-TV-style ambient media controls, independent External PiP video handoff, top-bar desktop notifications, and bounded file/hash offload jobs.
 
 > **Try It in 30 Seconds ([`v0.2.0-beta.1` Pre-Release](https://github.com/trungduc22/BackThread/releases/tag/v0.2.0-beta.1)):**
 > Download **`BackThread-Windows-x64.zip`** (self-contained, no `.NET` SDK needed), extract it, and run **`BackThread.Daemon.exe`** + **`BackThread.App.exe`**. An unsigned `BackThread-iOS15.ipa` (compiled & Mach-O validated on `macos-latest` CI) and `SHA256SUMS.txt` are included in the same release.
@@ -35,7 +35,7 @@
 - **Windows Daemon & Host Engine (`net10.0-windows10.0.19041.0`)**:
   - `BackThread.Host` + `BackThread.Tray`: Single user-session coordinator, 48 kHz `WASAPI` loopback (`LoopbackBridge`, `PcmRing`, `PerAppAudioMixer`, `WindowsEndpointAudio`), `LocalApi` loopback HTTP/SSE (`127.0.0.1:23452`), `MediaRouter`, `EventRouter`, Chromium Native Messaging host (`--native-messaging`), `AutomationRuleEngine`, `ChargeGuardService`, and bounded offload `JobScheduler` / `RemoteWorker`.
   - `BackThread.Daemon`: Headless background tray & coordinator process built on [`NativeShellKit`](https://github.com/trungduc22/NativeShellKit) (`0.2.0-alpha.4`) exposing HMAC-authenticated Named Pipe IPC (`--smoke-test` verifiable cross-platform).
-  - `BackThread.App`: On-demand WinUI 3 Fluent dashboard (Overview, Media & Audio, Devices & Pairing, Control Deck & Rules, Notifications & Integrations, Offload & Eco, Diagnostics & Settings) that exits cleanly when closed so idle UI RAM drops to zero while `BackThread.Daemon` stays resident.
+  - `BackThread.App`: On-demand WinUI 3 Spotify-TV media dashboard (live 2-color artwork ambient blend, smooth 1.0-second idle dim preserving blended colors, and slide-over `☰` hamburger drawer hiding Overview, Devices & Pairing, Offload & Eco, Deck & Rules, Notifications & Dev, and Diagnostics & Settings) that exits cleanly when closed so idle UI RAM drops to zero while `BackThread.Daemon` stays resident.
 - **iOS Companion (`ARM64`, Objective-C / C11)**:
   - `BackThread.app` (embeds `BTAgent`, `bt_wire.c`, `BTPcmRing.c`) and standalone `BackThread.Agent`.
   - `BTAudioReceiver` & `BTAudioSessionCoordinator`: `19,200 B` (`100 ms`) PCM ring buffer, `AudioQueue` playback, post-underrun auto re-priming (`_underrunStreak >= 2`), and 5 audio-focus arbitration policies.
@@ -71,12 +71,13 @@
 
 ## iOS Target & Packaging Matrix
 
-| Target Profile | Min OS | Build Route | Output Format | Verification Boundary |
+| Target Profile | Supported iOS | Build Route | Output Format | Verification Boundary |
 | --- | --- | --- | --- | --- |
-| **`ios15` Stock `.ipa`** | iOS 15.0 (`ARM64`) | GitHub Actions `macos-latest` (`xcrun -sdk iphoneos clang`) | `BackThread-iOS15.ipa` + `BackThread.Agent` | Compiled & Mach-O validated on `macos-latest` CI; physical iOS 15 execution pending device test |
-| **`ios12-universal` Stock `.ipa`** | iOS 12.0 (`ARM64`, SDK 12.4) | [`scripts/build-ios.py`](scripts/build-ios.py) (Zig `0.13.0` + LLD `23.1.5` + `rcodesign`) | `BackThread.ipa` + `BackThread.app` | Compiled cleanly & tested on physical iPhone 6 (`12.5.8`) at `0.1.2`/`6c2fb35`; recent `0.2.0` builds pending retest |
-| **Jailbroken `.deb` (`rootful`)** | iOS 12.0 (`iphoneos-arm`) | `scripts/build-ios.py` (`ios_build_support.write_debian`) | `app.backthread.companion_*.deb` | Standalone `/var/mobile` Agent historically denied (`Killed: 9`); embedded UIKit app was tested under user's AppSync 116.2 (`0.1.2`) |
-| **Jailbroken `.deb` (`rootless`)** | iOS 15.0+ (`iphoneos-arm64`) | PR #2 (`ios15` + `debian_rootless`) | `BackThread-iOS15-rootless.deb` *(on PR #2 branch)* | Packaged cleanly in PR #2 scripts; unexecuted on physical rootless iOS 15 hardware |
+| **Universal Sideload `.ipa`** | iOS 13–18 (`ARM64`) | GitHub Actions `macos-latest` (`xcrun -sdk iphoneos clang -miphoneos-version-min=13.0`) | `BackThread-iOS13-18.ipa` | Compiled, ad-hoc signed & Mach-O validated on `macos-latest` CI; physical iOS 13–18 device QA pending |
+| **TrollStore `.tipa`** | iOS 14.0–17.0 (`ARM64`) | GitHub Actions `macos-latest` (`codesign -s -` + `ios_build_support.write_tipa`) | `BackThread-TrollStore-iOS14-17.tipa` | Deterministic ad-hoc signed `.tipa` validated on `macos-latest` CI; physical TrollStore install QA pending |
+| **Rootful Jailbreak `.deb`** | iOS 13–14 (`iphoneos-arm`) | GitHub Actions `macos-latest` (`ios_build_support.debian`) | `BackThread-iOS13-14-rootful.deb` | Installs under `/Applications/BackThread.app` (Checkra1n / Unc0ver / Taurine / Odysseyra1n); CI-validated |
+| **Rootless Jailbreak `.deb`** | iOS 15–18 (`iphoneos-arm64`) | GitHub Actions `macos-latest` (`ios_build_support.debian_rootless`) | `BackThread-iOS15-18-rootless.deb` | Installs under `/var/jb/Applications/BackThread.app` (Dopamine / Palera1n rootless); CI-validated |
+| **`ios12-universal` Legacy `.ipa`** | iOS 12.0 (`ARM64`, SDK 12.4) | [`scripts/build-ios.py`](scripts/build-ios.py) (Zig `0.13.0` + LLD `23.1.5` + `rcodesign`) | `BackThread.ipa` | Historically tested on physical iPhone 6 (`12.5.8`) at `0.1.2`/`6c2fb35`; recent builds pending retest |
 
 > BackThread never bundles Apple SDKs, bypasses AMFI/trustcache, or installs OS tweaks. Ad-hoc `.ipa` builds require user-owned sideloading or provisioning credentials on stock iOS.
 

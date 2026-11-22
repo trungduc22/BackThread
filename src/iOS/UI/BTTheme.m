@@ -148,4 +148,115 @@
     return @"Windows Host Active";
 }
 
++ (UIImage *)glyphNamed:(NSString *)name size:(CGFloat)size {
+    CGSize canvas = CGSizeMake(size, size);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:canvas format:fmt];
+    UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef c = ctx.CGContext;
+        [[UIColor whiteColor] setFill];
+        [[UIColor whiteColor] setStroke];
+        CGFloat s = size;
+        CGFloat lw = MAX(1.8, s * 0.095);
+        CGContextSetLineWidth(c, lw);
+        CGContextSetLineCap(c, kCGLineCapRound);
+        CGContextSetLineJoin(c, kCGLineJoinRound);
+
+        if ([name isEqualToString:@"menu"]) {
+            CGFloat x1 = s * 0.16, x2 = s * 0.84;
+            CGFloat ys[3] = { s * 0.27, s * 0.50, s * 0.73 };
+            for (int i = 0; i < 3; i++) {
+                CGContextMoveToPoint(c, x1, ys[i]);
+                CGContextAddLineToPoint(c, x2, ys[i]);
+            }
+            CGContextStrokePath(c);
+        } else if ([name isEqualToString:@"play"]) {
+            UIBezierPath *p = [UIBezierPath bezierPath];
+            [p moveToPoint:CGPointMake(s * 0.30, s * 0.18)];
+            [p addLineToPoint:CGPointMake(s * 0.82, s * 0.50)];
+            [p addLineToPoint:CGPointMake(s * 0.30, s * 0.82)];
+            [p closePath];
+            [p fill];
+        } else if ([name isEqualToString:@"pause"]) {
+            CGFloat w = s * 0.18, h = s * 0.62, y = s * 0.19;
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(s * 0.24, y, w, h) cornerRadius:w * 0.35] fill];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(s * 0.58, y, w, h) cornerRadius:w * 0.35] fill];
+        } else if ([name isEqualToString:@"previous"]) {
+            CGFloat bw = s * 0.11, h = s * 0.54, y = s * 0.23;
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(s * 0.18, y, bw, h) cornerRadius:bw * 0.4] fill];
+            UIBezierPath *p = [UIBezierPath bezierPath];
+            [p moveToPoint:CGPointMake(s * 0.80, s * 0.22)];
+            [p addLineToPoint:CGPointMake(s * 0.36, s * 0.50)];
+            [p addLineToPoint:CGPointMake(s * 0.80, s * 0.78)];
+            [p closePath];
+            [p fill];
+        } else if ([name isEqualToString:@"next"]) {
+            CGFloat bw = s * 0.11, h = s * 0.54, y = s * 0.23;
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(s * 0.71, y, bw, h) cornerRadius:bw * 0.4] fill];
+            UIBezierPath *p = [UIBezierPath bezierPath];
+            [p moveToPoint:CGPointMake(s * 0.20, s * 0.22)];
+            [p addLineToPoint:CGPointMake(s * 0.64, s * 0.50)];
+            [p addLineToPoint:CGPointMake(s * 0.20, s * 0.78)];
+            [p closePath];
+            [p fill];
+        } else if ([name isEqualToString:@"close"]) {
+            CGContextMoveToPoint(c, s * 0.24, s * 0.24);
+            CGContextAddLineToPoint(c, s * 0.76, s * 0.76);
+            CGContextMoveToPoint(c, s * 0.76, s * 0.24);
+            CGContextAddLineToPoint(c, s * 0.24, s * 0.76);
+            CGContextStrokePath(c);
+        } else if ([name isEqualToString:@"music"]) {
+            CGContextMoveToPoint(c, s * 0.36, s * 0.68);
+            CGContextAddLineToPoint(c, s * 0.36, s * 0.26);
+            CGContextAddLineToPoint(c, s * 0.76, s * 0.20);
+            CGContextAddLineToPoint(c, s * 0.76, s * 0.60);
+            CGContextStrokePath(c);
+            CGContextFillEllipseInRect(c, CGRectMake(s * 0.20, s * 0.60, s * 0.20, s * 0.17));
+            CGContextFillEllipseInRect(c, CGRectMake(s * 0.60, s * 0.52, s * 0.20, s * 0.17));
+        } else if ([name isEqualToString:@"hub"]) {
+            CGFloat g = s * 0.18, b = s * 0.26;
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(g, g, b, b) cornerRadius:3] stroke];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(s - g - b, g, b, b) cornerRadius:3] stroke];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(g, s - g - b, b, b) cornerRadius:3] stroke];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(s - g - b, s - g - b, b, b) cornerRadius:3] stroke];
+        } else if ([name isEqualToString:@"pip"]) {
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(s * 0.14, s * 0.22, s * 0.72, s * 0.56) cornerRadius:4] stroke];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(s * 0.48, s * 0.46, s * 0.30, s * 0.24) cornerRadius:2.5] fill];
+        } else if ([name isEqualToString:@"actions"]) {
+            UIBezierPath *p = [UIBezierPath bezierPath];
+            [p moveToPoint:CGPointMake(s * 0.56, s * 0.14)];
+            [p addLineToPoint:CGPointMake(s * 0.24, s * 0.54)];
+            [p addLineToPoint:CGPointMake(s * 0.50, s * 0.54)];
+            [p addLineToPoint:CGPointMake(s * 0.42, s * 0.86)];
+            [p addLineToPoint:CGPointMake(s * 0.76, s * 0.44)];
+            [p addLineToPoint:CGPointMake(s * 0.50, s * 0.44)];
+            [p closePath];
+            [p fill];
+        } else if ([name isEqualToString:@"worker"]) {
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(s * 0.26, s * 0.26, s * 0.48, s * 0.48) cornerRadius:4] stroke];
+            CGFloat m = s * 0.50;
+            CGContextMoveToPoint(c, m, s * 0.12); CGContextAddLineToPoint(c, m, s * 0.24);
+            CGContextMoveToPoint(c, m, s * 0.76); CGContextAddLineToPoint(c, m, s * 0.88);
+            CGContextMoveToPoint(c, s * 0.12, m); CGContextAddLineToPoint(c, s * 0.24, m);
+            CGContextMoveToPoint(c, s * 0.76, m); CGContextAddLineToPoint(c, s * 0.88, m);
+            CGContextStrokePath(c);
+        } else if ([name isEqualToString:@"bell"]) {
+            UIBezierPath *p = [UIBezierPath bezierPath];
+            [p moveToPoint:CGPointMake(s * 0.24, s * 0.68)];
+            [p addLineToPoint:CGPointMake(s * 0.76, s * 0.68)];
+            [p addCurveToPoint:CGPointMake(s * 0.50, s * 0.18) controlPoint1:CGPointMake(s * 0.70, s * 0.44) controlPoint2:CGPointMake(s * 0.68, s * 0.18)];
+            [p addCurveToPoint:CGPointMake(s * 0.24, s * 0.68) controlPoint1:CGPointMake(s * 0.32, s * 0.18) controlPoint2:CGPointMake(s * 0.30, s * 0.44)];
+            [p stroke];
+            CGContextFillEllipseInRect(c, CGRectMake(s * 0.43, s * 0.74, s * 0.14, s * 0.10));
+        } else {
+            /* settings / gear ring */
+            CGContextAddEllipseInRect(c, CGRectMake(s * 0.24, s * 0.24, s * 0.52, s * 0.52));
+            CGContextStrokePath(c);
+            CGContextFillEllipseInRect(c, CGRectMake(s * 0.41, s * 0.41, s * 0.18, s * 0.18));
+        }
+    }];
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
 @end

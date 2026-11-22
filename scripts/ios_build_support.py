@@ -77,6 +77,11 @@ def macho(path, profile='ios12-universal'):
                 raise ValueError('Executable must target iOS 12.0 or 15.0 for ios15 profile')
             if result.get('linkMetadataFormat') not in ('chained fixups', 'legacy dyld info'):
                 raise ValueError('Missing dyld link metadata')
+        elif profile == 'ios13':
+            if result.get('minimumOS') not in ('12.0.0', '13.0.0', '14.0.0', '15.0.0'):
+                raise ValueError('Executable must target iOS 12.0..15.0 for ios13 universal profile')
+            if result.get('linkMetadataFormat') not in ('chained fixups', 'legacy dyld info'):
+                raise ValueError('Missing dyld link metadata')
         else:
             raise ValueError(f'Unknown profile: {profile}')
     return result
@@ -225,4 +230,17 @@ def write_ipa(path, app, epoch=0):
             info.external_attr = (0o100000 | mode) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             zf.writestr(info, file_path.read_bytes())
+
+
+def write_tipa(path, app, epoch=0, require_signed=False):
+    """Build a deterministic TrollStore .tipa (Payload/BackThread.app) archive."""
+    app_path = pathlib.Path(app)
+    binary = app_path / 'BackThread'
+    if not binary.is_file():
+        raise ValueError('BackThread executable missing from app bundle')
+    if require_signed:
+        info = macho(binary, profile='ios13')
+        if not info.get('signed'):
+            raise ValueError('TrollStore .tipa requires an ad-hoc signed ARM64 Mach-O binary')
+    write_ipa(path, app_path, epoch=epoch)
 
