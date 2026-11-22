@@ -92,60 +92,77 @@ jobs:
       - name: Checkout BackThread
         uses: actions/checkout@v4
 
-      - name: Compile and package BackThread iOS 15 arm64 (.ipa + Agent)
+      - name: Compile and package BackThread iOS 13–18 arm64 (.ipa, TrollStore .tipa, rootful & rootless .deb)
         run: |
           set -euo pipefail
-          mkdir -p artifacts/ios15/Payload/BackThread.app artifacts/ios15/obj
-          INC="-Isrc/Shared/Protocol -Isrc/iOS/Transport -Isrc/iOS/AudioReceiver -Isrc/iOS/Media -Isrc/iOS/Worker -Isrc/iOS/Agent -Isrc/iOS/UI"
-          CFLAGS="-arch arm64 -miphoneos-version-min=15.0 -O2 -Wall -Wextra -Werror -Werror=unguarded-availability-new -fobjc-arc -fblocks $INC"
+          mkdir -p artifacts/ios/Payload/BackThread.app artifacts/ios/obj
+          INC="-Isrc/Shared/Protocol -Isrc/Shared/UI -Isrc/iOS/Transport -Isrc/iOS/AudioReceiver -Isrc/iOS/Media -Isrc/iOS/Worker -Isrc/iOS/Agent -Isrc/iOS/UI"
+          CFLAGS="-arch arm64 -miphoneos-version-min=13.0 -O2 -Wall -Wextra -Werror -Werror=unguarded-availability-new -fobjc-arc -fblocks $INC"
           C_SRCS="src/Shared/Protocol/bt_wire.c src/iOS/AudioReceiver/BTPcmRing.c"
           AGENT_M="src/iOS/Agent/BTAgent.m src/iOS/Transport/BTWifiClient.m src/iOS/Worker/BTWorkerEngine.m src/iOS/AudioReceiver/BTAudioSessionCoordinator.m src/iOS/AudioReceiver/BTAudioReceiver.m"
           UI_M="src/iOS/UI/main.m src/iOS/UI/BTTheme.m src/iOS/UI/BTVideoSurfaceView.m src/iOS/UI/BTNowPlayingView.m src/iOS/UI/BTIdleHubView.m src/iOS/UI/BTQuickActionsView.m src/iOS/UI/BTWorkerStatusView.m src/iOS/UI/BTSettingsView.m src/iOS/UI/BTNotificationOverlayView.m src/iOS/UI/BTViewController.m src/iOS/Media/BTBufferedMediaEngine.m src/iOS/Media/BTDirectMediaPlayer.m src/iOS/Media/BTYouTubeEmbedController.m"
 
           OBJS=""
           for f in $C_SRCS; do
-            out="artifacts/ios15/obj/$(basename "$f").o"
-            xcrun -sdk iphoneos clang -std=c11 -arch arm64 -miphoneos-version-min=15.0 -O2 -Wall -Wextra -Werror $INC -c "$f" -o "$out"
+            out="artifacts/ios/obj/$(basename "$f").o"
+            xcrun -sdk iphoneos clang -std=c11 -arch arm64 -miphoneos-version-min=13.0 -O2 -Wall -Wextra -Werror $INC -c "$f" -o "$out"
             OBJS="$OBJS $out"
           done
           for f in $AGENT_M; do
-            out="artifacts/ios15/obj/$(basename "$f").o"
+            out="artifacts/ios/obj/$(basename "$f").o"
             xcrun -sdk iphoneos clang $CFLAGS -c "$f" -o "$out"
             OBJS="$OBJS $out"
           done
 
           AGENT_OBJS="$OBJS"
-          xcrun -sdk iphoneos clang $CFLAGS -c src/iOS/Agent/main.m -o artifacts/ios15/obj/agent_main.o
-          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 $AGENT_OBJS artifacts/ios15/obj/agent_main.o \
+          xcrun -sdk iphoneos clang $CFLAGS -c src/iOS/Agent/main.m -o artifacts/ios/obj/agent_main.o
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=13.0 $AGENT_OBJS artifacts/ios/obj/agent_main.o \
             -framework Foundation -framework AudioToolbox -framework AVFoundation -framework Network -framework Security -framework ImageIO -framework CoreGraphics -framework SystemConfiguration \
             -weak_framework PDFKit -weak_framework Vision -weak_framework Speech -lz \
-            -o artifacts/ios15/BackThread.Agent
+            -o artifacts/ios/BackThread.Agent
 
           UI_OBJS="$OBJS"
           for f in $UI_M; do
-            out="artifacts/ios15/obj/$(basename "$f").o"
+            out="artifacts/ios/obj/$(basename "$f").o"
             xcrun -sdk iphoneos clang $CFLAGS -c "$f" -o "$out"
             UI_OBJS="$UI_OBJS $out"
           done
-          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 $UI_OBJS \
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=13.0 $UI_OBJS \
             -framework UIKit -framework Foundation -framework AVFoundation -framework AVKit -framework CoreMedia -framework AudioToolbox -framework MediaPlayer -framework WebKit -framework Security -framework Network -framework ImageIO -framework CoreGraphics -framework QuartzCore -framework SystemConfiguration \
             -weak_framework PDFKit -weak_framework Vision -weak_framework Speech -lz \
-            -o artifacts/ios15/Payload/BackThread.app/BackThread
+            -o artifacts/ios/Payload/BackThread.app/BackThread
 
-          cp -R src/iOS/Resources/* artifacts/ios15/Payload/BackThread.app/
+          cp src/iOS/Resources/Info.plist artifacts/ios/Payload/BackThread.app/
+          cp src/iOS/Resources/LaunchLandscape@2x.png artifacts/ios/Payload/BackThread.app/
+
+          codesign --force --sign - --entitlements src/iOS/Resources/BackThread.entitlements artifacts/ios/Payload/BackThread.app
+          codesign --force --sign - --entitlements src/iOS/Resources/BackThread.entitlements artifacts/ios/BackThread.Agent
+
           python3 - <<'PY'
           from pathlib import Path
           import sys
           sys.path.insert(0, "scripts")
           import ios_build_support as s
-          s.macho(Path("artifacts/ios15/Payload/BackThread.app/BackThread"), profile="ios15")
-          s.macho(Path("artifacts/ios15/BackThread.Agent"), profile="ios15")
-          s.write_ipa(Path("artifacts/ios15/BackThread-iOS15.ipa"), Path("artifacts/ios15/Payload/BackThread.app"))
-          print("VERIFIED iOS 15 arm64 Mach-O & IPA:", Path("artifacts/ios15/BackThread-iOS15.ipa").stat().st_size, "bytes")
+          app = Path("artifacts/ios/Payload/BackThread.app")
+          control = Path("src/iOS/control").read_bytes()
+          m_app = s.macho(app / "BackThread", profile="ios13")
+          m_agent = s.macho(Path("artifacts/ios/BackThread.Agent"), profile="ios13")
+          assert m_app["signed"] and m_agent["signed"], "Expected ad-hoc signed Mach-O binaries"
+          s.write_ipa(Path("artifacts/ios/BackThread-iOS13-18.ipa"), app)
+          s.write_tipa(Path("artifacts/ios/BackThread-TrollStore-iOS14-17.tipa"), app, require_signed=True)
+          s.debian(Path("artifacts/ios/BackThread-iOS13-14-rootful.deb"), control, app)
+          s.debian_rootless(Path("artifacts/ios/BackThread-iOS15-18-rootless.deb"), control, app)
+          for f in ("BackThread-iOS13-18.ipa", "BackThread-TrollStore-iOS14-17.tipa", "BackThread-iOS13-14-rootful.deb", "BackThread-iOS15-18-rootless.deb"):
+              p = Path("artifacts/ios") / f
+              print(f"VERIFIED {f}: {p.stat().st_size} bytes (minOS={m_app['minimumOS']}, signed={m_app['signed']})")
           PY
 
-      - name: Upload BackThread-iOS15.ipa artifact
+      - name: Upload BackThread iOS 13–18 packages (.ipa, .tipa, rootful & rootless .deb)
         uses: actions/upload-artifact@v4
         with:
-          name: BackThread-iOS15-ipa
-          path: artifacts/ios15/BackThread-iOS15.ipa
+          name: BackThread-iOS-packages
+          path: |
+            artifacts/ios/BackThread-iOS13-18.ipa
+            artifacts/ios/BackThread-TrollStore-iOS14-17.tipa
+            artifacts/ios/BackThread-iOS13-14-rootful.deb
+            artifacts/ios/BackThread-iOS15-18-rootless.deb

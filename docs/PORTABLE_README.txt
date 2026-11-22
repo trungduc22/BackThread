@@ -6,16 +6,21 @@ runtime configuration, and notices together. No .NET SDK/runtime install is
 needed to run these executables. No session key, OAuth client secret, or private
 token is shipped.
 
-1. Quick setup
+1. Quick start (Windows 10/11 x64 — no .NET SDK required)
+   Double-click BackThread.Daemon.exe (tray icon + IPC), then BackThread.App.exe
+   (or click "Open Dashboard" in the tray menu) to launch the Spotify-TV Media
+   dashboard and 3-bar hamburger (☰) menu.
+
+   Optional CLI / manual USB key setup:
    Open PowerShell in this directory and run:
      powershell -File Setup-Portable.ps1 -Transport usb
    (or -Transport localhost for simulator testing without an iPhone).
    Keep config/session.key private and provision the 64-hex key onto the
-   BackThread iOS app under Setup -> Pair.
+   BackThread iOS app under Setup -> Pair (or pair over Wi-Fi QR in Devices & Pairing).
 
-2. Running BackThread on Windows
-   Start EITHER BackThread.Tray.exe OR BackThread.Host.exe --config config/local.json.
-   Do not run both on the same API port (default 23452).
+2. Running legacy WinForms Tray / headless Host (optional)
+   Start EITHER BackThread.Daemon.exe, BackThread.Tray.exe, OR BackThread.Host.exe --config config/local.json.
+   Do not run multiple hosts on the same API port (default 23452).
    Optional integrations included in this folder:
    - extensions/chromium: unpacked MV3 extension + install-native-host.ps1 for
      sending the active browser tab URL to BackThread via Native Messaging.

@@ -2,9 +2,19 @@
 
 All notable changes to BackThread are documented in this file.
 
-> No formal release tag or GitHub Release asset has been published yet (`0` releases). Entries reflect development checkpoints on `master` and active open feature PRs.
+## [`0.2.0-beta.2`] — Spotify-TV Media UI & iOS 13–18 Packaging (`.ipa` / `.tipa` / `.deb`)
 
-## [Unreleased — `0.2.0` Stream]
+- **Spotify-TV Media UI (iOS & Windows `BackThread.App`)**:
+  - Added bounded 512-bin 2-color artwork palette extraction (`src/Shared/UI/bt_palette.h` + C11 unit tests, `ArtworkPaletteExtractor.cs`) driving a full-bleed primary/secondary diagonal ambient gradient behind the Now Playing stage.
+  - Added smooth **1.0-second ambient idle dim** (dims after inactivity while keeping both blended artwork colors softly visible; wakes smoothly on interaction or track change).
+  - Moved secondary utility views (`Overview`, `Devices & Pairing`, `Offload & Eco`, `Deck & Rules`, `Notifications`, `Settings`) behind a clean **3-bar hamburger (`☰`) slide-over drawer** on both iOS (`BTViewController`) and Windows (`MainWindow`).
+  - Exposed live Windows SMTC session metadata + bounded album artwork in `DaemonOperations.MediaStatus` so `BackThread.App` reflects playing PC media even before an iPhone connects.
+  - Fixed unpackaged WinUI 3 `dotnet publish` in `BackThread.App.csproj` so app `.xbf` and `.pri` files are copied automatically.
+- **Universal iOS 13–18 & Jailbreak / TrollStore Packaging**:
+  - Lowered `macos-ios` CI deployment target to `-miphoneos-version-min=13.0` (`ARM64`), supporting **iOS 13, 14, 15, 16, 17, and 18**.
+  - Added ad-hoc `codesign` + `ios_build_support.write_tipa` and packaged all 4 iOS outputs on `macos-latest` CI: `BackThread-iOS13-18.ipa`, `BackThread-TrollStore-iOS14-17.tipa`, `BackThread-iOS13-14-rootful.deb`, and `BackThread-iOS15-18-rootless.deb`.
+
+## [`0.2.0-beta.1`] — Initial Pre-Release Stream
 
 ### Added / Changed on `master` & `perf/lopitan-audio-transport-opt` (`PR #4`)
 

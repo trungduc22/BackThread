@@ -13,11 +13,13 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, nullable) void (^onFocusPolicySelected)(NSString *policy);
 @property(nonatomic, copy, nullable) void (^onQualityCapSelected)(NSString *qualityCap);
 @property(nonatomic, copy, nullable) void (^onKeepAwakeToggled)(BOOL keepAwake);
+@property(nonatomic, copy, nullable) void (^onAmbientDimChanged)(BOOL dimmed);
 
 - (void)updateWithHostMediaState:(NSDictionary *)hostState
                    playerSnapshot:(NSDictionary *)playerSnapshot
                      embedActive:(BOOL)embedActive
                      focusPolicy:(NSString *)focusPolicy;
+- (void)wakeFromAmbientDim;
 - (void)clearArtworkCache;
 @end
 

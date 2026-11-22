@@ -1371,6 +1371,23 @@ public sealed class HostRuntime : IDisposable
     public Task<object> MediaCommandAsync(string command, double seconds, string? qualityCap, bool? keepScreenAwake, string? target, CancellationToken ct) =>
         Router.DispatchMediaCommandAsync(command, seconds, qualityCap, keepScreenAwake, target, connection, ct);
 
+    public async Task<MediaSnapshot?> GetCurrentWindowsMediaSnapshotAsync(CancellationToken ct)
+    {
+        try
+        {
+            var snap = await media.SnapshotAsync().ConfigureAwait(false);
+            if (snap is not null) return snap;
+            if (Spotify.IsAuthenticated)
+            {
+                var sp = await Spotify.GetPlaybackStateAsync(ct).ConfigureAwait(false);
+                if (sp is not null)
+                    return new MediaSnapshot("spotify.webapi", sp.Title, sp.Artist, sp.Album, sp.IsPlaying ? "Playing" : "Paused", sp.PositionSeconds, sp.DurationSeconds, true, null, true, true, true, true);
+            }
+        }
+        catch { }
+        return null;
+    }
+
     public async Task<AudioControlState> SetAudioOutputModeAsync(AudioOutputMode mode, CancellationToken ct)
     {
         if (!Enum.IsDefined(mode)) throw new InvalidDataException("Invalid audio output mode");

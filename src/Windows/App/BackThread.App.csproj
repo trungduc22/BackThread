@@ -35,4 +35,16 @@
     <NativeShellKitModule Include="Abstractions;Hosting;Windows;WinUI;DesignSystem;Notifications;Communication;Security;Diagnostics" />
   </ItemGroup>
   <Import Project="../BackThread.NativeShellKit.targets" />
+
+  <!-- Ensure unpackaged WinUI 3 dotnet publish always retains app-compiled .xbf and .pri resources. -->
+  <Target Name="CopyWinUiAppResourcesToPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <_AppXbfRoot Include="$(OutDir)*.xbf" />
+      <_AppXbfPages Include="$(OutDir)Pages\*.xbf" />
+      <_AppPri Include="$(OutDir)$(AssemblyName).pri" Condition="Exists('$(OutDir)$(AssemblyName).pri')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_AppXbfRoot)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_AppXbfPages)" DestinationFolder="$(PublishDir)Pages\" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_AppPri)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

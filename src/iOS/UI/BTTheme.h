@@ -25,6 +25,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSString *)formatDuration:(double)seconds;
 + (NSString *)displayModeName:(NSString *)mode;
 + (NSString *)displayOwnerName:(NSString *)owner stage:(NSString *)stage;
++ (UIImage *)glyphNamed:(NSString *)name size:(CGFloat)size;
 @end
 
 NS_ASSUME_NONNULL_END

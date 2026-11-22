@@ -22,7 +22,7 @@ namespace BackThread.Daemon;
 public sealed class DaemonIpcHost : IAsyncDisposable
 {
     /// <summary>Raw JSON response budget; the signed envelope (with JSON string escaping) must stay under 64 KiB.</summary>
-    public const int MaxResponseJsonBytes = 40 * 1024;
+    public const int MaxResponseJsonBytes = 52 * 1024;
 
     public static readonly JsonSerializerOptions Json = CreateJson();
 
@@ -94,7 +94,42 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             return Done(updated);
         });
 
-        Register(DaemonOperations.MediaStatus, (_, _) => Done(runtime.Router.CurrentState));
+        Register(DaemonOperations.MediaStatus, async (_, ct) =>
+        {
+            var st = runtime.Router.CurrentState;
+            var snap = await runtime.GetCurrentWindowsMediaSnapshotAsync(ct).ConfigureAwait(false);
+            string? safeArt = snap?.ArtworkBase64 is { Length: > 0 and <= 30000 } a ? a : null;
+            object? sessionObj = snap is null ? null : new
+            {
+                source = snap.Source,
+                title = snap.Title,
+                artist = snap.Artist,
+                album = snap.Album,
+                state = snap.State,
+                positionSeconds = snap.PositionSeconds,
+                durationSeconds = snap.DurationSeconds,
+                canSeek = snap.CanSeek,
+                canPlay = snap.CanPlay,
+                canPause = snap.CanPause,
+                canNext = snap.CanNext,
+                canPrevious = snap.CanPrevious,
+                artworkBase64 = safeArt
+            };
+            return new
+            {
+                owner = st.Owner.ToString(),
+                mode = st.Mode.ToString(),
+                stage = st.Stage.ToString(),
+                provider = st.Provider,
+                title = st.Title,
+                artist = st.Artist,
+                positionSeconds = st.PositionSeconds,
+                durationSeconds = st.DurationSeconds,
+                isPlaying = st.IsPlaying,
+                generation = st.Generation,
+                session = sessionObj
+            };
+        });
         Register(DaemonOperations.MediaSubmit, async (p, ct) =>
         {
             string url = RequireString(p, "url", 4096);
