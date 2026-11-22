@@ -40,13 +40,21 @@ public sealed class PcmRing
     public static byte[] Sine(long firstSample, int frames = 480)
     {
         byte[] pcm = new byte[frames * 4];
+        FillSine(pcm, firstSample, frames);
+        return pcm;
+    }
+
+    public static void FillSine(Span<byte> pcm, long firstSample, int frames = 480)
+    {
+        int requiredBytes = frames * 4;
+        if (pcm.Length < requiredBytes)
+            throw new ArgumentException($"PCM buffer must be at least {requiredBytes} bytes.", nameof(pcm));
         for (int i = 0; i < frames; i++)
         {
             short s = (short)(Math.Sin(2 * Math.PI * 440 * (firstSample + i) / SampleRate) * 4096);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(i * 4), s);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(i * 4 + 2), s);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(pcm[(i * 4)..], s);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(pcm[(i * 4 + 2)..], s);
         }
-        return pcm;
     }
     public static void FloatToPcm16(ReadOnlySpan<float> input, Span<byte> output)
     {

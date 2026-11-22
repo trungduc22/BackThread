@@ -13,6 +13,8 @@ internal static class HiberDeskApi
     public static readonly string[] SupportedOperations =
     [
         "ecosystem.capabilities",
+        "lopitan.task.execute",
+        "lopitan.task.cancel",
         "backthread.status",
         "backthread.audio",
         "backthread.media",
@@ -39,11 +41,11 @@ internal static class HiberDeskApi
 
     public static bool Allows(HttpRequest request) => (request.Method, request.Path.Value) switch
     {
-        ("GET", "/v1/ecosystem/capabilities" or "/v1/status" or "/v1/audio/state" or "/v1/media/status" or "/v1/media/events"
+        ("GET", "/v1/ecosystem/capabilities" or "/v1/lopitan/capabilities" or "/v1/status" or "/v1/audio/state" or "/v1/media/status" or "/v1/media/events"
             or "/v1/notifications/status" or "/v1/events" or "/v1/spotify/status"
             or "/v1/spotify/devices" or "/v1/spotify/playlists") => true,
         ("GET", string path) when path.StartsWith("/v1/jobs/", StringComparison.Ordinal) => true,
-        ("POST", "/v1/audio/mode" or "/v1/audio/volume" or "/v1/media/capabilities" or "/v1/media/submit"
+        ("POST", "/v1/lopitan/execute" or "/v1/lopitan/cancel" or "/v1/audio/mode" or "/v1/audio/volume" or "/v1/media/capabilities" or "/v1/media/submit"
             or "/v1/media/return" or "/v1/media/cancel" or "/v1/media/command" or "/v1/events"
             or "/v1/spotify/auth/start" or "/v1/spotify/disconnect" or "/v1/spotify/play"
             or "/v1/spotify/pause" or "/v1/spotify/previous" or "/v1/spotify/next"

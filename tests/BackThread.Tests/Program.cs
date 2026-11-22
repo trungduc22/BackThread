@@ -488,6 +488,23 @@ if (OperatingSystem.IsWindows())
             try { await run; } catch (OperationCanceledException) { }
         }
     });
+    await Test("perf.pcm-fillsine-and-eventrouter-cache-bound", () =>
+    {
+        byte[] direct = PcmRing.Sine(480, 480);
+        byte[] pooled = new byte[480 * 4];
+        PcmRing.FillSine(pooled, 480, 480);
+        Check.True(direct.SequenceEqual(pooled));
+
+        var router = new EventRouter();
+        DateTimeOffset t0 = new(2026, 11, 22, 12, 0, 0, TimeSpan.Zero);
+        for (int i = 0; i < 300; i++)
+        {
+            DateTimeOffset now = t0.AddMilliseconds(i * 110);
+            Check.True(router.Accept(new CompanionEvent($"evt-{i}", "src", "Title", "Body", 1, now.AddSeconds(2)), now) != null);
+        }
+        Check.True(router.Accept(new CompanionEvent("evt-299", "src", "Title", "Body", 1, t0.AddSeconds(60)), t0.AddMilliseconds(299 * 110)) == null);
+        return Task.CompletedTask;
+    });
 }
 
 string report = Path.GetFullPath(Environment.GetEnvironmentVariable("BACKTHREAD_TEST_REPORT") ?? "artifacts/test-results.json"); Directory.CreateDirectory(Path.GetDirectoryName(report)!); await File.WriteAllTextAsync(report, JsonSerializer.Serialize(new { timestampUtc = DateTimeOffset.UtcNow, simulated = true, results, failed }, new JsonSerializerOptions { WriteIndented = true }), ct);
