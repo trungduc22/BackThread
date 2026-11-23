@@ -4,10 +4,12 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface BTTheme : NSObject
 + (UIColor *)canvasColor;
++ (UIColor *)groupedBackgroundColor;
 + (UIColor *)surfaceColor;
 + (UIColor *)elevatedColor;
 + (UIColor *)pillColor;
 + (UIColor *)hairlineColor;
++ (UIColor *)systemTintColor;
 + (UIColor *)accentTeal;
 + (UIColor *)accentBlue;
 + (UIColor *)accentAmber;
@@ -17,6 +19,9 @@ NS_ASSUME_NONNULL_BEGIN
 + (UIColor *)textSecondary;
 + (UIColor *)textMuted;
 
++ (UIFont *)dynamicFontForTextStyle:(UIFontTextStyle)style
+                             weight:(UIFontWeight)weight
+                       maxPointSize:(CGFloat)maxPointSize;
 + (UILabel *)labelWithSize:(CGFloat)size weight:(UIFontWeight)weight color:(UIColor *)color;
 + (UIButton *)pillButtonWithTitle:(NSString *)title target:(id)target action:(SEL)action;
 + (UIButton *)primaryButtonWithTitle:(NSString *)title target:(id)target action:(SEL)action;
