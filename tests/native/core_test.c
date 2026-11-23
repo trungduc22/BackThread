@@ -58,9 +58,9 @@ int main(void) {
     assert(r.count == 0);
 
     // Adaptive 200 ms Wi-Fi ring buffer (38400 bytes, 20 ms = 3840-byte packets)
-    assert(BT_PCM_CAPACITY_MAX == 38400);
+    assert(BT_PCM_CAPACITY_MAX == 163200);
     BTPcmRing wifiRing;
-    bt_pcm_init(&wifiRing, BT_PCM_CAPACITY_MAX);
+    bt_pcm_init(&wifiRing, 38400);
     assert(wifiRing.capacity == 38400 && wifiRing.count == 0 && wifiRing.head == 0);
     for (int i = 0; i < 12; i++) assert(bt_pcm_write(&wifiRing, chunk, sizeof(chunk)) == 0); // 46080 written -> 7680 dropped
     assert(wifiRing.count == 38400 && wifiRing.dropped == 7680);
@@ -71,6 +71,13 @@ int main(void) {
     assert(wifiRing.count == 0);
     assert(bt_pcm_read(&wifiRing, drained, 3840) == 0);
     assert(wifiRing.silence == 3840);
+
+    // Bounded 850 ms Adaptive Audio Sync ring capacity (163200 bytes)
+    BTPcmRing syncRing;
+    bt_pcm_init(&syncRing, BT_PCM_CAPACITY_MAX);
+    assert(syncRing.capacity == 163200 && syncRing.count == 0);
+    for (int i = 0; i < 45; i++) assert(bt_pcm_write(&syncRing, chunk, sizeof(chunk)) == 0); // 172800 -> 9600 dropped
+    assert(syncRing.count == 163200 && syncRing.dropped == 9600);
 
     puts("PASS native protocol and PCM ring");
     return 0;
