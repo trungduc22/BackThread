@@ -1,0 +1,265 @@
+name: BackThread Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. ui-preview-20261123 or v0.3.0)"
+        required: true
+        type: string
+      title:
+        description: "Visible GitHub Release title (e.g. BackThread — Native UI Preview)"
+        required: true
+        type: string
+      prerelease:
+        description: "Publish as a GitHub Pre-release"
+        required: false
+        default: true
+        type: boolean
+      notes:
+        description: "Optional release notes body (leave empty for default preview notes)"
+        required: false
+        default: ""
+        type: string
+  push:
+    tags:
+      - 'v*'
+      - 'ui-preview-*'
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout BackThread
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Authenticate GitHub Packages NuGet source
+        shell: pwsh
+        run: |
+          dotnet nuget update source github-nativeshellkit `
+            --username x-access-token `
+            --password "${{ secrets.GITHUB_TOKEN }}" `
+            --store-password-in-clear-text `
+            --configfile nuget.config
+
+      - name: Publish self-contained Windows Daemon and WinUI 3 Settings App
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $PWD 'artifacts\release\Windows'
+          $dist  = Join-Path $PWD 'artifacts\release\dist'
+          New-Item -ItemType Directory -Path $stage, $dist -Force | Out-Null
+
+          dotnet publish src\Windows\Daemon\BackThread.Daemon.csproj -c Release -r win-x64 --self-contained true -o $stage --nologo
+          dotnet publish src\Windows\App\BackThread.App.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained true -m:1 -o $stage --nologo
+
+          New-Item -ItemType Directory -Path "$stage\config" -Force | Out-Null
+          Copy-Item config\example.json "$stage\config\example.json" -Force
+          Copy-Item LICENSE "$stage\LICENSE" -Force
+          Copy-Item THIRD_PARTY_NOTICES.md "$stage\THIRD_PARTY_NOTICES.md" -Force
+          if (Test-Path docs\PORTABLE_README.txt) {
+            Copy-Item docs\PORTABLE_README.txt "$stage\READ-ME-FIRST.txt" -Force
+          }
+
+          # Strip debug symbols and guard against accidental secret files
+          Get-ChildItem $stage -Recurse -Include "*.pdb","session.key","local.json","*.dpapi","*.secret","*.log" | Remove-Item -Force -ErrorAction SilentlyContinue
+
+          foreach ($req in @('BackThread.App.exe','BackThread.Daemon.exe','MainWindow.xbf','BackThread.App.pri','Pages\OverviewPage.xbf')) {
+            if (-not (Test-Path (Join-Path $stage $req))) {
+              throw "Missing required Windows runtime file: $req"
+            }
+          }
+
+          Compress-Archive -Path "$stage\*" -DestinationPath "$dist\BackThread-Windows-x64.zip" -CompressionLevel Optimal -Force
+
+      - name: Build Inno Setup installer (BackThread-Setup-x64.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          $ver = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $stage = Join-Path $PWD 'artifacts\release\Windows'
+          $dist  = Join-Path $PWD 'artifacts\release\dist'
+          & $iscc "/DAppVersion=$ver" "/DPayloadDir=$stage" "/DOutputDir=$dist" "packaging\BackThread.iss"
+
+      - name: Upload Windows release packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: backthread-release-windows
+          path: |
+            artifacts/release/dist/BackThread-Setup-x64.exe
+            artifacts/release/dist/BackThread-Windows-x64.zip
+          if-no-files-found: error
+
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout BackThread
+        uses: actions/checkout@v4
+
+      - name: Compile and package iOS 12 + iOS 13–18 packages
+        run: |
+          set -euo pipefail
+          INC="-Isrc/Shared/Protocol -Isrc/Shared/UI -Isrc/iOS/Transport -Isrc/iOS/AudioReceiver -Isrc/iOS/Media -Isrc/iOS/Worker -Isrc/iOS/Agent -Isrc/iOS/UI"
+          C_SRCS="src/Shared/Protocol/bt_wire.c src/iOS/AudioReceiver/BTPcmRing.c"
+          AGENT_M="src/iOS/Agent/BTAgent.m src/iOS/Transport/BTWifiClient.m src/iOS/Worker/BTWorkerEngine.m src/iOS/AudioReceiver/BTAudioSessionCoordinator.m src/iOS/AudioReceiver/BTAudioReceiver.m"
+          UI_M="src/iOS/UI/main.m src/iOS/UI/BTTheme.m src/iOS/UI/BTNavigationDrawerView.m src/iOS/UI/BTVideoSurfaceView.m src/iOS/UI/BTNowPlayingView.m src/iOS/UI/BTIdleHubView.m src/iOS/UI/BTQuickActionsView.m src/iOS/UI/BTWorkerStatusView.m src/iOS/UI/BTSettingsView.m src/iOS/UI/BTNotificationOverlayView.m src/iOS/UI/BTViewController.m src/iOS/Media/BTBufferedMediaEngine.m src/iOS/Media/BTDirectMediaPlayer.m src/iOS/Media/BTYouTubeEmbedController.m"
+
+          build_ios_target() {
+            local OUT_DIR="$1"
+            local MIN_OS="$2"
+            local LINK_EXTRA="$3"
+            mkdir -p "$OUT_DIR/Payload/BackThread.app" "$OUT_DIR/obj"
+            local CFLAGS="-arch arm64 -miphoneos-version-min=$MIN_OS -O2 -Wall -Wextra -Werror -Werror=unguarded-availability-new -fobjc-arc -fblocks $INC"
+
+            local OBJS=""
+            for f in $C_SRCS; do
+              local out="$OUT_DIR/obj/$(basename "$f").o"
+              xcrun -sdk iphoneos clang -std=c11 -arch arm64 -miphoneos-version-min=$MIN_OS -O2 -Wall -Wextra -Werror $INC -c "$f" -o "$out"
+              OBJS="$OBJS $out"
+            done
+            for f in $AGENT_M; do
+              local out="$OUT_DIR/obj/$(basename "$f").o"
+              xcrun -sdk iphoneos clang $CFLAGS -c "$f" -o "$out"
+              OBJS="$OBJS $out"
+            done
+
+            local UI_OBJS="$OBJS"
+            for f in $UI_M; do
+              local out="$OUT_DIR/obj/$(basename "$f").o"
+              xcrun -sdk iphoneos clang $CFLAGS -c "$f" -o "$out"
+              UI_OBJS="$UI_OBJS $out"
+            done
+            xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=$MIN_OS $LINK_EXTRA $UI_OBJS \
+              -framework UIKit -framework Foundation -framework AVFoundation -framework AVKit -framework CoreMedia -framework AudioToolbox -framework MediaPlayer -framework WebKit -framework Security -framework Network -framework ImageIO -framework CoreGraphics -framework QuartzCore -framework SystemConfiguration \
+              -weak_framework PDFKit -weak_framework Vision -weak_framework Speech -lz \
+              -o "$OUT_DIR/Payload/BackThread.app/BackThread"
+
+            cp src/iOS/Resources/Info.plist "$OUT_DIR/Payload/BackThread.app/"
+            cp src/iOS/Resources/LaunchLandscape@2x.png "$OUT_DIR/Payload/BackThread.app/"
+            codesign --force --sign - --entitlements src/iOS/Resources/BackThread.entitlements "$OUT_DIR/Payload/BackThread.app"
+          }
+
+          build_ios_target "artifacts/ios12" "12.0" "-Wl,-no_fixup_chains"
+          build_ios_target "artifacts/ios" "13.0" ""
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, "scripts")
+          import ios_build_support as s
+
+          control = Path("src/iOS/control").read_bytes()
+          app12 = Path("artifacts/ios12/Payload/BackThread.app")
+          assert s.macho(app12 / "BackThread", profile="ios12-universal")["signed"]
+          s.write_ipa(Path("artifacts/ios/BackThread-iOS12.ipa"), app12)
+          s.debian(Path("artifacts/ios/BackThread-iOS12-rootful.deb"), control, app12)
+
+          app13 = Path("artifacts/ios/Payload/BackThread.app")
+          assert s.macho(app13 / "BackThread", profile="ios13")["signed"]
+          s.write_ipa(Path("artifacts/ios/BackThread-iOS13-18.ipa"), app13)
+          s.write_tipa(Path("artifacts/ios/BackThread-TrollStore-iOS14-17.tipa"), app13, require_signed=True)
+          s.debian(Path("artifacts/ios/BackThread-iOS13-14-rootful.deb"), control, app13)
+          s.debian_rootless(Path("artifacts/ios/BackThread-iOS15-18-rootless.deb"), control, app13)
+          PY
+
+      - name: Upload iOS release packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: backthread-release-ios
+          path: |
+            artifacts/ios/BackThread-iOS12.ipa
+            artifacts/ios/BackThread-iOS12-rootful.deb
+            artifacts/ios/BackThread-iOS13-18.ipa
+            artifacts/ios/BackThread-TrollStore-iOS14-17.tipa
+            artifacts/ios/BackThread-iOS13-14-rootful.deb
+            artifacts/ios/BackThread-iOS15-18-rootless.deb
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-windows, build-ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows packages
+        uses: actions/download-artifact@v4
+        with:
+          name: backthread-release-windows
+          path: release-assets
+
+      - name: Download iOS packages
+        uses: actions/download-artifact@v4
+        with:
+          name: backthread-release-ios
+          path: release-assets
+
+      - name: Verify all expected assets and generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          for f in \
+            BackThread-Setup-x64.exe \
+            BackThread-Windows-x64.zip \
+            BackThread-iOS12.ipa \
+            BackThread-iOS13-18.ipa \
+            BackThread-TrollStore-iOS14-17.tipa \
+            BackThread-iOS12-rootful.deb \
+            BackThread-iOS13-14-rootful.deb \
+            BackThread-iOS15-18-rootless.deb; do
+            test -s "$f" || { echo "Missing or empty asset: $f" >&2; exit 1; }
+          done
+          sha256sum \
+            BackThread-Setup-x64.exe \
+            BackThread-Windows-x64.zip \
+            BackThread-iOS12.ipa \
+            BackThread-iOS13-18.ipa \
+            BackThread-TrollStore-iOS14-17.tipa \
+            BackThread-iOS12-rootful.deb \
+            BackThread-iOS13-14-rootful.deb \
+            BackThread-iOS15-18-rootless.deb > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          TITLE="${{ inputs.title }}"
+          if [ -z "$TITLE" ]; then
+            TITLE="BackThread — Release $TAG"
+          fi
+          PRERELEASE="${{ inputs.prerelease }}"
+          if [ -z "$PRERELEASE" ]; then
+            if [[ "$TAG" == *preview* || "$TAG" == *beta* || "$TAG" == *alpha* || "$TAG" == *rc* ]]; then
+              PRERELEASE="true"
+            else
+              PRERELEASE="false"
+            fi
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.title }}
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          body: ${{ inputs.notes }}
+          generate_release_notes: ${{ inputs.notes == '' }}
+          fail_on_unmatched_files: true
+          files: release-assets/*
