@@ -118,7 +118,7 @@ def main():
     stable_uuid(executable)
     resources = ROOT / 'src/iOS/Resources'
     for resource in resources.iterdir():
-        if resource.is_file():
+        if resource.is_file() and resource.suffix != '.entitlements':
             shutil.copyfile(resource, app / resource.name)
     # An explicit empty config prevents signing-tool user profiles from changing this build.
     empty_config = out / 'empty-codesign.toml'
