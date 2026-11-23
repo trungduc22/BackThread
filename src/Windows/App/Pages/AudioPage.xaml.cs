@@ -95,22 +95,15 @@ public sealed partial class AudioPage : Page
                 bool muted = s.Bool("muted");
                 string name = s.Str("displayName", s.Str("processName", $"PID {pid}"));
 
-                var row = new Grid { ColumnSpacing = 14 };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(170) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var row = new StackPanel { Spacing = 4 };
+                var top = new Grid { ColumnSpacing = 12 };
+                top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
                 var label = new TextBlock
                 {
                     Text = name,
                     TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                var slider = new Slider
-                {
-                    Minimum = 0,
-                    Maximum = 100,
-                    Value = Math.Clamp(vol, 0, 100),
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 var muteToggle = new ToggleSwitch
@@ -120,6 +113,13 @@ public sealed partial class AudioPage : Page
                     OffContent = "Muted",
                     MinWidth = 0,
                     VerticalAlignment = VerticalAlignment.Center
+                };
+                var slider = new Slider
+                {
+                    Minimum = 0,
+                    Maximum = 100,
+                    Value = Math.Clamp(vol, 0, 100),
+                    HorizontalAlignment = HorizontalAlignment.Stretch
                 };
 
                 slider.ValueChanged += async (_, args) =>
@@ -134,11 +134,11 @@ public sealed partial class AudioPage : Page
                 };
 
                 Grid.SetColumn(label, 0);
-                Grid.SetColumn(slider, 1);
-                Grid.SetColumn(muteToggle, 2);
-                row.Children.Add(label);
+                Grid.SetColumn(muteToggle, 1);
+                top.Children.Add(label);
+                top.Children.Add(muteToggle);
+                row.Children.Add(top);
                 row.Children.Add(slider);
-                row.Children.Add(muteToggle);
                 MixerListPanel.Children.Add(row);
             }
         }

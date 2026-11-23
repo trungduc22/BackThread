@@ -2,18 +2,21 @@
     x:Class="BackThread.App.Pages.OverviewPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <ScrollViewer>
-        <StackPanel MaxWidth="920" HorizontalAlignment="Stretch" Padding="36,24,36,36" Spacing="8">
-            <Grid Margin="0,0,0,8">
+    <ScrollViewer
+        HorizontalScrollMode="Disabled"
+        HorizontalScrollBarVisibility="Disabled"
+        VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="880" HorizontalAlignment="Stretch" Padding="24,18,24,28" Spacing="8">
+            <Grid ColumnSpacing="12" Margin="0,0,0,6">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Spacing="2">
-                    <TextBlock Text="Overview" Style="{StaticResource SettingsPageTitleStyle}" />
+                    <TextBlock Text="Overview" Style="{StaticResource SettingsPageTitleStyle}" TextWrapping="Wrap" />
                     <TextBlock Text="Background service status, active iPhone connection, and quick configuration shortcuts." Style="{StaticResource SettingsDescriptionStyle}" />
                 </StackPanel>
-                <Button Grid.Column="1" VerticalAlignment="Center" Content="Refresh" Click="OnRefreshClick" />
+                <Button Grid.Column="1" VerticalAlignment="Top" Content="Refresh" Click="OnRefreshClick" />
             </Grid>
 
             <InfoBar
@@ -26,15 +29,15 @@
             <TextBlock Text="Service &amp; connection" Style="{StaticResource SettingsSectionHeaderStyle}" />
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <Grid ColumnSpacing="16">
+                <Grid ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <FontIcon Glyph="&#xE968;" FontSize="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <FontIcon Glyph="&#xE968;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                        <TextBlock Text="BackThread Daemon" Style="{StaticResource BodyTextBlockStyle}" />
+                        <TextBlock Text="BackThread Daemon" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
                         <TextBlock x:Name="DaemonSummaryText" Text="Checking background service…" Style="{StaticResource SettingsDescriptionStyle}" />
                     </StackPanel>
                     <Button Grid.Column="2" VerticalAlignment="Center" Content="Diagnostics" Click="OnOpenAdvancedClick" />
@@ -42,65 +45,65 @@
             </Border>
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <Grid ColumnSpacing="16">
+                <Grid ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <FontIcon Glyph="&#xE8EA;" FontSize="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <FontIcon Glyph="&#xE8EA;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                        <TextBlock Text="Connected iPhone" Style="{StaticResource BodyTextBlockStyle}" />
+                        <TextBlock Text="Connected iPhone" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
                         <TextBlock x:Name="ConnectionSummaryText" Text="Waiting for status…" Style="{StaticResource SettingsDescriptionStyle}" />
                     </StackPanel>
-                    <Button Grid.Column="2" VerticalAlignment="Center" Content="Manage devices" Click="OnOpenDevicesClick" />
+                    <Button Grid.Column="2" VerticalAlignment="Center" Content="Devices" Click="OnOpenDevicesClick" />
                 </Grid>
             </Border>
 
             <TextBlock Text="Active configuration" Style="{StaticResource SettingsSectionHeaderStyle}" />
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <Grid ColumnSpacing="16">
+                <Grid ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <FontIcon Glyph="&#xE767;" FontSize="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <FontIcon Glyph="&#xE767;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                        <TextBlock Text="Audio routing" Style="{StaticResource BodyTextBlockStyle}" />
+                        <TextBlock Text="Audio routing" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
                         <TextBlock x:Name="AudioSummaryText" Text="—" Style="{StaticResource SettingsDescriptionStyle}" />
                     </StackPanel>
-                    <Button Grid.Column="2" VerticalAlignment="Center" Content="Audio settings" Click="OnOpenAudioClick" />
+                    <Button Grid.Column="2" VerticalAlignment="Center" Content="Audio" Click="OnOpenAudioClick" />
                 </Grid>
             </Border>
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <Grid ColumnSpacing="16">
+                <Grid ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <FontIcon Glyph="&#xE90F;" FontSize="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <FontIcon Glyph="&#xE90F;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                        <TextBlock Text="Power profile &amp; offload" Style="{StaticResource BodyTextBlockStyle}" />
+                        <TextBlock Text="Power profile &amp; offload" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
                         <TextBlock x:Name="PowerSummaryText" Text="—" Style="{StaticResource SettingsDescriptionStyle}" />
                     </StackPanel>
-                    <Button Grid.Column="2" VerticalAlignment="Center" Content="Workers &amp; Rules" Click="OnOpenWorkersClick" />
+                    <Button Grid.Column="2" VerticalAlignment="Center" Content="Workers" Click="OnOpenWorkersClick" />
                 </Grid>
             </Border>
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <Grid ColumnSpacing="16">
+                <Grid ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <FontIcon Glyph="&#xE9D9;" FontSize="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <FontIcon Glyph="&#xE9D9;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                        <TextBlock Text="PC telemetry" Style="{StaticResource BodyTextBlockStyle}" />
+                        <TextBlock Text="PC telemetry" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
                         <TextBlock x:Name="TelemetrySummaryText" Text="—" Style="{StaticResource SettingsDescriptionStyle}" />
                     </StackPanel>
                     <Button Grid.Column="2" VerticalAlignment="Center" Content="Connection" Click="OnOpenConnectionClick" />

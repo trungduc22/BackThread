@@ -27,6 +27,7 @@ public sealed class DaemonClient
     private readonly NamedPipeIpcClient client;
     private readonly SemaphoreSlim connectGate = new(1, 1);
     private bool handshakeDone;
+    private long lastFailedConnectTickMs;
 
     public DaemonClient(AppIdentity identity, IpcAuthManager auth)
     {
@@ -86,17 +87,29 @@ public sealed class DaemonClient
             if (await TryHandshakeAsync(ct).ConfigureAwait(false))
                 return;
 
-            if (!TryLaunchDaemon())
-                throw new DaemonException("DAEMON_NOT_FOUND",
-                    $"BackThread.Daemon.exe was not found next to the dashboard (set {DaemonContract.DaemonPathEnvironmentVariable}).");
+            // Avoid repeatedly blocking callers in a 10s retry loop when daemon is unavailable.
+            long now = Environment.TickCount64;
+            if (lastFailedConnectTickMs != 0 && (now - lastFailedConnectTickMs) < 8_000)
+                throw new DaemonException("UNREACHABLE", "BackThread daemon is offline: " + (LastError ?? "not running"));
 
-            var deadline = DateTime.UtcNow.AddSeconds(10);
+            if (!TryLaunchDaemon())
+            {
+                lastFailedConnectTickMs = Environment.TickCount64;
+                throw new DaemonException("DAEMON_NOT_FOUND",
+                    $"BackThread.Daemon.exe was not found next to the settings app (set {DaemonContract.DaemonPathEnvironmentVariable}).");
+            }
+
+            var deadline = DateTime.UtcNow.AddSeconds(5);
             while (DateTime.UtcNow < deadline)
             {
-                await Task.Delay(400, ct).ConfigureAwait(false);
+                await Task.Delay(350, ct).ConfigureAwait(false);
                 if (await TryHandshakeAsync(ct).ConfigureAwait(false))
+                {
+                    lastFailedConnectTickMs = 0;
                     return;
+                }
             }
+            lastFailedConnectTickMs = Environment.TickCount64;
             throw new DaemonException("UNREACHABLE", "BackThread daemon did not answer the IPC handshake: " + LastError);
         }
         finally

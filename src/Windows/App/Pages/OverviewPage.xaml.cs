@@ -10,6 +10,8 @@ public sealed partial class OverviewPage : Page
     private readonly DaemonClient daemon;
     private readonly Action<string> navigate;
     private readonly DispatcherTimer timer;
+    private CancellationTokenSource? pageCts;
+    private bool isRefreshing;
 
     public OverviewPage(DaemonClient daemon, Action<string> navigate)
     {
@@ -17,14 +19,21 @@ public sealed partial class OverviewPage : Page
         this.navigate = navigate;
         InitializeComponent();
 
-        timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+        timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         timer.Tick += async (_, _) => await RefreshAsync();
         Loaded += async (_, _) =>
         {
+            pageCts = new CancellationTokenSource();
             timer.Start();
             await RefreshAsync();
         };
-        Unloaded += (_, _) => timer.Stop();
+        Unloaded += (_, _) =>
+        {
+            timer.Stop();
+            pageCts?.Cancel();
+            pageCts?.Dispose();
+            pageCts = null;
+        };
     }
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
@@ -36,9 +45,18 @@ public sealed partial class OverviewPage : Page
 
     private async Task RefreshAsync()
     {
+        if (isRefreshing)
+            return;
+        var ct = pageCts?.Token ?? CancellationToken.None;
+        if (ct.IsCancellationRequested)
+            return;
+
+        isRefreshing = true;
         try
         {
-            var status = await daemon.CallAsync(DaemonOperations.StatusGet);
+            var status = await daemon.CallAsync(DaemonOperations.StatusGet, ct: ct);
+            if (ct.IsCancellationRequested)
+                return;
             string state = status.Str("state", "disconnected");
             string route = status.Str("activeRoute", "None");
             string rtt = status.Num("rttMilliseconds") is double r ? $"{r:0.0} ms" : "n/a";
@@ -74,6 +92,9 @@ public sealed partial class OverviewPage : Page
                 ? $"CPU {c:0}% · Memory {m:0}%" + (string.IsNullOrWhiteSpace(battery) ? "" : $" · {battery}")
                 : "Telemetry pending";
         }
+        catch (OperationCanceledException)
+        {
+        }
         catch (Exception ex)
         {
             StatusInfoBar.Severity = InfoBarSeverity.Error;
@@ -83,6 +104,10 @@ public sealed partial class OverviewPage : Page
 
             DaemonSummaryText.Text = "Offline or unreachable";
             ConnectionSummaryText.Text = "Unavailable while daemon is offline";
+        }
+        finally
+        {
+            isRefreshing = false;
         }
     }
 }

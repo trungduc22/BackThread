@@ -2,18 +2,21 @@
     x:Class="BackThread.App.Pages.NotificationsIntegrationsPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <ScrollViewer>
-        <StackPanel MaxWidth="920" HorizontalAlignment="Stretch" Padding="36,24,36,36" Spacing="8">
-            <Grid Margin="0,0,0,8">
+    <ScrollViewer
+        HorizontalScrollMode="Disabled"
+        HorizontalScrollBarVisibility="Disabled"
+        VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="880" HorizontalAlignment="Stretch" Padding="24,18,24,28" Spacing="8">
+            <Grid ColumnSpacing="12" Margin="0,0,0,6">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Spacing="2">
-                    <TextBlock Text="Notifications" Style="{StaticResource SettingsPageTitleStyle}" />
+                    <TextBlock Text="Notifications" Style="{StaticResource SettingsPageTitleStyle}" TextWrapping="Wrap" />
                     <TextBlock Text="Windows notification listener status and in-app notification preferences." Style="{StaticResource SettingsDescriptionStyle}" />
                 </StackPanel>
-                <Button Grid.Column="1" VerticalAlignment="Center" Content="Refresh" Click="OnRefreshClick" />
+                <Button Grid.Column="1" VerticalAlignment="Top" Content="Refresh" Click="OnRefreshClick" />
             </Grid>
 
             <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="True" Severity="Informational" />
@@ -22,7 +25,7 @@
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
                 <StackPanel Spacing="2">
-                    <TextBlock Text="Windows notification listener" Style="{StaticResource BodyTextBlockStyle}" />
+                    <TextBlock Text="Windows notification listener" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
                     <TextBlock x:Name="ListenerStatusText" Text="Checking listener diagnostics…" Style="{StaticResource SettingsDescriptionStyle}" />
                 </StackPanel>
             </Border>
@@ -30,13 +33,13 @@
             <TextBlock Text="Desktop preferences" Style="{StaticResource SettingsSectionHeaderStyle}" />
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <Grid ColumnSpacing="16">
+                <Grid ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Spacing="2" VerticalAlignment="Center">
-                        <TextBlock Text="Quiet hours" Style="{StaticResource BodyTextBlockStyle}" />
+                        <TextBlock Text="Quiet hours" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
                         <TextBlock Text="Suppresses non-critical in-app notification banners in BackThread Settings." Style="{StaticResource SettingsDescriptionStyle}" />
                     </StackPanel>
                     <ToggleSwitch
@@ -51,13 +54,13 @@
             </Border>
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <Grid ColumnSpacing="16">
+                <Grid ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Spacing="2" VerticalAlignment="Center">
-                        <TextBlock Text="Test notification" Style="{StaticResource BodyTextBlockStyle}" />
+                        <TextBlock Text="Test notification" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
                         <TextBlock Text="Send a sample notification through BackThread's notification channel." Style="{StaticResource SettingsDescriptionStyle}" />
                     </StackPanel>
                     <Button Grid.Column="1" VerticalAlignment="Center" Content="Send test" Click="OnTestNotificationClick" />

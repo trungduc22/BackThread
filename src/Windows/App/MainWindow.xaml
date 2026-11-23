@@ -3,35 +3,14 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="BackThread Settings">
-    <Grid x:Name="RootGrid">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
-
-        <!-- Native Windows 11 integrated title bar -->
-        <Grid
-            x:Name="AppTitleBar"
-            Grid.Row="0"
-            Height="36"
-            Padding="16,0,140,0"
-            Background="Transparent">
-            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                <FontIcon Glyph="&#xE713;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                <TextBlock
-                    Text="BackThread Settings"
-                    Style="{StaticResource CaptionTextBlockStyle}"
-                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
-                    VerticalAlignment="Center" />
-            </StackPanel>
-        </Grid>
-
-        <!-- Native WinUI 3 NavigationView -->
+    <Grid x:Name="RootGrid" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <!-- Native WinUI 3 NavigationView under the standard OS-managed title bar -->
         <NavigationView
             x:Name="NavView"
-            Grid.Row="1"
             PaneDisplayMode="Auto"
-            OpenPaneLength="240"
+            CompactModeThresholdWidth="640"
+            ExpandedModeThresholdWidth="960"
+            OpenPaneLength="220"
             IsSettingsVisible="False"
             IsBackButtonVisible="Collapsed"
             IsPaneToggleButtonVisible="True"
@@ -93,7 +72,7 @@
                 <InfoBar
                     x:Name="AppNotificationBar"
                     Grid.Row="0"
-                    Margin="28,12,28,0"
+                    Margin="16,12,16,0"
                     IsOpen="False"
                     IsClosable="True" />
 
@@ -102,7 +81,9 @@
                     x:Name="PageHost"
                     Grid.Row="1"
                     HorizontalAlignment="Stretch"
-                    VerticalAlignment="Stretch" />
+                    VerticalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    VerticalContentAlignment="Stretch" />
             </Grid>
         </NavigationView>
     </Grid>

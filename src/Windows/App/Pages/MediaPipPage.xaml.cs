@@ -9,20 +9,29 @@ public sealed partial class MediaPipPage : Page
 {
     private readonly DaemonClient daemon;
     private readonly DispatcherTimer timer;
+    private CancellationTokenSource? pageCts;
+    private bool isRefreshing;
 
     public MediaPipPage(DaemonClient daemon)
     {
         this.daemon = daemon;
         InitializeComponent();
 
-        timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         timer.Tick += async (_, _) => await RefreshAsync();
         Loaded += async (_, _) =>
         {
+            pageCts = new CancellationTokenSource();
             timer.Start();
             await RefreshAsync();
         };
-        Unloaded += (_, _) => timer.Stop();
+        Unloaded += (_, _) =>
+        {
+            timer.Stop();
+            pageCts?.Cancel();
+            pageCts?.Dispose();
+            pageCts = null;
+        };
     }
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
@@ -78,9 +87,18 @@ public sealed partial class MediaPipPage : Page
 
     private async Task RefreshAsync()
     {
+        if (isRefreshing)
+            return;
+        var ct = pageCts?.Token ?? CancellationToken.None;
+        if (ct.IsCancellationRequested)
+            return;
+
+        isRefreshing = true;
         try
         {
-            var media = await daemon.CallAsync(DaemonOperations.MediaStatus);
+            var media = await daemon.CallAsync(DaemonOperations.MediaStatus, ct: ct);
+            if (ct.IsCancellationRequested)
+                return;
             string owner = media.Str("owner", "WindowsOwned");
             string mode = media.Str("mode", "LivePcm");
             string stage = media.Str("stage", "Idle");
@@ -105,9 +123,16 @@ public sealed partial class MediaPipPage : Page
             PrevBtn.IsEnabled = !phoneOwned && media.Bool("session.canPrevious");
             NextBtn.IsEnabled = !phoneOwned && media.Bool("session.canNext");
         }
+        catch (OperationCanceledException)
+        {
+        }
         catch (Exception ex)
         {
             ShowStatus(InfoBarSeverity.Error, "Unable to read media status", ex.Message);
+        }
+        finally
+        {
+            isRefreshing = false;
         }
     }
 

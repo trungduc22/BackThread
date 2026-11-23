@@ -1,10 +1,10 @@
+using System.Runtime.InteropServices;
 using BackThread.App.Pages;
 using BackThread.App.Services;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using NativeShellKit.Abstractions.DependencyInjection;
 using NativeShellKit.Abstractions.Lifecycle;
 using NativeShellKit.Abstractions.Navigation;
@@ -13,12 +13,13 @@ using NativeShellKit.Abstractions.Settings;
 using NativeShellKit.Windows.SingleInstance;
 using NativeShellKit.Windows.Startup;
 using Windows.Graphics;
-using Windows.UI;
 
 namespace BackThread.App;
 
 public sealed partial class MainWindow : Window
 {
+    private const int DwmwaUseImmersiveDarkMode = 20;
+
     private readonly IThemeService theme;
     private readonly INotificationService notifications;
     private readonly DaemonClient daemon;
@@ -54,7 +55,7 @@ public sealed partial class MainWindow : Window
         ConfigureWindowChrome();
         RegisterRoutes();
 
-        RootGrid.ActualThemeChanged += (_, _) => UpdateTitleBarColors();
+        RootGrid.ActualThemeChanged += (_, _) => UpdateNativeTitleBarTheme();
         notifications.InAppNotificationRaised += OnInAppNotification;
         coordinator.ActivationCommandReceived += OnActivationCommand;
 
@@ -80,50 +81,46 @@ public sealed partial class MainWindow : Window
             _ => ElementTheme.Default
         };
         try { theme.ApplyTheme(mode); } catch { }
-        UpdateTitleBarColors();
+        UpdateNativeTitleBarTheme();
     }
 
     private void ConfigureWindowChrome()
     {
+        // Use the standard OS-managed title bar (ExtendsContentIntoTitleBar = false) for zero-lag
+        // native Win32 dragging, native Snap, and zero DWM top-border seam on Windows 10 & 11.
         Title = "BackThread Settings";
-        ExtendsContentIntoTitleBar = true;
-        SetTitleBar(AppTitleBar);
-
-        try
-        {
-            SystemBackdrop = new MicaBackdrop();
-        }
-        catch
-        {
-            // Fallback gracefully on Windows 10 or systems without Mica support.
-        }
+        ExtendsContentIntoTitleBar = false;
 
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         if (hwnd != nint.Zero)
         {
-            var appWindow = AppWindow.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(hwnd));
-            appWindow.Resize(new SizeInt32(1060, 720));
+            uint dpi = GetDpiForWindow(hwnd);
+            double scale = dpi > 0 ? dpi / 96.0 : 1.0;
+            int width = (int)Math.Round(1060 * scale);
+            int height = (int)Math.Round(720 * scale);
+
+            var windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
+            var appWindow = AppWindow.GetFromWindowId(windowId);
+            var displayArea = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary);
+            if (displayArea is not null)
+            {
+                width = Math.Min(width, Math.Max(700, displayArea.WorkArea.Width - 60));
+                height = Math.Min(height, Math.Max(500, displayArea.WorkArea.Height - 60));
+            }
+            appWindow.Resize(new SizeInt32(width, height));
         }
 
-        UpdateTitleBarColors();
+        UpdateNativeTitleBarTheme();
     }
 
-    private void UpdateTitleBarColors()
+    private void UpdateNativeTitleBarTheme()
     {
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        if (hwnd == nint.Zero || !AppWindowTitleBar.IsCustomizationSupported())
+        if (hwnd == nint.Zero)
             return;
 
-        var appWindow = AppWindow.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(hwnd));
-        var tb = appWindow.TitleBar;
-        bool isDark = RootGrid.ActualTheme == ElementTheme.Dark;
-
-        tb.ButtonBackgroundColor = Colors.Transparent;
-        tb.ButtonInactiveBackgroundColor = Colors.Transparent;
-        tb.ButtonForegroundColor = isDark ? Color.FromArgb(255, 240, 240, 240) : Color.FromArgb(255, 24, 24, 24);
-        tb.ButtonHoverForegroundColor = isDark ? Colors.White : Colors.Black;
-        tb.ButtonHoverBackgroundColor = isDark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(20, 0, 0, 0);
-        tb.ButtonPressedBackgroundColor = isDark ? Color.FromArgb(44, 255, 255, 255) : Color.FromArgb(36, 0, 0, 0);
+        int useDark = RootGrid.ActualTheme == ElementTheme.Dark ? 1 : 0;
+        _ = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref useDark, sizeof(int));
     }
 
     private void RegisterRoutes()
@@ -222,4 +219,10 @@ public sealed partial class MainWindow : Window
             }
         });
     }
+
+    [DllImport("dwmapi.dll", PreserveSig = true)]
+    private static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int attrValue, int attrSize);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint hwnd);
 }
