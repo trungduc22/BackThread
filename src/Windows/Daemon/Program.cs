@@ -54,6 +54,7 @@ public static class Program
 
             using var runtime = new HostRuntime(config);
             runtime.Log += log.Write;
+            runtime.OnOpenDashboardPageRequested = page => DashboardLauncher.Open(log, page);
             var auth = new IpcAuthManager(identity);
             await using var ipc = new DaemonIpcHost(identity, auth, runtime, log, () => stop.Cancel());
             await ipc.StartAsync(stop.Token).ConfigureAwait(false);

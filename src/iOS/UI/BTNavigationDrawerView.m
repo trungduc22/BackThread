@@ -140,7 +140,7 @@
     /* Primary destinations */
     NSArray<NSDictionary *> *items = @[
         @{@"tag": @1, @"icon": @"music", @"title": @"Now Playing"},
-        @{@"tag": @3, @"icon": @"actions", @"title": @"Quick Actions"},
+        @{@"tag": @3, @"icon": @"actions", @"title": @"Stream Deck"},
         @{@"tag": @4, @"icon": @"worker", @"title": @"Worker & Audio"},
         @{@"tag": @5, @"icon": @"bell", @"title": @"Notifications"},
         @{@"tag": @6, @"icon": @"settings", @"title": @"Settings & Pairing"}

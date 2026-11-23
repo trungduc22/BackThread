@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 using BackThread.Audio;
 using BackThread.Events;
+using BackThread.Host.StreamDeck;
 using BackThread.Media;
 using BackThread.Transport;
 using BackThread.Worker;
@@ -26,6 +27,9 @@ public sealed class HostRuntime : IDisposable
     private readonly VolumeSyncCoordinator volumeSync = new();
     private readonly string audioSyncConfigPath;
     public AudioSyncCoordinator AudioSync { get; }
+    public StreamDeckService StreamDeck { get; }
+    public Action<string>? OnOpenDashboardPageRequested { get; set; }
+    private volatile CancellationTokenSource? activeSessionCts;
     private readonly ISystemTelemetryProvider telemetryProvider;
     private readonly IPerAppAudioMixer audioMixer;
     private readonly IGpuMonitor gpuMonitor;
@@ -103,10 +107,15 @@ public sealed class HostRuntime : IDisposable
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "BackThread");
 
-        string registryPath = config.Lan.DeviceRegistryPath ?? Path.Combine(appDataRoot, "devices.json");
+        string defaultRegistryName = string.Equals(config.Transport, "localhost", StringComparison.OrdinalIgnoreCase)
+            ? "devices-simulator.json"
+            : "devices.json";
+        string registryPath = config.Lan.DeviceRegistryPath ?? Path.Combine(appDataRoot, defaultRegistryName);
         Devices = deviceRegistry ?? new DeviceRegistry(registryPath);
         audioSyncConfigPath = Path.Combine(appDataRoot, "audio-sync.json");
         AudioSync = new AudioSyncCoordinator(LoadAudioSyncConfig(audioSyncConfigPath));
+        StreamDeck = new StreamDeckService(Path.Combine(appDataRoot, "stream-deck.json"));
+        StreamDeck.ConfigChanged += cfg => { _ = PushDeckSnapshotToPhoneAsync(); };
 
         string defaultTokenPath = config.SpotifyTokenPath ?? Path.Combine(appDataRoot, "spotify-token.dat");
 
@@ -308,7 +317,51 @@ public sealed class HostRuntime : IDisposable
     }
 
     public IReadOnlyList<PairedDeviceRecord> ListDevices() => Devices.List();
-    public bool RevokeDevice(string deviceId) => Devices.Revoke(deviceId);
+    public bool RevokeDevice(string deviceId)
+    {
+        bool ok = Devices.Revoke(deviceId);
+        DisconnectIfActiveDevice(deviceId);
+        return ok;
+    }
+
+    public bool RemoveDevice(string deviceId)
+    {
+        bool ok = Devices.Remove(deviceId, preserveRevocationTombstone: true);
+        DisconnectIfActiveDevice(deviceId);
+        return ok;
+    }
+
+    public Task<bool> ToggleMuteAsync(CancellationToken ct)
+    {
+        var ep = endpointAudio.GetState();
+        bool next = !ep.Muted;
+        endpointAudio.SetMuted(next);
+        return Task.FromResult(next);
+    }
+
+    private void DisconnectIfActiveDevice(string deviceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId)) return;
+        string? activeId = ActiveRoute.Snapshot.ActiveDeviceId;
+        if (!string.IsNullOrWhiteSpace(activeId) &&
+            string.Equals(activeId, deviceId, StringComparison.OrdinalIgnoreCase))
+        {
+            Log?.Invoke($"Terminating active session for revoked/removed device {deviceId}");
+            try { activeSessionCts?.Cancel(); } catch { }
+        }
+    }
+
+    public async Task PushDeckSnapshotToPhoneAsync(CancellationToken ct = default)
+    {
+        var conn = connection;
+        if (conn is null) return;
+        try
+        {
+            var snap = StreamDeck.BuildRemoteSnapshot(deviceConnected: true);
+            await conn.SendAsync(LogicalChannel.Control, Message.Create("deck.snapshot", snap), ct).ConfigureAwait(false);
+        }
+        catch { /* Older iOS agents without deck.snapshot support ignore cleanly. */ }
+    }
     public IReadOnlyList<PerAppAudioSession> ListPerAppAudio() => audioMixer.ListSessions();
     public PerAppAudioSession? SetPerAppAudio(int processId, float? volumeScalar, bool? muted) => audioMixer.SetSessionVolume(processId, volumeScalar, muted);
     public IReadOnlyList<GpuAdapterSnapshot> SampleGpu() => gpuMonitor.Sample();
@@ -528,6 +581,10 @@ public sealed class HostRuntime : IDisposable
                         if (!alreadyAuthenticated)
                             await Authentication.ClientAsync(stream, key, connectTimeout.Token);
 
+                        if (Devices.IsRevoked(deviceId))
+                            throw new UnauthorizedAccessException($"Device '{deviceId}' is revoked; pair again before reconnecting.");
+
+                        activeSessionCts = session;
                         await using var c = new Connection(stream);
                         connection = c;
                         worker = new(c);
@@ -558,6 +615,7 @@ public sealed class HostRuntime : IDisposable
                             attempt = 0;
 
                             await c.RequestAsync(LogicalChannel.Control, "action.registry", new { actions = config.Actions.Select(a => new { a.Id, a.Title }) }, session.Token);
+                            await PushDeckSnapshotToPhoneAsync(session.Token);
 
                             // 1-tap automatic Wi-Fi credential provisioning over trusted USB so unplugging fails over seamlessly!
                             if (routeKind == TransportRouteKind.Usb && lanServer is not null && config.Lan.AutoProvisionOverUsb)
@@ -1297,6 +1355,41 @@ public sealed class HostRuntime : IDisposable
             var conn = connection;
             if (conn != null && !string.IsNullOrEmpty(m.Id))
                 await conn.SendAsync(f.Channel, Message.Create("ok", CurrentAudioControlState(), replyTo: m.Id), ct);
+            return;
+        }
+
+        if (m.Type == "deck.snapshot.get")
+        {
+            var conn = connection;
+            if (conn != null && !string.IsNullOrEmpty(m.Id))
+                await conn.SendAsync(f.Channel, Message.Create("ok", StreamDeck.BuildRemoteSnapshot(deviceConnected: true), replyTo: m.Id), ct);
+            return;
+        }
+
+        if (m.Type == "deck.profile.set")
+        {
+            string? pid = m.Body.TryGetProperty("profileId", out var pe) ? pe.GetString() : null;
+            if (!string.IsNullOrWhiteSpace(pid))
+                StreamDeck.SetActiveProfile(pid);
+            var conn = connection;
+            if (conn != null && !string.IsNullOrEmpty(m.Id))
+                await conn.SendAsync(f.Channel, Message.Create("ok", StreamDeck.BuildRemoteSnapshot(deviceConnected: true), replyTo: m.Id), ct);
+            return;
+        }
+
+        if (m.Type == "deck.invoke")
+        {
+            string tileId = m.Body.TryGetProperty("tileId", out var te) ? te.GetString() ?? "" : "";
+            var conn = connection;
+            if (string.IsNullOrWhiteSpace(tileId))
+            {
+                if (conn != null && !string.IsNullOrEmpty(m.Id))
+                    await conn.SendAsync(f.Channel, Message.Create("error", new { error = "tileId is required" }, replyTo: m.Id), ct);
+                return;
+            }
+            var exec = await StreamDeck.ExecuteTileAsync(tileId, this, OnOpenDashboardPageRequested, ct).ConfigureAwait(false);
+            if (conn != null && !string.IsNullOrEmpty(m.Id))
+                await conn.SendAsync(f.Channel, Message.Create("ok", exec, replyTo: m.Id), ct);
             return;
         }
 

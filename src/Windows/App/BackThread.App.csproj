@@ -20,9 +20,17 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>BackThread.App</AssemblyName>
     <RootNamespace>BackThread.App</RootNamespace>
+    <Version>0.3.0-preview.11</Version>
+    <AssemblyVersion>0.3.0.11</AssemblyVersion>
+    <FileVersion>0.3.0.11</FileVersion>
+    <ApplicationIcon>../Daemon/Assets/backthread.ico</ApplicationIcon>
     <!-- WinUI/CsWinRT generated sources emit analyzer warnings outside our control. -->
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="../Daemon/Assets/backthread.ico" Link="Assets/backthread.ico" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 
   <ItemGroup>
     <Compile Include="../Daemon/Contract/DaemonContract.cs" Link="Contract/DaemonContract.cs" />

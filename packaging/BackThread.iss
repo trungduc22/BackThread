@@ -1,5 +1,8 @@
 #ifndef AppVersion
-  #define AppVersion "0.2.0-beta.2"
+  #define AppVersion "0.3.0-preview.11"
+#endif
+#ifndef NumericVersion
+  #define NumericVersion "0.3.0.11"
 #endif
 #ifndef PayloadDir
   #define PayloadDir "..\artifacts\release\Windows"
@@ -31,12 +34,12 @@ RestartApplications=no
 OutputDir={#OutputDir}
 OutputBaseFilename=BackThread-Setup-x64
 SetupIconFile=..\src\Windows\Daemon\Assets\backthread.ico
-UninstallDisplayIcon={app}\Assets\backthread.ico
+UninstallDisplayIcon={app}\BackThread.App.exe,0
 UninstallDisplayName=BackThread
 Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
-VersionInfoVersion=0.2.0.2
+VersionInfoVersion={#NumericVersion}
 VersionInfoTextVersion={#AppVersion}
 
 [Languages]
@@ -45,12 +48,43 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[InstallDelete]
+; Clean obsolete binaries and stale symbols from prior installs inside {app} only.
+; Never touches %LOCALAPPDATA%\BackThread user data (devices, history, audio, deck, SSH credentials).
+Type: files; Name: "{app}\BackThread.Tray.*"
+Type: files; Name: "{app}\BackThread.Simulator.*"
+Type: files; Name: "{app}\BackThread.DeviceTests.*"
+Type: files; Name: "{app}\*.pdb"
+
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Excludes: "session.key,local.json,*.dpapi,*.secret,*.log"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\BackThread"; Filename: "{app}\BackThread.Daemon.exe"; Parameters: "--open-dashboard"; WorkingDir: "{app}"; IconFilename: "{app}\Assets\backthread.ico"; Comment: "BackThread — iPhone Desk Companion & WASAPI Audio Bridge"
-Name: "{autodesktop}\BackThread"; Filename: "{app}\BackThread.Daemon.exe"; Parameters: "--open-dashboard"; WorkingDir: "{app}"; IconFilename: "{app}\Assets\backthread.ico"; Tasks: desktopicon; Comment: "BackThread — iPhone Desk Companion & WASAPI Audio Bridge"
+Name: "{autoprograms}\BackThread"; Filename: "{app}\BackThread.Daemon.exe"; Parameters: "--open-dashboard"; WorkingDir: "{app}"; IconFilename: "{app}\BackThread.App.exe"; Comment: "BackThread — iPhone Desk Companion & WASAPI Audio Bridge"
+Name: "{autodesktop}\BackThread"; Filename: "{app}\BackThread.Daemon.exe"; Parameters: "--open-dashboard"; WorkingDir: "{app}"; IconFilename: "{app}\BackThread.App.exe"; Tasks: desktopicon; Comment: "BackThread — iPhone Desk Companion & WASAPI Audio Bridge"
 
 [Run]
 Filename: "{app}\BackThread.Daemon.exe"; Parameters: "--open-dashboard"; Description: "{cm:LaunchProgram,BackThread}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure StopRunningBackThreadProcesses();
+var
+  ResultCode: Integer;
+begin
+  Exec('taskkill.exe', '/F /T /IM BackThread.App.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /T /IM BackThread.Daemon.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /T /IM BackThread.Tray.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(400);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopRunningBackThreadProcesses();
+  Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    StopRunningBackThreadProcesses();
+end;

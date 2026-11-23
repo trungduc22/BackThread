@@ -500,6 +500,12 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     _quickActionsView.onActionInvoked = ^(NSString *actionId) {
         [weakSelf invokeQuickAction:actionId];
     };
+    _quickActionsView.onDeckTileInvoked = ^(NSString *tileId) {
+        [weakSelf.agent command:@"deck.invoke" body:@{@"tileId": tileId ?: @""}];
+    };
+    _quickActionsView.onDeckProfileSelected = ^(NSString *profileId) {
+        [weakSelf.agent command:@"deck.profile.set" body:@{@"profileId": profileId ?: @""}];
+    };
 
     _workerStatusView = [BTWorkerStatusView new];
     _workerStatusView.onCancelJobTapped = ^(NSString *jobId) {
@@ -963,6 +969,8 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         [self refreshMediaUI];
     } else if ([type isEqualToString:@"media.command"]) {
         [_directPlayer applyRemoteCommand:body ?: @{}];
+    } else if ([type isEqualToString:@"deck.snapshot"]) {
+        [_quickActionsView updateDeckSnapshot:body ?: @{}];
     } else if ([type isEqualToString:@"action.registry"]) {
         NSArray *raw = [body[@"actions"] isKindOfClass:NSArray.class] ? body[@"actions"] : @[];
         NSMutableArray *filtered = [NSMutableArray new];

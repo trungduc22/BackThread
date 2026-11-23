@@ -1,6 +1,7 @@
 using BackThread.App.Pages;
 using BackThread.App.Services;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media.Imaging;
 using NativeShellKit.Abstractions.DependencyInjection;
 using NativeShellKit.Abstractions.Lifecycle;
 using NativeShellKit.Abstractions.Navigation;
@@ -20,6 +21,7 @@ public sealed partial class MainWindow : Window
     private readonly INotificationService notifications;
     private readonly IShellWindowService windowService;
     private readonly DaemonClient daemon;
+    private readonly LocalizationService localization;
     private readonly WindowsStartupService startup;
     private readonly IDiagnosticsService diagnostics;
     private readonly SingleInstanceCoordinator coordinator;
@@ -32,7 +34,7 @@ public sealed partial class MainWindow : Window
         ["diagnostics"] = "advanced",
         ["updates"] = "advanced",
         ["offload"] = "workers",
-        ["deck"] = "workers",
+        ["streamdeck"] = "deck",
         ["rules"] = "workers"
     };
 
@@ -47,6 +49,7 @@ public sealed partial class MainWindow : Window
         notifications = host.Services.GetRequiredService<INotificationService>();
         windowService = host.Services.GetRequiredService<IShellWindowService>();
         daemon = host.Services.GetRequiredService<DaemonClient>();
+        localization = host.Services.GetRequiredService<LocalizationService>();
         startup = host.Services.GetRequiredService<WindowsStartupService>();
         diagnostics = host.Services.GetRequiredService<IDiagnosticsService>();
         coordinator = host.Services.GetRequiredService<SingleInstanceCoordinator>();
@@ -54,16 +57,25 @@ public sealed partial class MainWindow : Window
 
         RegisterRoutes();
 
+        string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "backthread.ico");
+        if (File.Exists(iconPath))
+        {
+            try { ShellFrame.AppIconSource = new BitmapImage(new Uri(iconPath)); } catch { }
+        }
+
         shellAttachment = ShellFrame.AttachServices(
             navigation,
             theme,
             notifications,
             windowService,
             window: this,
-            appTitle: "BackThread Settings");
+            appTitle: localization.T("app.title"));
 
         if (windowService is ShellWindowService sws)
         {
+            if (File.Exists(iconPath))
+                sws.TrySetWindowIcon(iconPath);
+
             sws.SetSizeConstraints(
                 new WindowSizeConstraints(
                     MinWidthDip: 800,
@@ -73,9 +85,11 @@ public sealed partial class MainWindow : Window
                 resizeToRecommended: true);
         }
 
+        localization.LanguageChanged += OnLanguageChanged;
         coordinator.ActivationCommandReceived += OnActivationCommand;
         Closed += (_, _) =>
         {
+            localization.LanguageChanged -= OnLanguageChanged;
             coordinator.ActivationCommandReceived -= OnActivationCommand;
             shellAttachment.Dispose();
             if (windowService is IDisposable disposableWindowService)
@@ -92,17 +106,32 @@ public sealed partial class MainWindow : Window
         theme.ApplyTheme(mode);
     }
 
+    private void OnLanguageChanged(object? sender, EventArgs e)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            string currentRoute = navigation.CurrentRoute ?? "overview";
+            RegisterRoutes();
+            ShellFrame.AppTitle = localization.T("app.title");
+            Title = localization.T("app.title");
+            ShellFrame.ClearViewCache();
+            ShellFrame.RebuildNavigationItems();
+            NavigateTo(currentRoute);
+        });
+    }
+
     private void RegisterRoutes()
     {
-        navigation.RegisterRoute(new NavigationRouteDescriptor("overview", "Overview", "\uE80F", () => new OverviewPage(daemon, NavigateTo)));
-        navigation.RegisterRoute(new NavigationRouteDescriptor("devices", "Devices", "\uE8EA", () => new DevicesPairingPage(daemon)));
-        navigation.RegisterRoute(new NavigationRouteDescriptor("connection", "Connection", "\uE701", () => new ConnectionPage(daemon, NavigateTo)));
-        navigation.RegisterRoute(new NavigationRouteDescriptor("audio", "Audio", "\uE767", () => new AudioPage(daemon)));
-        navigation.RegisterRoute(new NavigationRouteDescriptor("media", "Media & PiP", "\uE768", () => new MediaPipPage(daemon)));
-        navigation.RegisterRoute(new NavigationRouteDescriptor("notifications", "Notifications", "\uEA8F", () => new NotificationsIntegrationsPage(daemon, notifications)));
-        navigation.RegisterRoute(new NavigationRouteDescriptor("workers", "Workers & Rules", "\uE90F", () => new WorkersRulesPage(daemon)));
-        navigation.RegisterRoute(new NavigationRouteDescriptor("advanced", "Advanced", "\uE713",
-            () => new AdvancedPage(daemon, startup, diagnostics, updater, () => currentThemeMode, SetThemeMode, Close),
+        navigation.RegisterRoute(new NavigationRouteDescriptor("overview", localization.T("nav.overview"), "\uE80F", () => new OverviewPage(daemon, NavigateTo)));
+        navigation.RegisterRoute(new NavigationRouteDescriptor("devices", localization.T("nav.devices"), "\uE8EA", () => new DevicesPairingPage(daemon, localization)));
+        navigation.RegisterRoute(new NavigationRouteDescriptor("connection", localization.T("nav.connection"), "\uE701", () => new ConnectionPage(daemon, NavigateTo)));
+        navigation.RegisterRoute(new NavigationRouteDescriptor("audio", localization.T("nav.audio"), "\uE767", () => new AudioPage(daemon)));
+        navigation.RegisterRoute(new NavigationRouteDescriptor("media", localization.T("nav.media"), "\uE768", () => new MediaPipPage(daemon)));
+        navigation.RegisterRoute(new NavigationRouteDescriptor("notifications", localization.T("nav.notifications"), "\uEA8F", () => new NotificationsIntegrationsPage(daemon, notifications)));
+        navigation.RegisterRoute(new NavigationRouteDescriptor("deck", localization.T("nav.deck"), "\uE80A", () => new StreamDeckPage(daemon, localization)));
+        navigation.RegisterRoute(new NavigationRouteDescriptor("workers", localization.T("nav.workers"), "\uE90F", () => new WorkersRulesPage(daemon)));
+        navigation.RegisterRoute(new NavigationRouteDescriptor("advanced", localization.T("nav.advanced"), "\uE713",
+            () => new AdvancedPage(daemon, localization, startup, diagnostics, windowService as ShellWindowService, updater, () => currentThemeMode, SetThemeMode, Close),
             IsFooterItem: true));
     }
 

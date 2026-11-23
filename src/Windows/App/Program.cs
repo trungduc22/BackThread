@@ -50,6 +50,7 @@ public static class Program
                     services.AddSingleton(coordinator);
                     services.AddCommunicationServices();
                     services.AddSecurityAndDiagnostics();
+                    services.AddSingleton(new LocalizationService());
                     services.AddSingleton(sp => new DaemonClient(
                         sp.GetRequiredService<AppIdentity>(),
                         sp.GetRequiredService<IpcAuthManager>()));
@@ -57,7 +58,7 @@ public static class Program
                     {
                         RepositoryOwner = "trungduc22",
                         RepositoryName = "BackThread",
-                        CurrentVersion = "0.2.0",
+                        CurrentVersion = ResolveInstalledVersion(),
                         Channel = UpdateChannel.Preview,
                         Architecture = "x64",
                         AssetNamePattern = "BackThread-Setup-x64.exe",
@@ -88,6 +89,21 @@ public static class Program
         {
             coordinator.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
+    }
+
+    private static string ResolveInstalledVersion()
+    {
+        var asm = typeof(Program).Assembly;
+        string? info = System.Reflection.CustomAttributeExtensions
+            .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(asm)?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            int plus = info.IndexOf('+');
+            string clean = plus > 0 ? info[..plus] : info;
+            if (SemanticVersion.TryParse(clean, out _))
+                return clean;
+        }
+        return asm.GetName().Version?.ToString(3) ?? "0.3.0-preview.11";
     }
 
     private static string? ParseArg(string[] args, string name)

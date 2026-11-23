@@ -1,12 +1,31 @@
 #import "BTQuickActionsView.h"
 #import "BTTheme.h"
 
+static UIColor *BTColorFromHex(NSString *hex, UIColor *fallback) {
+    if (![hex isKindOfClass:NSString.class] || hex.length < 6) return fallback;
+    NSString *clean = [hex hasPrefix:@"#"] ? [hex substringFromIndex:1] : hex;
+    if (clean.length != 6) return fallback;
+    unsigned int rgb = 0;
+    if (![[NSScanner scannerWithString:clean] scanHexInt:&rgb]) return fallback;
+    return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0
+                           green:((rgb >> 8) & 0xFF) / 255.0
+                            blue:(rgb & 0xFF) / 255.0
+                           alpha:1.0];
+}
+
 @implementation BTQuickActionsView {
     UIScrollView *_scroll;
     UIStackView *_rowsStack;
     UILabel *_headerLabel;
     UILabel *_feedbackLabel;
+    UIStackView *_deckBar;
+    UIButton *_profileButton;
+    UIButton *_prevPageButton;
+    UILabel *_pageLabel;
+    UIButton *_nextPageButton;
     NSArray<NSDictionary *> *_actions;
+    NSDictionary *_deckSnapshot;
+    NSInteger _pageIndex;
     BOOL _lastLandscape;
 }
 
@@ -14,22 +33,34 @@
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = [BTTheme groupedBackgroundColor];
         _actions = @[];
+        _pageIndex = [[NSUserDefaults standardUserDefaults] integerForKey:@"bt.deck.lastPageIndex"];
 
         _scroll = [UIScrollView new];
         _scroll.translatesAutoresizingMaskIntoConstraints = NO;
         [self addSubview:_scroll];
 
         _headerLabel = [BTTheme labelWithSize:13 weight:UIFontWeightSemibold color:[BTTheme textSecondary]];
-        _headerLabel.text = @"WINDOWS ACTIONS";
+        _headerLabel.text = @"STREAM DECK";
 
         _feedbackLabel = [BTTheme labelWithSize:13 weight:UIFontWeightRegular color:[BTTheme textSecondary]];
-        _feedbackLabel.text = @"Tap an action to run it on your PC.";
+        _feedbackLabel.text = @"Tap a tile to run it on your PC.";
+
+        _profileButton = [BTTheme pillButtonWithTitle:@"Profile" target:self action:@selector(cycleProfile)];
+        _prevPageButton = [BTTheme pillButtonWithTitle:@"‹" target:self action:@selector(prevPage)];
+        _pageLabel = [BTTheme labelWithSize:12 weight:UIFontWeightSemibold color:[BTTheme textSecondary]];
+        _pageLabel.textAlignment = NSTextAlignmentCenter;
+        _nextPageButton = [BTTheme pillButtonWithTitle:@"›" target:self action:@selector(nextPage)];
+
+        _deckBar = [[UIStackView alloc] initWithArrangedSubviews:@[_profileButton, _prevPageButton, _pageLabel, _nextPageButton]];
+        _deckBar.axis = UILayoutConstraintAxisHorizontal;
+        _deckBar.spacing = 6;
+        _deckBar.hidden = YES;
 
         _rowsStack = [UIStackView new];
         _rowsStack.axis = UILayoutConstraintAxisVertical;
-        _rowsStack.spacing = 8;
+        _rowsStack.spacing = 10;
 
-        UIStackView *outer = [[UIStackView alloc] initWithArrangedSubviews:@[_headerLabel, _feedbackLabel, _rowsStack]];
+        UIStackView *outer = [[UIStackView alloc] initWithArrangedSubviews:@[_headerLabel, _deckBar, _feedbackLabel, _rowsStack]];
         outer.axis = UILayoutConstraintAxisVertical;
         outer.spacing = 8;
         outer.translatesAutoresizingMaskIntoConstraints = NO;
@@ -63,18 +94,64 @@
 
 - (void)updateActions:(NSArray<NSDictionary *> *)actions {
     _actions = [actions copy] ?: @[];
+    if (!_deckSnapshot) [self rebuildGrid];
+}
+
+- (void)updateDeckSnapshot:(NSDictionary *)snapshot {
+    if (![snapshot isKindOfClass:NSDictionary.class]) return;
+    _deckSnapshot = [snapshot copy];
+    NSString *pid = [snapshot[@"activeProfileId"] isKindOfClass:NSString.class] ? snapshot[@"activeProfileId"] : @"";
+    if (pid.length) [[NSUserDefaults standardUserDefaults] setObject:pid forKey:@"bt.deck.lastProfileId"];
     [self rebuildGrid];
 }
 
 - (void)showFeedbackText:(NSString *)text {
-    _feedbackLabel.text = text.length ? text : @"Tap any action to trigger on Windows";
+    _feedbackLabel.text = text.length ? text : @"Tap any tile to trigger on Windows";
+}
+
+- (void)cycleProfile {
+    NSArray *ids = [_deckSnapshot[@"profileIds"] isKindOfClass:NSArray.class] ? _deckSnapshot[@"profileIds"] : @[];
+    if (ids.count < 2) return;
+    NSString *cur = [_deckSnapshot[@"activeProfileId"] isKindOfClass:NSString.class] ? _deckSnapshot[@"activeProfileId"] : @"";
+    NSUInteger idx = [ids indexOfObject:cur];
+    NSUInteger next = (idx == NSNotFound) ? 0 : (idx + 1) % ids.count;
+    NSString *nextId = [ids[next] isKindOfClass:NSString.class] ? ids[next] : @"";
+    if (nextId.length && self.onDeckProfileSelected) {
+        _pageIndex = 0;
+        self.onDeckProfileSelected(nextId);
+    }
+}
+
+- (void)prevPage {
+    if (_pageIndex > 0) {
+        _pageIndex--;
+        [[NSUserDefaults standardUserDefaults] setInteger:_pageIndex forKey:@"bt.deck.lastPageIndex"];
+        [self rebuildGrid];
+    }
+}
+
+- (void)nextPage {
+    NSArray *pages = [_deckSnapshot[@"pages"] isKindOfClass:NSArray.class] ? _deckSnapshot[@"pages"] : @[];
+    if ((NSUInteger)(_pageIndex + 1) < pages.count) {
+        _pageIndex++;
+        [[NSUserDefaults standardUserDefaults] setInteger:_pageIndex forKey:@"bt.deck.lastPageIndex"];
+        [self rebuildGrid];
+    }
 }
 
 - (void)actionTapped:(UIButton *)button {
     NSString *aid = button.accessibilityIdentifier;
     if (!aid.length) return;
-    _feedbackLabel.text = [NSString stringWithFormat:@"Invoked: %@", [button titleForState:UIControlStateNormal] ?: aid];
-    if (self.onActionInvoked) self.onActionInvoked(aid);
+    [UIView animateWithDuration:0.08 animations:^{ button.transform = CGAffineTransformMakeScale(0.95, 0.95); }
+                     completion:^(__unused BOOL finished) {
+        [UIView animateWithDuration:0.12 animations:^{ button.transform = CGAffineTransformIdentity; }];
+    }];
+    _feedbackLabel.text = [NSString stringWithFormat:@"Running: %@", [button titleForState:UIControlStateNormal] ?: aid];
+    if (_deckSnapshot && self.onDeckTileInvoked) {
+        self.onDeckTileInvoked(aid);
+    } else if (self.onActionInvoked) {
+        self.onActionInvoked(aid);
+    }
 }
 
 - (void)rebuildGrid {
@@ -82,11 +159,34 @@
         [_rowsStack removeArrangedSubview:v];
         [v removeFromSuperview];
     }
+
+    if (_deckSnapshot) {
+        NSArray *pages = [_deckSnapshot[@"pages"] isKindOfClass:NSArray.class] ? _deckSnapshot[@"pages"] : @[];
+        NSString *profName = [_deckSnapshot[@"activeProfileName"] isKindOfClass:NSString.class] ? _deckSnapshot[@"activeProfileName"] : @"Deck";
+        [_profileButton setTitle:[NSString stringWithFormat:@"%@ ▾", profName] forState:UIControlStateNormal];
+        if (_pageIndex < 0) _pageIndex = 0;
+        if (pages.count > 0 && (NSUInteger)_pageIndex >= pages.count) _pageIndex = (NSInteger)pages.count - 1;
+        _pageLabel.text = [NSString stringWithFormat:@"%ld / %lu", (long)(_pageIndex + 1), (unsigned long)MAX((NSUInteger)1, pages.count)];
+        _prevPageButton.enabled = (_pageIndex > 0);
+        _nextPageButton.enabled = ((NSUInteger)(_pageIndex + 1) < pages.count);
+        _deckBar.hidden = NO;
+
+        NSDictionary *page = pages.count > 0 ? pages[(NSUInteger)_pageIndex] : nil;
+        NSArray *tiles = [page[@"tiles"] isKindOfClass:NSArray.class] ? page[@"tiles"] : @[];
+        if (tiles.count > 0) {
+            NSUInteger cols = _lastLandscape ? 4 : 3;
+            [self renderTileArray:tiles columns:cols isDeck:YES];
+            return;
+        }
+    } else {
+        _deckBar.hidden = YES;
+    }
+
     if (_actions.count == 0) {
         UIView *card = [BTTheme cardView];
         UILabel *empty = [BTTheme labelWithSize:13 weight:UIFontWeightMedium color:[BTTheme textSecondary]];
         empty.numberOfLines = 2;
-        empty.text = @"No quick actions available yet.\nConnect to your PC to sync actions.";
+        empty.text = @"No Stream Deck tiles available yet.\nConnect to your PC to sync your deck.";
         empty.translatesAutoresizingMaskIntoConstraints = NO;
         [card addSubview:empty];
         [NSLayoutConstraint activateConstraints:@[
@@ -99,8 +199,12 @@
         return;
     }
 
-    NSUInteger cols = _lastLandscape ? 2 : 1;
-    NSUInteger count = MIN((NSUInteger)32, _actions.count);
+    NSUInteger cols = _lastLandscape ? 3 : 2;
+    [self renderTileArray:_actions columns:cols isDeck:NO];
+}
+
+- (void)renderTileArray:(NSArray<NSDictionary *> *)items columns:(NSUInteger)cols isDeck:(BOOL)isDeck {
+    NSUInteger count = MIN((NSUInteger)36, items.count);
     for (NSUInteger i = 0; i < count; i += cols) {
         UIStackView *row = [UIStackView new];
         row.axis = UILayoutConstraintAxisHorizontal;
@@ -109,17 +213,32 @@
         for (NSUInteger c = 0; c < cols; c++) {
             NSUInteger idx = i + c;
             if (idx < count) {
-                NSDictionary *act = _actions[idx];
-                NSString *title = [act[@"title"] isKindOfClass:NSString.class] ? act[@"title"] : @"Action";
-                NSString *aid = [act[@"id"] isKindOfClass:NSString.class] ? act[@"id"] : @"";
-                UIButton *btn = [BTTheme pillButtonWithTitle:title target:self action:@selector(actionTapped:)];
+                NSDictionary *item = items[idx];
+                NSString *title = [item[@"title"] isKindOfClass:NSString.class] ? item[@"title"] : @"Action";
+                NSString *aid = [item[@"id"] isKindOfClass:NSString.class] ? item[@"id"] : @"";
+                BOOL available = !isDeck || ![item[@"available"] isKindOfClass:NSNumber.class] || [item[@"available"] boolValue];
+                UIColor *accent = isDeck ? BTColorFromHex(item[@"accentHex"], [BTTheme accentColor]) : [BTTheme accentColor];
+
+                UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+                [btn setTitle:title forState:UIControlStateNormal];
+                [btn setTitleColor:[BTTheme textPrimary] forState:UIControlStateNormal];
+                [btn setTitleColor:[BTTheme textSecondary] forState:UIControlStateDisabled];
+                btn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+                btn.titleLabel.numberOfLines = 2;
+                btn.titleLabel.textAlignment = NSTextAlignmentCenter;
                 btn.backgroundColor = [BTTheme surfaceColor];
-                [btn.heightAnchor constraintGreaterThanOrEqualToConstant:52].active = YES;
+                btn.layer.cornerRadius = 12;
+                btn.layer.borderWidth = 1.5;
+                btn.layer.borderColor = [accent colorWithAlphaComponent:available ? 0.65 : 0.2].CGColor;
+                btn.contentEdgeInsets = UIEdgeInsetsMake(10, 8, 10, 8);
+                btn.enabled = available;
+                btn.alpha = available ? 1.0 : 0.45;
                 btn.accessibilityIdentifier = aid;
+                [btn.heightAnchor constraintGreaterThanOrEqualToConstant:64].active = YES;
+                [btn addTarget:self action:@selector(actionTapped:) forControlEvents:UIControlEventTouchUpInside];
                 [row addArrangedSubview:btn];
             } else {
-                UIView *spacer = [UIView new];
-                [row addArrangedSubview:spacer];
+                [row addArrangedSubview:[UIView new]];
             }
         }
         [_rowsStack addArrangedSubview:row];

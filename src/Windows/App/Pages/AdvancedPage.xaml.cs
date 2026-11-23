@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Reflection;
+using System.Text;
 using BackThread.App.Services;
 using BackThread.Desktop;
 using BackThread.Ssh;
@@ -8,14 +10,18 @@ using NativeShellKit.Abstractions.Navigation;
 using NativeShellKit.Abstractions.Settings;
 using NativeShellKit.Updating;
 using NativeShellKit.Windows.Startup;
+using NativeShellKit.WinUI.Shell;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace BackThread.App.Pages;
 
 public sealed partial class AdvancedPage : Page
 {
     private readonly DaemonClient daemon;
+    private readonly LocalizationService loc;
     private readonly WindowsStartupService startup;
     private readonly IDiagnosticsService diagnostics;
+    private readonly ShellWindowService? windowService;
     private readonly UpdateManager updater;
     private readonly Func<AppThemeMode> getTheme;
     private readonly Action<AppThemeMode> setTheme;
@@ -24,16 +30,20 @@ public sealed partial class AdvancedPage : Page
 
     public AdvancedPage(
         DaemonClient daemon,
+        LocalizationService loc,
         WindowsStartupService startup,
         IDiagnosticsService diagnostics,
+        ShellWindowService? windowService,
         UpdateManager updater,
         Func<AppThemeMode> getTheme,
         Action<AppThemeMode> setTheme,
         Action closeApp)
     {
         this.daemon = daemon;
+        this.loc = loc;
         this.startup = startup;
         this.diagnostics = diagnostics;
+        this.windowService = windowService;
         this.updater = updater;
         this.getTheme = getTheme;
         this.setTheme = setTheme;
@@ -51,12 +61,96 @@ public sealed partial class AdvancedPage : Page
         initializing = true;
         StartupToggle.IsOn = startup.IsEnabled();
         SelectTheme(getTheme());
+        SelectLanguage(loc.Preference);
+        ApplyLocalization();
         initializing = false;
 
-        string? ver = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3);
-        VersionText.Text = $"Version {ver ?? "0.2.0"} · MIT License";
+        string? infoVer = Assembly.GetExecutingAssembly()
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        VersionText.Text = $"Version {infoVer ?? "0.3.0-preview.11"} · MIT License";
+        InstallDiagBox.Text = BuildRuntimeDiagnosticReport();
 
         Loaded += async (_, _) => await RefreshAsync();
+    }
+
+    private void ApplyLocalization()
+    {
+        LanguageTitleText.Text = loc.T("advanced.language.title");
+        LanguageDescText.Text = loc.T("advanced.language.desc");
+        LangSystemItem.Content = loc.T("advanced.language.system");
+        CopyDiagButton.Content = loc.T("advanced.diagnostics.copy");
+    }
+
+    private void SelectLanguage(AppLanguagePreference pref)
+    {
+        string target = pref.ToString();
+        foreach (object item in LanguageCombo.Items)
+        {
+            if (item is ComboBoxItem cbi &&
+                cbi.Tag is string tag &&
+                string.Equals(tag, target, StringComparison.OrdinalIgnoreCase))
+            {
+                LanguageCombo.SelectedItem = cbi;
+                return;
+            }
+        }
+    }
+
+    private void OnLanguageChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (initializing || LanguageCombo.SelectedItem is not ComboBoxItem { Tag: string tag })
+            return;
+        var pref = tag switch
+        {
+            "Vietnamese" => AppLanguagePreference.Vietnamese,
+            "English" => AppLanguagePreference.English,
+            _ => AppLanguagePreference.System
+        };
+        loc.SetPreference(pref);
+    }
+
+    private void OnCopyDiagnosticsClick(object sender, RoutedEventArgs e)
+    {
+        string report = BuildRuntimeDiagnosticReport();
+        InstallDiagBox.Text = report;
+        var pkg = new DataPackage();
+        pkg.SetText(report);
+        Clipboard.SetContent(pkg);
+        ShowStatus(InfoBarSeverity.Success, loc.T("advanced.diagnostics.title"), loc.T("advanced.diagnostics.copied"));
+    }
+
+    private string BuildRuntimeDiagnosticReport()
+    {
+        var appAsm = Assembly.GetExecutingAssembly();
+        string infoVer = appAsm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
+        int plusIdx = infoVer.IndexOf('+');
+        string appVersion = plusIdx > 0 ? infoVer[..plusIdx] : infoVer;
+        string sourceCommit = plusIdx > 0 ? infoVer[(plusIdx + 1)..] : "local";
+
+        string exePath = Environment.ProcessPath ?? AppContext.BaseDirectory;
+        var nskAsm = typeof(ShellWindowService).Assembly;
+        string nskVer = nskAsm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? nskAsm.GetName().Version?.ToString() ?? "unknown";
+        string nskPath = nskAsm.Location;
+
+        string winAppSdkVer = typeof(Microsoft.UI.Xaml.Window).Assembly.GetName().Version?.ToString() ?? "unknown";
+        var winDiag = windowService?.CaptureWindowDiagnostics();
+        bool isInstalled = File.Exists(Path.Combine(AppContext.BaseDirectory, "unins000.exe"));
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"Application Version : {appVersion}");
+        sb.AppendLine($"Source Commit       : {sourceCommit}");
+        sb.AppendLine($"Executable Path     : {exePath}");
+        sb.AppendLine($"Process ID          : {Environment.ProcessId}");
+        sb.AppendLine($"NativeShellKit      : {nskVer}");
+        sb.AppendLine($"NativeShellKit Path : {nskPath}");
+        sb.AppendLine($"Windows Version     : {Environment.OSVersion.VersionString}");
+        sb.AppendLine($"Windows App SDK     : {winAppSdkVer}");
+        sb.AppendLine($"Title-Bar Mode      : {(winDiag is null ? "unknown" : $"{winDiag.RequestedTitleBarMode} (Integrated={winDiag.IsIntegratedTitleBarActive}, Extends={winDiag.ExtendsContentIntoTitleBar}, NativeMinMax={winDiag.UsesNativePresenterMinMax}, Subclass={winDiag.UsesWin32Subclass})")}");
+        sb.AppendLine($"Rendering Scale     : {(winDiag?.RasterizationScale ?? 1.0):0.00}x");
+        sb.AppendLine($"Installation Type   : {(isInstalled ? "Installed (Inno Setup)" : "Portable / Dev")}");
+        sb.AppendLine($"UI Language         : {loc.Preference} (effective={loc.EffectiveLanguageCode})");
+        return sb.ToString().TrimEnd();
     }
 
     private void OnStartupToggled(object sender, RoutedEventArgs e)

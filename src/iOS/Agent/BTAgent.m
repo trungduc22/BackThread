@@ -246,7 +246,7 @@ static BOOL jsonDepth(id value, unsigned depth) {
 - (BOOL)send:(NSString *)type body:(NSDictionary *)body reply:(id)reply channel:(uint16_t)channel generation:(uint64_t)generation {
     NSMutableDictionary *m = [@{@"type": type, @"body": body ?: @{}} mutableCopy];
     if ([reply isKindOfClass:NSString.class]) m[@"replyTo"] = reply;
-    if ([type isEqual:@"media.command"] || [type isEqual:@"action.invoke"] || [type isEqual:@"job.cancel"] || [type isEqual:@"audio.output.set"] || [type isEqual:@"audio.volume.set"] || [type isEqual:@"audio.control.get"]) {
+    if ([type isEqual:@"media.command"] || [type isEqual:@"action.invoke"] || [type isEqual:@"deck.invoke"] || [type isEqual:@"deck.profile.set"] || [type isEqual:@"deck.snapshot.get"] || [type isEqual:@"job.cancel"] || [type isEqual:@"audio.output.set"] || [type isEqual:@"audio.volume.set"] || [type isEqual:@"audio.control.get"]) {
         m[@"id"] = [[[NSUUID UUID] UUIDString] lowercaseString];
     }
     NSData *data = [NSJSONSerialization dataWithJSONObject:m options:0 error:nil];
@@ -980,7 +980,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                 [self notify:type body:b];
                 [self send:@"ok" body:@{@"received": @YES, @"accepted": @YES} reply:rid channel:h.channel];
             }
-            else if ([type isEqual:@"media.state"] || [type isEqual:@"action.registry"]) {
+            else if ([type isEqual:@"media.state"] || [type isEqual:@"action.registry"] || [type isEqual:@"deck.snapshot"]) {
                 [self notify:type body:b];
                 [self send:@"ok" body:@{@"received": @YES} reply:rid channel:h.channel];
             }

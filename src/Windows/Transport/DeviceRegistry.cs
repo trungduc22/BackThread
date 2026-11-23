@@ -52,9 +52,14 @@ public sealed record PairedDeviceRecord(
 /// </summary>
 public sealed class DeviceRegistry
 {
+    private sealed record RegistryFileEnvelope(
+        PairedDeviceRecord[] Devices,
+        string[] RevokedDeviceIds);
+
     private readonly string? persistPath;
     private readonly Lock gate = new();
     private readonly Dictionary<string, PairedDeviceRecord> devices = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> revokedTombstones = new(StringComparer.OrdinalIgnoreCase);
 
     public DeviceRegistry(string? persistPath = null)
     {
@@ -63,8 +68,35 @@ public sealed class DeviceRegistry
         {
             try
             {
-                var loaded = JsonSerializer.Deserialize<PairedDeviceRecord[]>(File.ReadAllText(persistPath), Message.Json) ?? [];
-                foreach (var d in loaded) devices[d.DeviceId] = d;
+                string raw = File.ReadAllText(persistPath).TrimStart();
+                if (raw.StartsWith('{'))
+                {
+                    var env = JsonSerializer.Deserialize<RegistryFileEnvelope>(raw, Message.Json);
+                    if (env?.Devices is not null)
+                    {
+                        foreach (var d in env.Devices)
+                        {
+                            devices[d.DeviceId] = d;
+                            if (d.Revoked) revokedTombstones.Add(d.DeviceId);
+                        }
+                    }
+                    if (env?.RevokedDeviceIds is not null)
+                    {
+                        foreach (var id in env.RevokedDeviceIds)
+                        {
+                            if (!string.IsNullOrWhiteSpace(id)) revokedTombstones.Add(id);
+                        }
+                    }
+                }
+                else
+                {
+                    var loaded = JsonSerializer.Deserialize<PairedDeviceRecord[]>(raw, Message.Json) ?? [];
+                    foreach (var d in loaded)
+                    {
+                        devices[d.DeviceId] = d;
+                        if (d.Revoked) revokedTombstones.Add(d.DeviceId);
+                    }
+                }
             }
             catch
             {
@@ -78,6 +110,11 @@ public sealed class DeviceRegistry
         lock (gate) return devices.Values.OrderByDescending(d => d.LastSeenUnixMs).ToList();
     }
 
+    public IReadOnlyList<string> ListRevokedTombstones()
+    {
+        lock (gate) return revokedTombstones.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
     public PairedDeviceRecord? Get(string deviceId)
     {
         lock (gate) return devices.GetValueOrDefault(deviceId);
@@ -85,14 +122,22 @@ public sealed class DeviceRegistry
 
     public bool IsRevoked(string deviceId)
     {
-        lock (gate) return devices.TryGetValue(deviceId, out var d) && d.Revoked;
+        if (string.IsNullOrWhiteSpace(deviceId)) return false;
+        lock (gate)
+            return revokedTombstones.Contains(deviceId) ||
+                   (devices.TryGetValue(deviceId, out var d) && d.Revoked);
     }
 
-    public PairedDeviceRecord RecordSeen(string deviceId, string name, string route)
+    /// <summary>
+    /// Explicitly authorizes a device via an authenticated pairing flow (QR or trusted USB pairing),
+    /// clearing any prior revocation tombstone for this device identity.
+    /// </summary>
+    public PairedDeviceRecord AuthorizePairing(string deviceId, string name, string route)
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         lock (gate)
         {
+            revokedTombstones.Remove(deviceId);
             if (devices.TryGetValue(deviceId, out var existing))
             {
                 var updated = existing with
@@ -101,6 +146,41 @@ public sealed class DeviceRegistry
                     LastRoute = route,
                     LastSeenUnixMs = now,
                     Revoked = false
+                };
+                devices[deviceId] = updated;
+                PersistUnsafe();
+                return updated;
+            }
+            var created = new PairedDeviceRecord(deviceId, string.IsNullOrWhiteSpace(name) ? "iPhone" : name, LastRoute: route, LastSeenUnixMs: now, Revoked: false);
+            devices[deviceId] = created;
+            PersistUnsafe();
+            return created;
+        }
+    }
+
+    /// <summary>
+    /// Records normal device activity. NEVER clears revocation or resurrects a removed revoked device.
+    /// </summary>
+    public PairedDeviceRecord RecordSeen(string deviceId, string name, string route)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (gate)
+        {
+            bool isRevoked = revokedTombstones.Contains(deviceId) || (devices.TryGetValue(deviceId, out var ex) && ex.Revoked);
+            if (isRevoked)
+            {
+                return devices.TryGetValue(deviceId, out var revokedRec)
+                    ? revokedRec
+                    : new PairedDeviceRecord(deviceId, string.IsNullOrWhiteSpace(name) ? "iPhone" : name, LastRoute: route, LastSeenUnixMs: now, Revoked: true);
+            }
+
+            if (devices.TryGetValue(deviceId, out var existing))
+            {
+                var updated = existing with
+                {
+                    Name = string.IsNullOrWhiteSpace(name) ? existing.Name : name,
+                    LastRoute = route,
+                    LastSeenUnixMs = now
                 };
                 devices[deviceId] = updated;
                 PersistUnsafe();
@@ -131,6 +211,13 @@ public sealed class DeviceRegistry
 
         lock (gate)
         {
+            if (revokedTombstones.Contains(deviceId) || (devices.TryGetValue(deviceId, out var existingRev) && existingRev.Revoked))
+            {
+                return devices.TryGetValue(deviceId, out var rev)
+                    ? rev
+                    : new PairedDeviceRecord(deviceId, name ?? "iPhone", LastRoute: route.ToString(), LastSeenUnixMs: now, Revoked: true);
+            }
+
             devices.TryGetValue(deviceId, out var prior);
             var updated = (prior ?? new PairedDeviceRecord(deviceId, name ?? "iPhone")) with
             {
@@ -158,7 +245,7 @@ public sealed class DeviceRegistry
     {
         lock (gate)
         {
-            if (!devices.TryGetValue(deviceId, out var prior)) return null;
+            if (!devices.TryGetValue(deviceId, out var prior) || prior.Revoked || revokedTombstones.Contains(deviceId)) return null;
             var updated = prior with
             {
                 ThermalState = thermalState ?? prior.ThermalState,
@@ -173,22 +260,36 @@ public sealed class DeviceRegistry
 
     public bool Revoke(string deviceId)
     {
+        if (string.IsNullOrWhiteSpace(deviceId)) return false;
         lock (gate)
         {
-            if (!devices.TryGetValue(deviceId, out var prior)) return false;
-            devices[deviceId] = prior with { Revoked = true };
+            revokedTombstones.Add(deviceId);
+            if (devices.TryGetValue(deviceId, out var prior))
+            {
+                devices[deviceId] = prior with { Revoked = true };
+                PersistUnsafe();
+                return true;
+            }
             PersistUnsafe();
-            return true;
+            return false;
         }
     }
 
-    public bool Remove(string deviceId)
+    /// <summary>
+    /// Removes a device from the visible paired-device list while recording a revocation tombstone
+    /// by default so old credentials cannot silently reconnect without fresh authenticated pairing.
+    /// </summary>
+    public bool Remove(string deviceId, bool preserveRevocationTombstone = true)
     {
+        if (string.IsNullOrWhiteSpace(deviceId)) return false;
         lock (gate)
         {
-            bool removed = devices.Remove(deviceId);
-            if (removed) PersistUnsafe();
-            return removed;
+            bool existed = devices.Remove(deviceId);
+            if (preserveRevocationTombstone && (existed || revokedTombstones.Contains(deviceId)))
+                revokedTombstones.Add(deviceId);
+            if (existed)
+                PersistUnsafe();
+            return existed;
         }
     }
 
@@ -221,7 +322,10 @@ public sealed class DeviceRegistry
             string full = Path.GetFullPath(persistPath);
             Directory.CreateDirectory(Path.GetDirectoryName(full)!);
             string tmp = full + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(devices.Values.ToArray(), Message.Json));
+            var envelope = new RegistryFileEnvelope(
+                devices.Values.ToArray(),
+                revokedTombstones.ToArray());
+            File.WriteAllText(tmp, JsonSerializer.Serialize(envelope, Message.Json));
             File.Move(tmp, full, overwrite: true);
         }
         catch

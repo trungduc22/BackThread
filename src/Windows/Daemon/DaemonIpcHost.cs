@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using BackThread.Desktop;
 using BackThread.Host;
+using BackThread.Host.StreamDeck;
 using BackThread.Media;
 using BackThread.Transport;
 using BackThread.Worker;
@@ -68,6 +69,39 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         {
             string id = RequireString(p, "deviceId", 128);
             return Done(new { deviceId = id, revoked = runtime.RevokeDevice(id) });
+        });
+        Register(DaemonOperations.LanDevicesRemove, (p, _) =>
+        {
+            string id = RequireString(p, "deviceId", 128);
+            return Done(new { deviceId = id, removed = runtime.RemoveDevice(id) });
+        });
+
+        Register(DaemonOperations.DeckState, (_, _) => Done(new
+        {
+            config = runtime.StreamDeck.GetConfig(),
+            catalog = StreamDeckService.ActionCatalog
+        }));
+        Register(DaemonOperations.DeckSave, (p, _) =>
+        {
+            var cfg = JsonSerializer.Deserialize<StreamDeckConfig>(p.GetRawText(), Json)
+                ?? throw new InvalidDataException("Invalid Stream Deck configuration payload");
+            return Done(new { config = runtime.StreamDeck.SaveConfig(cfg) });
+        });
+        Register(DaemonOperations.DeckInvoke, async (p, ct) =>
+        {
+            string tileId = RequireString(p, "tileId", 128);
+            return await runtime.StreamDeck.ExecuteTileAsync(tileId, runtime, runtime.OnOpenDashboardPageRequested, ct).ConfigureAwait(false);
+        });
+        Register(DaemonOperations.DeckProfileSet, (p, _) =>
+        {
+            string profileId = RequireString(p, "profileId", 128);
+            return Done(new { config = runtime.StreamDeck.SetActiveProfile(profileId) });
+        });
+        Register(DaemonOperations.DeckPresetApply, (p, _) =>
+        {
+            string presetId = RequireString(p, "presetId", 64);
+            bool replaceActive = OptionalBool(p, "replaceActive") ?? false;
+            return Done(new { config = runtime.StreamDeck.ApplyPreset(presetId, replaceActive) });
         });
 
         Register(DaemonOperations.AudioState, (_, _) => Done(runtime.CurrentAudioControlState()));

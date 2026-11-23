@@ -12,10 +12,12 @@ namespace BackThread.App.Pages;
 public sealed partial class DevicesPairingPage : Page
 {
     private readonly DaemonClient daemon;
+    private readonly LocalizationService loc;
 
-    public DevicesPairingPage(DaemonClient daemon)
+    public DevicesPairingPage(DaemonClient daemon, LocalizationService? loc = null)
     {
         this.daemon = daemon;
+        this.loc = loc ?? new LocalizationService();
         InitializeComponent();
         Loaded += async (_, _) => await RefreshDevicesAsync();
     }
@@ -122,8 +124,10 @@ public sealed partial class DevicesPairingPage : Page
                 string id = dev.Str("deviceId", "");
                 string name = dev.Str("name", "iPhone");
                 bool revoked = dev.Bool("revoked");
+                bool isSimulated = string.Equals(id, "simulator", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(dev.Str("lastRoute", ""), "Localhost", StringComparison.OrdinalIgnoreCase);
 
-                var row = new Grid { ColumnSpacing = 16 };
+                var row = new Grid { ColumnSpacing = 12 };
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -138,25 +142,35 @@ public sealed partial class DevicesPairingPage : Page
                 row.Children.Add(icon);
 
                 var info = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+                string badges = (isSimulated ? $" [{loc.T("devices.simulated_badge")}]" : "") +
+                    (revoked ? $" — {loc.T("devices.revoked_badge")}" : "");
                 info.Children.Add(new TextBlock
                 {
-                    Text = $"{name} ({dev.Str("capabilityTier", "Compact")})" + (revoked ? " — Revoked" : ""),
+                    Text = $"{name} ({dev.Str("capabilityTier", "Compact")}){badges}",
                     Style = (Style)Application.Current.Resources["BodyTextBlockStyle"]
                 });
                 info.Children.Add(new TextBlock
                 {
-                    Text = $"Last route: {dev.Str("lastRoute")} · iOS {dev.Str("iosVersion", "?")} · Battery {dev.Str("batteryLevel", "?")}% · Thermal: {dev.Str("thermalState", "nominal")}",
+                    Text = $"Route: {dev.Str("lastRoute")} · iOS {dev.Str("iosVersion", "?")} · Battery {dev.Str("batteryLevel", "?")}% · Thermal: {dev.Str("thermalState", "nominal")}",
                     Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"]
                 });
                 Grid.SetColumn(info, 1);
                 row.Children.Add(info);
 
-                if (!revoked && !string.IsNullOrEmpty(id))
+                if (!string.IsNullOrEmpty(id))
                 {
-                    var revokeBtn = new Button { Content = "Revoke", VerticalAlignment = VerticalAlignment.Center };
-                    revokeBtn.Click += async (_, _) => await ConfirmRevokeAsync(id, name);
-                    Grid.SetColumn(revokeBtn, 2);
-                    row.Children.Add(revokeBtn);
+                    var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+                    if (!revoked)
+                    {
+                        var revokeBtn = new Button { Content = loc.T("devices.revoke") };
+                        revokeBtn.Click += async (_, _) => await ConfirmRevokeAsync(id, name);
+                        actions.Children.Add(revokeBtn);
+                    }
+                    var removeBtn = new Button { Content = loc.T("devices.remove") };
+                    removeBtn.Click += async (_, _) => await ConfirmRemoveAsync(id, name);
+                    actions.Children.Add(removeBtn);
+                    Grid.SetColumn(actions, 2);
+                    row.Children.Add(actions);
                 }
 
                 DevicesListPanel.Children.Add(new Border
@@ -168,7 +182,7 @@ public sealed partial class DevicesPairingPage : Page
         }
         catch (Exception ex)
         {
-            ShowStatus(InfoBarSeverity.Error, "Unable to load devices", ex.Message);
+            ShowStatus(InfoBarSeverity.Error, loc.T("devices.load_error"), ex.Message);
         }
     }
 
@@ -176,10 +190,10 @@ public sealed partial class DevicesPairingPage : Page
     {
         var dialog = new ContentDialog
         {
-            Title = $"Revoke {deviceName}?",
-            Content = "This device will be disconnected and will need to pair again before reconnecting over Wi-Fi.",
-            PrimaryButtonText = "Revoke",
-            CloseButtonText = "Cancel",
+            Title = loc.F("devices.revoke.title", deviceName),
+            Content = loc.T("devices.revoke.body"),
+            PrimaryButtonText = loc.T("devices.revoke"),
+            CloseButtonText = loc.T("common.cancel"),
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = XamlRoot
         };
@@ -190,12 +204,39 @@ public sealed partial class DevicesPairingPage : Page
         try
         {
             await daemon.CallAsync(DaemonOperations.LanDevicesRevoke, new { deviceId });
-            ShowStatus(InfoBarSeverity.Success, "Device revoked", $"{deviceName} has been revoked.");
+            ShowStatus(InfoBarSeverity.Success, loc.T("devices.revoke.success"), loc.F("devices.revoke.success_body", deviceName));
             await RefreshDevicesAsync();
         }
         catch (Exception ex)
         {
-            ShowStatus(InfoBarSeverity.Error, "Revoke failed", ex.Message);
+            ShowStatus(InfoBarSeverity.Error, loc.T("devices.revoke"), ex.Message);
+        }
+    }
+
+    private async Task ConfirmRemoveAsync(string deviceId, string deviceName)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = loc.F("devices.remove.title", deviceName),
+            Content = loc.T("devices.remove.body"),
+            PrimaryButtonText = loc.T("devices.remove"),
+            CloseButtonText = loc.T("common.cancel"),
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+            return;
+
+        try
+        {
+            await daemon.CallAsync(DaemonOperations.LanDevicesRemove, new { deviceId });
+            ShowStatus(InfoBarSeverity.Success, loc.T("devices.remove.success"), loc.F("devices.remove.success_body", deviceName));
+            await RefreshDevicesAsync();
+        }
+        catch (Exception ex)
+        {
+            ShowStatus(InfoBarSeverity.Error, loc.T("devices.remove"), ex.Message);
         }
     }
 

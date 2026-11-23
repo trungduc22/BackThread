@@ -1,0 +1,55 @@
+<Page
+    x:Class="BackThread.App.Pages.StreamDeckPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Padding="24,18,24,28" Spacing="16" MaxWidth="1120" HorizontalAlignment="Left">
+            <StackPanel Spacing="4">
+                <TextBlock x:Name="PageTitleText" Text="Stream Deck" Style="{StaticResource SettingsPageTitleStyle}" />
+                <TextBlock x:Name="PageSubtitleText" Text="Fast-access native action tiles synced to your PC and iPhone." Style="{StaticResource SettingsDescriptionStyle}" />
+            </StackPanel>
+
+            <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="True" />
+
+            <!-- Profile, Page, Grid Layout & Actions Toolbar -->
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <Grid ColumnSpacing="12" RowSpacing="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="10">
+                        <ComboBox x:Name="ProfileCombo" MinWidth="180" SelectionChanged="OnProfileChanged" />
+                        <ComboBox x:Name="PageCombo" MinWidth="150" SelectionChanged="OnPageChanged" />
+                        <ComboBox x:Name="LayoutCombo" MinWidth="96" SelectionChanged="OnLayoutChanged">
+                            <ComboBoxItem Content="3 × 3" Tag="3" />
+                            <ComboBoxItem Content="4 × 3" Tag="4" />
+                            <ComboBoxItem Content="5 × 3" Tag="5" />
+                        </ComboBox>
+                    </StackPanel>
+
+                    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="AddTileButton" Style="{StaticResource AccentButtonStyle}" Click="OnAddTileClick" Content="Add Action" />
+                        <Button x:Name="NewProfileButton" Click="OnNewProfileClick" Content="New Profile" />
+                        <Button x:Name="NewPageButton" Click="OnNewPageClick" Content="New Page" />
+                        <DropDownButton x:Name="PresetButton" Content="Apply Preset">
+                            <DropDownButton.Flyout>
+                                <MenuFlyout>
+                                    <MenuFlyoutItem Text="Media Control" Tag="media" Click="OnApplyPresetClick" />
+                                    <MenuFlyoutItem Text="Everyday PC" Tag="everyday" Click="OnApplyPresetClick" />
+                                    <MenuFlyoutItem Text="BackThread Companion" Tag="companion" Click="OnApplyPresetClick" />
+                                </MenuFlyout>
+                            </DropDownButton.Flyout>
+                        </DropDownButton>
+                        <Button x:Name="ExportButton" Click="OnExportClick" Content="Export" />
+                        <Button x:Name="ImportButton" Click="OnImportClick" Content="Import" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- Customizable Stream Deck Tile Grid -->
+            <Grid x:Name="TilesGrid" ColumnSpacing="12" RowSpacing="12" />
+        </StackPanel>
+    </ScrollViewer>
+</Page>

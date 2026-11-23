@@ -217,7 +217,7 @@ public sealed class LanTlsServer : IAsyncDisposable
             return;
         }
 
-        devices?.RecordSeen(deviceId, deviceName, route.ToString());
+        devices?.AuthorizePairing(deviceId, deviceName, route.ToString());
         await Wire.WriteAsync(ssl, new(LogicalChannel.Control, 0, 0,
             Message.Create("pair.ok", new
             {

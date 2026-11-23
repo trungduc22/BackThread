@@ -73,7 +73,7 @@ jobs:
           # Strip debug symbols and guard against accidental secret files
           Get-ChildItem $stage -Recurse -Include "*.pdb","session.key","local.json","*.dpapi","*.secret","*.log" | Remove-Item -Force -ErrorAction SilentlyContinue
 
-          foreach ($req in @('BackThread.App.exe','BackThread.Daemon.exe','MainWindow.xbf','BackThread.App.pri','Pages\OverviewPage.xbf')) {
+          foreach ($req in @('BackThread.App.exe','BackThread.Daemon.exe','Assets\backthread.ico','MainWindow.xbf','BackThread.App.pri','Pages\OverviewPage.xbf','Pages\StreamDeckPage.xbf')) {
             if (-not (Test-Path (Join-Path $stage $req))) {
               throw "Missing required Windows runtime file: $req"
             }

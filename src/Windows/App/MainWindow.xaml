@@ -3,14 +3,13 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:shell="using:NativeShellKit.WinUI.Shell"
-    Title="BackThread Settings">
+    Title="BackThread">
     <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
         <shell:NativeShellFrame
             x:Name="ShellFrame"
-            AppTitle="BackThread Settings"
-            AppIconGlyph="&#xE713;"
+            AppTitle="BackThread"
             Mode="Dashboard"
-            TitleBarMode="Auto"
+            TitleBarMode="AlwaysIntegrated"
             UsePageOwnedPadding="True"
             ShowBackButton="False"
             ShowThemeToggle="True"

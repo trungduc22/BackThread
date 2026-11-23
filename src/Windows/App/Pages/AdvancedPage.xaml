@@ -47,6 +47,30 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock x:Name="LanguageTitleText" Text="Language" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
+                        <TextBlock x:Name="LanguageDescText" Text="Choose the display language for BackThread (changes immediately without restarting the daemon)." Style="{StaticResource SettingsDescriptionStyle}" />
+                    </StackPanel>
+                    <ComboBox
+                        x:Name="LanguageCombo"
+                        Grid.Column="1"
+                        MinWidth="160"
+                        MaxWidth="200"
+                        VerticalAlignment="Center"
+                        SelectionChanged="OnLanguageChanged">
+                        <ComboBoxItem x:Name="LangSystemItem" Content="Follow system language" Tag="System" />
+                        <ComboBoxItem Content="English" Tag="English" />
+                        <ComboBoxItem Content="Tiếng Việt" Tag="Vietnamese" />
+                    </ComboBox>
+                </Grid>
+            </Border>
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
                         <TextBlock Text="App theme" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
                         <TextBlock Text="Select which app theme to display. Defaults to your Windows system theme." Style="{StaticResource SettingsDescriptionStyle}" />
                     </StackPanel>
@@ -75,6 +99,17 @@
                     <TextBlock x:Name="UiMetricsText" Text="Settings UI: —" Style="{StaticResource SettingsDescriptionStyle}" />
                     <TextBlock x:Name="DaemonMetricsText" Text="Daemon: —" Style="{StaticResource SettingsDescriptionStyle}" />
                     <TextBlock x:Name="PipeMetricsText" Text="IPC pipe: —" Style="{StaticResource SettingsDescriptionStyle}" />
+                    <TextBox
+                        x:Name="InstallDiagBox"
+                        IsReadOnly="True"
+                        AcceptsReturn="True"
+                        TextWrapping="NoWrap"
+                        FontFamily="Consolas"
+                        FontSize="11"
+                        Height="165"
+                        ScrollViewer.VerticalScrollBarVisibility="Auto"
+                        ScrollViewer.HorizontalScrollBarVisibility="Auto" />
+                    <Button x:Name="CopyDiagButton" Content="Copy Diagnostic Report" Click="OnCopyDiagnosticsClick" />
                 </StackPanel>
             </Expander>
 
