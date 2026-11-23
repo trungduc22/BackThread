@@ -48,6 +48,42 @@
                 </StackPanel>
             </Border>
 
+            <TextBlock Text="Adaptive Audio Sync · Đồng bộ độ trễ âm thanh" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="Adaptive Audio Sync (Đồng bộ độ trễ âm thanh)" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
+                        <TextBlock Text="Automatically synchronize playback timing across connected devices using the slowest active output as the reference." Style="{StaticResource SettingsDescriptionStyle}" />
+                    </StackPanel>
+                    <ToggleSwitch
+                        x:Name="AdaptiveSyncToggle"
+                        Grid.Column="1"
+                        VerticalAlignment="Center"
+                        OnContent="On"
+                        OffContent="Off"
+                        MinWidth="0"
+                        Toggled="OnAdaptiveSyncToggled" />
+                </Grid>
+            </Border>
+
+            <Expander
+                x:Name="AdaptiveSyncExpander"
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch"
+                IsExpanded="False"
+                Header="Synchronization status &amp; manual calibration">
+                <StackPanel Spacing="8" Padding="4,6">
+                    <TextBlock x:Name="AdaptiveSyncStatusText" Text="Status: Disabled" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="AdaptiveSyncTargetText" Text="Target group latency: —" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                    <StackPanel x:Name="AdaptiveSyncDevicesPanel" Spacing="8" />
+                </StackPanel>
+            </Expander>
+
             <TextBlock Text="Per-app volume mixer" Style="{StaticResource SettingsSectionHeaderStyle}" />
 
             <Expander

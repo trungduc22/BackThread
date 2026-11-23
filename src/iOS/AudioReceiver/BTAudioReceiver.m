@@ -8,8 +8,10 @@ static void BTOutput(void *ctx,AudioQueueRef q,AudioQueueBufferRef b) {
     pthread_mutex_lock(&receiver->_mutex);
     BOOL active=receiver->_running;
     uint32_t packetBytes=receiver->_packetBytes>=1920?receiver->_packetBytes:1920;
-    size_t primeBytes=receiver->_primeBytes>=packetBytes?receiver->_primeBytes:5760;
-    if(active&&!receiver->_primed&&receiver->_ring.count>=primeBytes){receiver->_primed=YES;receiver->_underrunStreak=0;}
+    size_t basePrime=receiver->_primeBytes>=packetBytes?receiver->_primeBytes:5760;
+    size_t targetPrime=receiver->_syncEnabled?(basePrime+receiver->_syncAdditionalDelayBytes):basePrime;
+    if(receiver->_ring.capacity>packetBytes&&targetPrime>receiver->_ring.capacity-packetBytes)targetPrime=receiver->_ring.capacity-packetBytes;
+    if(active&&!receiver->_primed&&receiver->_ring.count>=targetPrime){receiver->_primed=YES;receiver->_underrunStreak=0;}
     if(active&&receiver->_primed) {
         size_t readBytes=bt_pcm_read(&receiver->_ring,b->mAudioData,packetBytes);
         if(readBytes==0) {
@@ -41,7 +43,7 @@ static void BTOutput(void *ctx,AudioQueueRef q,AudioQueueBufferRef b) {
 - (void)configureForPacketMs:(int)packetMs primeMs:(int)primeMs ringCapacityMs:(int)ringMs {
     [_lifecycle lock];
     uint32_t pkt=(packetMs==20)?3840:1920;
-    size_t cap=(ringMs>=100&&ringMs<=200)?(size_t)ringMs*192:(pkt==3840?BT_PCM_CAPACITY_MAX:BT_PCM_CAPACITY);
+    size_t cap=(ringMs>=100&&ringMs<=850)?(size_t)ringMs*192:(pkt==3840?38400:BT_PCM_CAPACITY);
     if(cap<BT_PCM_CAPACITY)cap=BT_PCM_CAPACITY;
     if(cap>BT_PCM_CAPACITY_MAX)cap=BT_PCM_CAPACITY_MAX;
     cap-=(cap%4);
@@ -54,6 +56,26 @@ static void BTOutput(void *ctx,AudioQueueRef q,AudioQueueBufferRef b) {
     _ringCapacityBytes=cap;
     pthread_mutex_unlock(&_mutex);
     [_lifecycle unlock];
+}
+- (void)setSyncAdditionalDelayMs:(int)additionalDelayMs enabled:(BOOL)enabled {
+    int clamped = additionalDelayMs < 0 ? 0 : (additionalDelayMs > 800 ? 800 : additionalDelayMs);
+    size_t delayBytes = enabled ? (size_t)clamped * 192 : 0;
+    delayBytes -= (delayBytes % 4);
+    pthread_mutex_lock(&_mutex);
+    _syncEnabled = enabled;
+    _syncAdditionalDelayBytes = delayBytes;
+    if (enabled && _ring.capacity < _primeBytes + delayBytes + _packetBytes * 4) {
+        size_t needed = _primeBytes + delayBytes + _packetBytes * 4;
+        if (needed > BT_PCM_CAPACITY_MAX) needed = BT_PCM_CAPACITY_MAX;
+        needed -= (needed % 4);
+        _ringCapacityBytes = needed;
+        _ring.capacity = needed;
+    }
+    /* Never restart AudioQueue; allow smooth re-prime only if newly enabled delay exceeds current fill. */
+    if (enabled && _primed && _ring.count + _packetBytes < _primeBytes + delayBytes) {
+        _primed = NO;
+    }
+    pthread_mutex_unlock(&_mutex);
 }
 - (BOOL)running { pthread_mutex_lock(&_mutex);BOOL v=_running;pthread_mutex_unlock(&_mutex);return v; }
 - (BOOL)failStart:(OSStatus)status error:(NSError **)error {
@@ -110,7 +132,7 @@ static void BTOutput(void *ctx,AudioQueueRef q,AudioQueueBufferRef b) {
     pthread_mutex_lock(&_mutex);size_t buffered=_ring.count,ringCap=_ringCapacityBytes,primeBytes=_primeBytes;uint32_t packetBytes=_packetBytes;uint64_t dropped=_ring.dropped,silence=_ring.silence,callbacks=_callbacks;OSStatus status=_lastStatus;BOOL running=_running,primed=_primed,interrupted=_interrupted;uint64_t inputNonzero=_inputNonzero,renderNonzero=_renderNonzero;int32_t inputPeak=_inputPeak,renderPeak=_renderPeak;pthread_mutex_unlock(&_mutex);
     UInt32 queueRunning=0,size=sizeof(queueRunning);AudioQueueParameterValue gain=_volume;OSStatus runningStatus=noErr,gainStatus=noErr;if(_queue){runningStatus=AudioQueueGetProperty(_queue,kAudioQueueProperty_IsRunning,&queueRunning,&size);gainStatus=AudioQueueGetParameter(_queue,kAudioQueueParam_Volume,&gain);}
     NSMutableArray *routes=[NSMutableArray new];AVAudioSession *session=[AVAudioSession sharedInstance];for(AVAudioSessionPortDescription *port in session.currentRoute.outputs)if(port.portType)[routes addObject:port.portType];
-    return @{@"bufferedBytes":@(buffered),@"droppedBytes":@(dropped),@"silenceBytes":@(silence),@"callbacks":@(callbacks),@"lastOSStatus":@(status),@"running":@(running),@"primed":@(primed),@"interrupted":@(interrupted),@"packetBytes":@(packetBytes),@"primeBytes":@(primeBytes),@"ringCapacityBytes":@(ringCap),@"routeTypes":routes,@"outputVolume":@(session.outputVolume),@"queueRunning":@(queueRunning!=0),@"queueGain":@(gain),@"queueRunningStatus":@(runningStatus),@"queueGainStatus":@(gainStatus),@"queuePresent":@(_queue!=NULL),@"hardwareSampleRate":@(session.sampleRate),@"sessionCategory":session.category?:@"",@"sessionMode":session.mode?:@"",@"otherAudioPlaying":@(session.otherAudioPlaying),@"secondaryAudioSilencedHint":@(session.secondaryAudioShouldBeSilencedHint),@"inputPeak":@(inputPeak),@"renderPeak":@(renderPeak),@"inputNonzeroSamples":@(inputNonzero),@"renderNonzeroSamples":@(renderNonzero)};
+    return @{@"bufferedBytes":@(buffered),@"droppedBytes":@(dropped),@"silenceBytes":@(silence),@"callbacks":@(callbacks),@"lastOSStatus":@(status),@"running":@(running),@"primed":@(primed),@"interrupted":@(interrupted),@"packetBytes":@(packetBytes),@"primeBytes":@(primeBytes),@"ringCapacityBytes":@(ringCap),@"routeTypes":routes,@"outputVolume":@(session.outputVolume),@"hardwareOutputLatencyMs":@(session.outputLatency*1000.0),@"syncEnabled":@(_syncEnabled),@"syncAdditionalDelayMs":@(_syncAdditionalDelayBytes/192),@"queueRunning":@(queueRunning!=0),@"queueGain":@(gain),@"queueRunningStatus":@(runningStatus),@"queueGainStatus":@(gainStatus),@"queuePresent":@(_queue!=NULL),@"hardwareSampleRate":@(session.sampleRate),@"sessionCategory":session.category?:@"",@"sessionMode":session.mode?:@"",@"otherAudioPlaying":@(session.otherAudioPlaying),@"secondaryAudioSilencedHint":@(session.secondaryAudioShouldBeSilencedHint),@"inputPeak":@(inputPeak),@"renderPeak":@(renderPeak),@"inputNonzeroSamples":@(inputNonzero),@"renderNonzeroSamples":@(renderNonzero)};
     } @finally{[_lifecycle unlock];}
 }
 - (void)interruption:(NSNotification *)n {

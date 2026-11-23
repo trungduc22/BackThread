@@ -9,6 +9,7 @@ public sealed partial class AudioPage : Page
 {
     private readonly DaemonClient daemon;
     private bool updatingMode;
+    private bool updatingSync;
 
     public AudioPage(DaemonClient daemon)
     {
@@ -49,7 +50,134 @@ public sealed partial class AudioPage : Page
     private async Task RefreshAsync()
     {
         await RefreshAudioStateOnlyAsync();
+        await RefreshAdaptiveSyncAsync();
         await RefreshMixerAsync();
+    }
+
+    private async void OnAdaptiveSyncToggled(object sender, RoutedEventArgs e)
+    {
+        if (updatingSync)
+            return;
+        bool enabled = AdaptiveSyncToggle.IsOn;
+        try
+        {
+            var snap = await daemon.CallAsync(DaemonOperations.AudioSyncSet, new { enabled });
+            ApplyAdaptiveSyncSnapshot(snap);
+            ShowStatus(
+                enabled ? InfoBarSeverity.Informational : InfoBarSeverity.Success,
+                enabled ? "Adaptive Audio Sync enabled" : "Adaptive Audio Sync disabled",
+                snap.Str("statusSummary", enabled ? "Calibrating active outputs…" : "Returned to ordinary low-latency audio."));
+        }
+        catch (Exception ex)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Failed to toggle Adaptive Audio Sync", ex.Message);
+            await RefreshAdaptiveSyncAsync();
+        }
+    }
+
+    private async Task RefreshAdaptiveSyncAsync()
+    {
+        try
+        {
+            var snap = await daemon.CallAsync(DaemonOperations.AudioSyncStatus);
+            ApplyAdaptiveSyncSnapshot(snap);
+        }
+        catch
+        {
+            AdaptiveSyncStatusText.Text = "Status: Daemon unavailable";
+        }
+    }
+
+    private void ApplyAdaptiveSyncSnapshot(System.Text.Json.JsonElement snap)
+    {
+        updatingSync = true;
+        try
+        {
+            bool enabled = snap.Bool("enabled");
+            AdaptiveSyncToggle.IsOn = enabled;
+            if (enabled) AdaptiveSyncExpander.IsExpanded = true;
+
+            string status = snap.Str("status", enabled ? "Calibrating" : "Disabled");
+            string summary = snap.Str("statusSummary", "—");
+            double targetMs = snap.Num("targetGroupLatencyMs") ?? 0;
+            AdaptiveSyncStatusText.Text = $"Status: {status} — {summary}";
+            AdaptiveSyncTargetText.Text = enabled && targetMs > 0
+                ? $"Common target latency: {targetMs:0.0} ms (slowest active delay-capable output)"
+                : "Common target latency: — (low-latency mode)";
+
+            AdaptiveSyncDevicesPanel.Children.Clear();
+            var devices = snap.Items("devices").ToArray();
+            if (devices.Length == 0)
+            {
+                AdaptiveSyncDevicesPanel.Children.Add(new TextBlock
+                {
+                    Text = "No active audio outputs detected.",
+                    Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"]
+                });
+                return;
+            }
+
+            foreach (var d in devices)
+            {
+                string devId = d.Str("deviceId", "");
+                string name = d.Str("displayName", devId);
+                string route = d.Str("route", "Wi-Fi");
+                string devStatus = d.Str("status", "—");
+                string detail = d.Str("detail", "");
+                double estMs = d.Num("estimatedOutputLatencyMs") ?? 0;
+                double addMs = d.Num("appliedAdditionalDelayMs") ?? 0;
+                double calMs = d.Num("manualCalibrationMs") ?? 0;
+
+                var card = new StackPanel { Spacing = 4 };
+                card.Children.Add(new TextBlock
+                {
+                    Text = $"{name} ({route}) · {devStatus}",
+                    Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+                    TextWrapping = TextWrapping.Wrap
+                });
+                card.Children.Add(new TextBlock
+                {
+                    Text = $"Estimated: {estMs:0.0} ms · Applied delay: +{addMs:0.0} ms · {detail}",
+                    Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"],
+                    TextWrapping = TextWrapping.Wrap
+                });
+
+                var calRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                var calBox = new NumberBox
+                {
+                    Header = "Manual calibration offset (ms)",
+                    Minimum = -150,
+                    Maximum = 300,
+                    Value = Math.Clamp(calMs, -150, 300),
+                    SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
+                    SmallChange = 5,
+                    Width = 220
+                };
+                var applyBtn = new Button { Content = "Apply", VerticalAlignment = VerticalAlignment.Bottom };
+                applyBtn.Click += async (_, _) =>
+                {
+                    try
+                    {
+                        double offset = double.IsNaN(calBox.Value) ? 0 : calBox.Value;
+                        var updated = await daemon.CallAsync(DaemonOperations.AudioSyncCalibrate, new { deviceId = devId, route, offsetMs = offset });
+                        ApplyAdaptiveSyncSnapshot(updated);
+                        ShowStatus(InfoBarSeverity.Success, "Calibration saved", $"Saved {offset:+0;-0;0} ms offset for {name} ({route}).");
+                    }
+                    catch (Exception ex)
+                    {
+                        ShowStatus(InfoBarSeverity.Error, "Calibration failed", ex.Message);
+                    }
+                };
+                calRow.Children.Add(calBox);
+                calRow.Children.Add(applyBtn);
+                card.Children.Add(calRow);
+                AdaptiveSyncDevicesPanel.Children.Add(card);
+            }
+        }
+        finally
+        {
+            updatingSync = false;
+        }
     }
 
     private async Task RefreshAudioStateOnlyAsync()

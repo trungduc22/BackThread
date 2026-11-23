@@ -15,6 +15,7 @@
 #import <unistd.h>
 #import <sys/stat.h>
 #import <mach/mach.h>
+#import <time.h>
 
 static BOOL exact(int fd, void *data, size_t n, BOOL writing) {
     uint8_t *p = data;
@@ -928,6 +929,25 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                     [self send:@"ok" body:@{@"value": @(effectiveGain), @"muted": @(muted), @"scope": @"app-gain"} reply:rid channel:h.channel];
                     [self notify:@"audio.volume" body:@{@"value": @(effectiveGain), @"muted": @(muted), @"scope": @"app-gain"}];
                 }
+            }
+            else if ([type isEqual:@"audio.sync.ping"]) {
+                uint64_t t2Us = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000ULL;
+                AVAudioSession *sess = [AVAudioSession sharedInstance];
+                double hwLatMs = sess.outputLatency * 1000.0;
+                uint64_t t3Us = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000ULL;
+                [self send:@"ok" body:@{
+                    @"t1HostSendUs": b[@"t1HostSendUs"] ?: @0,
+                    @"t2DeviceRecvUs": @(t2Us),
+                    @"t3DeviceSendUs": @(t3Us),
+                    @"clockGeneration": b[@"clockGeneration"] ?: @1,
+                    @"hardwareOutputLatencyMs": @(hwLatMs)
+                } reply:rid channel:h.channel];
+            }
+            else if ([type isEqual:@"audio.sync.config"]) {
+                BOOL syncEn = [b[@"enabled"] isKindOfClass:NSNumber.class] && [b[@"enabled"] boolValue];
+                int delayMs = [b[@"additionalDelayMs"] isKindOfClass:NSNumber.class] ? [b[@"additionalDelayMs"] intValue] : 0;
+                [_audio setSyncAdditionalDelayMs:delayMs enabled:syncEn];
+                [self send:@"ok" body:@{@"enabled": @(syncEn), @"additionalDelayMs": @(delayMs)} reply:rid channel:h.channel];
             }
             else if ([type isEqual:@"audio.control.state"]) {
                 NSString *mode = [b[@"mode"] isKindOfClass:NSString.class] ? b[@"mode"] : @"Both";

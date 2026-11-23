@@ -57,6 +57,9 @@ public static class DaemonOperations
     public const string AudioVolumeSet = "audio.volume.set";
     public const string AudioMixerList = "audio.mixer.list";
     public const string AudioMixerSet = "audio.mixer.set";
+    public const string AudioSyncStatus = "audio.sync.status";
+    public const string AudioSyncSet = "audio.sync.set";
+    public const string AudioSyncCalibrate = "audio.sync.calibrate";
     public const string MediaStatus = "media.status";
     public const string MediaSubmit = "media.submit";
     public const string MediaCommand = "media.command";
@@ -79,6 +82,7 @@ public static class DaemonOperations
     [
         StatusGet, TelemetryGet, LanStatus, LanPairStart, LanDevicesList, LanDevicesRevoke,
         AudioState, AudioModeSet, AudioVolumeSet, AudioMixerList, AudioMixerSet,
+        AudioSyncStatus, AudioSyncSet, AudioSyncCalibrate,
         MediaStatus, MediaSubmit, MediaCommand, MediaReturn,
         OffloadStatus, OffloadEvaluate, PowerProfileSet,
         GpuSample, ProcessesSample, DevSample,

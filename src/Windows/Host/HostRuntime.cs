@@ -24,6 +24,8 @@ public sealed class HostRuntime : IDisposable
     private readonly NotificationCollector collector = new();
     private readonly IMultimediaAudioController endpointAudio;
     private readonly VolumeSyncCoordinator volumeSync = new();
+    private readonly string audioSyncConfigPath;
+    public AudioSyncCoordinator AudioSync { get; }
     private readonly ISystemTelemetryProvider telemetryProvider;
     private readonly IPerAppAudioMixer audioMixer;
     private readonly IGpuMonitor gpuMonitor;
@@ -103,6 +105,8 @@ public sealed class HostRuntime : IDisposable
 
         string registryPath = config.Lan.DeviceRegistryPath ?? Path.Combine(appDataRoot, "devices.json");
         Devices = deviceRegistry ?? new DeviceRegistry(registryPath);
+        audioSyncConfigPath = Path.Combine(appDataRoot, "audio-sync.json");
+        AudioSync = new AudioSyncCoordinator(LoadAudioSyncConfig(audioSyncConfigPath));
 
         string defaultTokenPath = config.SpotifyTokenPath ?? Path.Combine(appDataRoot, "spotify-token.dat");
 
@@ -1520,6 +1524,101 @@ public sealed class HostRuntime : IDisposable
     public Task<string> RequestNotificationAccessAsync() => collector.RequestAccessAsync();
     public string NotificationAccessStatus() => collector.GetAccessStatus();
     public NotificationCollectorDiagnostics NotificationDiagnostics() => collector.GetDiagnostics(config.CollectWindowsNotifications);
+
+    public AudioSyncSnapshot GetAudioSyncSnapshot()
+    {
+        var ep = endpointAudio.GetState();
+        AudioOutputMode mode;
+        lock (stateGate) mode = audioOutputMode;
+
+        if (mode != AudioOutputMode.PhoneOnly)
+        {
+            AudioSync.RegisterOrUpdateDevice(
+                "windows-pc-local",
+                ep.DeviceName ?? "Windows Speakers",
+                "PC",
+                supportsSyncProtocol: true,
+                isPcLocalOutput: true,
+                hardwareOutputLatencyMs: 25.0,
+                receiverBufferLatencyMs: 0.0);
+        }
+        else
+        {
+            AudioSync.RemoveDevice("windows-pc-local");
+        }
+
+        var route = ActiveRoute.Snapshot;
+        if (route.Route != TransportRouteKind.None && !string.IsNullOrWhiteSpace(route.ActiveDeviceId))
+        {
+            string routeName = route.Route == TransportRouteKind.Usb ? "USB" : "Wi-Fi";
+            var profile = AdaptiveAudioProfile.ForRoute(route.Route);
+            AudioSync.RegisterOrUpdateDevice(
+                route.ActiveDeviceId,
+                Devices.Get(route.ActiveDeviceId)?.Name ?? "iPhone",
+                routeName,
+                supportsSyncProtocol: true,
+                isPcLocalOutput: false,
+                hardwareOutputLatencyMs: 18.0,
+                receiverBufferLatencyMs: profile.PrimeMs);
+        }
+
+        return AudioSync.GetSnapshot();
+    }
+
+    public async Task<AudioSyncSnapshot> SetAudioSyncEnabledAsync(bool enabled, CancellationToken ct)
+    {
+        var snap = AudioSync.SetEnabled(enabled);
+        SaveAudioSyncConfig(audioSyncConfigPath, AudioSync.Config);
+        await PushAudioSyncConfigToActivePeerAsync(snap, ct).ConfigureAwait(false);
+        return GetAudioSyncSnapshot();
+    }
+
+    public async Task<AudioSyncSnapshot> SetAudioSyncCalibrationAsync(string deviceId, string route, double offsetMs, CancellationToken ct)
+    {
+        var snap = AudioSync.SetManualCalibration(deviceId, route, offsetMs);
+        SaveAudioSyncConfig(audioSyncConfigPath, AudioSync.Config);
+        await PushAudioSyncConfigToActivePeerAsync(snap, ct).ConfigureAwait(false);
+        return GetAudioSyncSnapshot();
+    }
+
+    private async Task PushAudioSyncConfigToActivePeerAsync(AudioSyncSnapshot snap, CancellationToken ct)
+    {
+        var conn = connection;
+        if (conn is null) return;
+        var route = ActiveRoute.Snapshot;
+        var peer = snap.Devices.FirstOrDefault(d => !d.IsPcLocalOutput && (route.ActiveDeviceId is null || string.Equals(d.DeviceId, route.ActiveDeviceId, StringComparison.OrdinalIgnoreCase)));
+        int delayMs = (snap.Enabled && peer is not null) ? (int)Math.Round(peer.AppliedAdditionalDelayMs) : 0;
+        try
+        {
+            await conn.RequestAsync(LogicalChannel.Control, "audio.sync.config", new
+            {
+                enabled = snap.Enabled,
+                additionalDelayMs = delayMs
+            }, ct).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    private static AudioSyncConfig LoadAudioSyncConfig(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                return JsonSerializer.Deserialize<AudioSyncConfig>(File.ReadAllText(path), Message.Json) ?? new AudioSyncConfig();
+        }
+        catch { }
+        return new AudioSyncConfig();
+    }
+
+    private static void SaveAudioSyncConfig(string path, AudioSyncConfig cfg)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, JsonSerializer.Serialize(cfg, Message.Json));
+        }
+        catch { }
+    }
 
     public void Dispose()
     {

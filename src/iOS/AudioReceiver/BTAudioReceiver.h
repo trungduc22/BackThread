@@ -22,10 +22,13 @@
     uint32_t _packetBytes;
     size_t _primeBytes;
     size_t _ringCapacityBytes;
+    BOOL _syncEnabled;
+    size_t _syncAdditionalDelayBytes;
     NSRecursiveLock *_lifecycle;
 }
 @property(nonatomic,readonly) BOOL running;
 - (void)configureForPacketMs:(int)packetMs primeMs:(int)primeMs ringCapacityMs:(int)ringMs;
+- (void)setSyncAdditionalDelayMs:(int)additionalDelayMs enabled:(BOOL)enabled;
 - (BOOL)start:(NSError **)error;
 - (void)receive:(NSData *)data;
 - (void)stop;

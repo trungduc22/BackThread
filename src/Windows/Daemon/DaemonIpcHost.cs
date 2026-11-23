@@ -93,6 +93,19 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             var updated = runtime.SetPerAppAudio(pid, volume, muted) ?? throw new InvalidDataException("Audio session not found");
             return Done(updated);
         });
+        Register(DaemonOperations.AudioSyncStatus, (_, _) => Done(runtime.GetAudioSyncSnapshot()));
+        Register(DaemonOperations.AudioSyncSet, async (p, ct) =>
+        {
+            bool enabled = OptionalBool(p, "enabled") ?? false;
+            return await runtime.SetAudioSyncEnabledAsync(enabled, ct).ConfigureAwait(false);
+        });
+        Register(DaemonOperations.AudioSyncCalibrate, async (p, ct) =>
+        {
+            string deviceId = OptionalString(p, "deviceId", 128) ?? throw new InvalidDataException("deviceId is required");
+            string route = OptionalString(p, "route", 32) ?? "Wi-Fi";
+            double offsetMs = p.TryGetProperty("offsetMs", out var oEl) && oEl.ValueKind == JsonValueKind.Number ? oEl.GetDouble() : 0.0;
+            return await runtime.SetAudioSyncCalibrationAsync(deviceId, route, offsetMs, ct).ConfigureAwait(false);
+        });
 
         Register(DaemonOperations.MediaStatus, async (_, ct) =>
         {
