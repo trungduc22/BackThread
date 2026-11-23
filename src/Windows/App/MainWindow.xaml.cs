@@ -63,13 +63,23 @@ public sealed partial class MainWindow : Window
             appTitle: "BackThread Settings");
 
         if (windowService is ShellWindowService sws)
-            sws.ResizeLogical(1060, 720);
+        {
+            sws.SetSizeConstraints(
+                new WindowSizeConstraints(
+                    MinWidthDip: 800,
+                    MinHeightDip: 560,
+                    RecommendedWidthDip: 1060,
+                    RecommendedHeightDip: 720),
+                resizeToRecommended: true);
+        }
 
         coordinator.ActivationCommandReceived += OnActivationCommand;
         Closed += (_, _) =>
         {
             coordinator.ActivationCommandReceived -= OnActivationCommand;
             shellAttachment.Dispose();
+            if (windowService is IDisposable disposableWindowService)
+                disposableWindowService.Dispose();
         };
 
         NavigateTo(initialPage ?? "overview");
