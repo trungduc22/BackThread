@@ -26,8 +26,9 @@ static UIColor *BTSoftenAmbientColor(CGFloat r, CGFloat g, CGFloat b, CGFloat ta
 
 static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image) {
     if (!image || !image.CGImage) return BTDefaultAmbientColors();
-    const size_t dim = 16;
-    uint8_t pixels[dim * dim * 4];
+    enum { BTAmbientDim = 16 };
+    const size_t dim = BTAmbientDim;
+    uint8_t pixels[BTAmbientDim * BTAmbientDim * 4];
     memset(pixels, 0, sizeof(pixels));
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx = CGBitmapContextCreate(pixels, dim, dim, 8, dim * 4, cs, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
