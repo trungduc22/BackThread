@@ -26,6 +26,7 @@
 
   <ItemGroup>
     <Compile Include="../Daemon/Contract/DaemonContract.cs" Link="Contract/DaemonContract.cs" />
+    <Compile Include="../Host/Ssh/SshCredentialStore.cs" Link="Services/SshCredentialStore.cs" />
   </ItemGroup>
 
   <ItemGroup>

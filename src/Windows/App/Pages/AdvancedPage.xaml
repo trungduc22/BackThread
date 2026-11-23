@@ -108,6 +108,46 @@
                 </Grid>
             </Border>
 
+            <Expander
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch"
+                IsExpanded="False"
+                Header="Rooted SSH authentication (optional)">
+                <StackPanel Spacing="10" Padding="4,6">
+                    <TextBlock
+                        Text="Privileged jailbreak operations run exclusively over authenticated SSH with strict host-key verification. Ordinary USB/Wi-Fi streaming does not require SSH. No default password is ever embedded or attempted."
+                        Style="{StaticResource SettingsDescriptionStyle}"
+                        TextWrapping="Wrap" />
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="SshDeviceIdBox" Grid.Column="0" Header="Authorized Device ID" PlaceholderText="e.g. a1b2c3d4e5f60708" />
+                        <TextBox x:Name="SshUsernameBox" Grid.Column="1" Header="SSH Username" Text="root" />
+                    </Grid>
+                    <ComboBox x:Name="SshAuthMethodCombo" Header="Authentication method" HorizontalAlignment="Stretch" SelectionChanged="OnSshAuthMethodChanged">
+                        <ComboBoxItem Content="Public key (recommended)" Tag="PublicKey" IsSelected="True" />
+                        <ComboBoxItem Content="Password (user-provided)" Tag="Password" />
+                        <ComboBoxItem Content="SSH agent" Tag="SshAgent" />
+                    </ComboBox>
+                    <StackPanel x:Name="SshPasswordPanel" Spacing="8" Visibility="Collapsed">
+                        <PasswordBox
+                            x:Name="SshPasswordBox"
+                            Header="SSH Password"
+                            PlaceholderText="Enter your iPhone SSH password" />
+                        <CheckBox
+                            x:Name="SshRememberPasswordCheck"
+                            Content="Remember password in Windows Credential Manager"
+                            IsChecked="False" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="Save to Credential Manager" Click="OnSaveSshPasswordClick" />
+                            <Button Content="Forget saved password" Click="OnForgetSshPasswordClick" />
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+            </Expander>
+
             <TextBlock Text="About" Style="{StaticResource SettingsSectionHeaderStyle}" />
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">

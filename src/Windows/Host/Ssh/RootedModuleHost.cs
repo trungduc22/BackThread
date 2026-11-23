@@ -18,7 +18,8 @@ public sealed record RootedCapabilityReport(
     bool HasRootPrivileges,
     string? JailbreakPrefix,
     IReadOnlyList<RootedFeatureDescriptor> Features,
-    string DiagnosticSummary);
+    string DiagnosticSummary,
+    SshFailureReason FailureReason = SshFailureReason.None);
 
 public sealed record RootedSystemDiagnostics(
     bool Succeeded,
@@ -29,9 +30,9 @@ public sealed record RootedSystemDiagnostics(
 
 /// <summary>
 /// Strictly allowlisted, SSH-only coordinator for Rooted jailbreak modules.
-/// Never executes arbitrary shell commands from UI or BTH1, rejects revoked devices,
-/// validates all arguments against strict allowlists, and operates completely
-/// independently of BackThread's ordinary USB/Wi-Fi BTH1 transport.
+/// Supports user-provided password, public-key, and SSH-agent authentication with
+/// optional Windows Credential Manager storage. Never embeds default passwords,
+/// rejects revoked devices, validates all arguments, and remains independent from BTH1.
 /// </summary>
 public sealed class RootedModuleHost
 {
@@ -39,14 +40,19 @@ public sealed class RootedModuleHost
 
     private readonly ISshTransport _transport;
     private readonly DeviceRegistry _devices;
+    private readonly ISshCredentialStore _credentialStore;
     private SshConnectionConfig? _activeConfig;
     private SshSessionState _state = SshSessionState.Disconnected;
     private RootedCapabilityReport? _lastCapabilities;
 
-    public RootedModuleHost(ISshTransport transport, DeviceRegistry devices)
+    public RootedModuleHost(
+        ISshTransport transport,
+        DeviceRegistry devices,
+        ISshCredentialStore? credentialStore = null)
     {
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
         _devices = devices ?? throw new ArgumentNullException(nameof(devices));
+        _credentialStore = credentialStore ?? new WindowsCredentialManagerSshStore();
     }
 
     public SshSessionState State => _state;
@@ -60,35 +66,66 @@ public sealed class RootedModuleHost
         _lastCapabilities = null;
     }
 
+    public bool ForgetSavedPassword(string deviceId, string username = SshConnectionConfig.DefaultUsername) =>
+        _credentialStore.DeletePassword(deviceId, username);
+
     /// <summary>
-    /// Connects via authenticated SSH and probes actual jailbreak capabilities without assuming
-    /// rootful/rootless privileges from package filenames.
+    /// Connects via authenticated SSH (public-key, SSH-agent, or user-provided password)
+    /// and probes actual jailbreak capabilities without assuming rootful/rootless privileges.
     /// </summary>
     public async Task<RootedCapabilityReport> ConnectAndProbeCapabilitiesAsync(
         SshConnectionConfig config,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(config);
-        config.Validate();
+        config.Validate(allowStoredPasswordFallback: true);
 
         if (_devices.IsRevoked(config.DeviceId))
         {
+            _credentialStore.DeletePassword(config.DeviceId, config.Username);
             _state = SshSessionState.DeviceRevoked;
             _activeConfig = null;
             return BuildReport(SshSessionState.DeviceRevoked, JailbreakEnvironmentKind.Unknown, null, null,
-                "Device is revoked in BackThread DeviceRegistry; SSH access denied.");
+                "Device is revoked in BackThread DeviceRegistry; SSH access denied.",
+                failureReason: SshFailureReason.DeviceRevoked);
         }
 
+        // Resolve user-entered password or opt-in saved credential (never any hardcoded/default password).
+        SshConnectionConfig effectiveConfig = config;
+        if (config.AuthMethod == SshAuthMethod.Password && string.IsNullOrEmpty(config.Password))
+        {
+            string? stored = _credentialStore.TryReadPassword(config.DeviceId, config.Username);
+            if (string.IsNullOrEmpty(stored))
+            {
+                _state = SshSessionState.AuthenticationFailed;
+                return BuildReport(SshSessionState.AuthenticationFailed, JailbreakEnvironmentKind.Unknown, null, null,
+                    "Password authentication requires a user-entered password or a previously saved credential.",
+                    failureReason: SshFailureReason.ConfigurationError);
+            }
+            effectiveConfig = config with { Password = stored };
+        }
+
+        effectiveConfig.Validate(allowStoredPasswordFallback: false);
         _state = SshSessionState.Connecting;
+
         // Single fixed, read-only probe command (no untrusted interpolation).
         const string probeCmd = "id -u; uname -m; test -d /var/jb && echo ROOTLESS || echo ROOTFUL; command -v media-control >/dev/null 2>&1 && echo AUDIO_CLI_OK || echo AUDIO_CLI_NONE";
-        var res = await _transport.ExecuteAllowlistedAsync(config, probeCmd, ct).ConfigureAwait(false);
+        var res = await _transport.ExecuteAllowlistedAsync(effectiveConfig, probeCmd, ct).ConfigureAwait(false);
         if (!res.Succeeded)
         {
             _state = res.FailureState;
             _activeConfig = null;
             return BuildReport(res.FailureState, JailbreakEnvironmentKind.Unknown, null, null,
-                res.DiagnosticMessage ?? "SSH capability probe failed.");
+                res.DiagnosticMessage ?? "SSH capability probe failed.",
+                failureReason: res.FailureReason);
+        }
+
+        // Persist password ONLY if the user explicitly opted in AND authentication succeeded.
+        if (effectiveConfig.AuthMethod == SshAuthMethod.Password &&
+            effectiveConfig.RememberPassword &&
+            !string.IsNullOrEmpty(effectiveConfig.Password))
+        {
+            _credentialStore.SavePassword(effectiveConfig.DeviceId, effectiveConfig.Username, effectiveConfig.Password);
         }
 
         var lines = (res.StandardOutput ?? string.Empty)
@@ -104,17 +141,17 @@ public sealed class RootedModuleHost
             : (isRootless ? JailbreakEnvironmentKind.Rootless : JailbreakEnvironmentKind.Rootful);
         string prefix = isRootless ? "/var/jb" : "/";
 
-        _activeConfig = config;
+        _activeConfig = effectiveConfig;
         _state = SshSessionState.Connected;
-        _lastCapabilities = BuildReport(SshSessionState.Connected, env, uid, prefix,
-            $"Authenticated via {config.ToSafeDiagnosticSummary()} (uid={uid}, env={env})",
-            hasAudioCli: hasAudioCli);
+        var reason = hasRoot ? SshFailureReason.None : SshFailureReason.InsufficientPrivileges;
+        string summary = hasRoot
+            ? $"Authenticated via {effectiveConfig.ToSafeDiagnosticSummary()} (uid={uid}, env={env})"
+            : $"Authenticated via {effectiveConfig.ToSafeDiagnosticSummary()} with non-root privileges (uid={uid}); root-only features unavailable.";
+
+        _lastCapabilities = BuildReport(SshSessionState.Connected, env, uid, prefix, summary, hasAudioCli: hasAudioCli, failureReason: reason);
         return _lastCapabilities;
     }
 
-    /// <summary>
-    /// BackThread.Rooted.System: read-only system diagnostics over authenticated SSH.
-    /// </summary>
     public async Task<RootedSystemDiagnostics> GetSystemDiagnosticsAsync(CancellationToken ct = default)
     {
         var guard = EnsureAuthorizedSession();
@@ -137,23 +174,20 @@ public sealed class RootedModuleHost
             _lastCapabilities?.Environment ?? JailbreakEnvironmentKind.Unknown);
     }
 
-    /// <summary>
-    /// Validates service identifiers strictly before any scoped SSH service status check
-    /// to prevent command injection or untrusted argument interpolation.
-    /// </summary>
     public static bool IsSafeServiceIdentifier(string? identifier) =>
         !string.IsNullOrWhiteSpace(identifier) && SafeIdentifierRegex.IsMatch(identifier);
 
     public async Task<SshCommandResult> QueryServiceStatusAsync(string serviceLabel, CancellationToken ct = default)
     {
         if (!IsSafeServiceIdentifier(serviceLabel))
-            return new SshCommandResult(false, -1, "", "", SshSessionState.PermissionUnavailable, "Rejected untrusted service identifier.");
+            return new SshCommandResult(false, -1, "", "", SshSessionState.PermissionUnavailable,
+                "Rejected untrusted service identifier.", SshFailureReason.ConfigurationError);
 
         var guard = EnsureAuthorizedSession();
         if (guard is not null)
-            return new SshCommandResult(false, -1, "", "", _state, guard);
+            return new SshCommandResult(false, -1, "", "", _state, guard,
+                _state == SshSessionState.DeviceRevoked ? SshFailureReason.DeviceRevoked : SshFailureReason.ConfigurationError);
 
-        // Strictly allowlisted read-only launchctl print/list check using validated identifier only.
         string cmd = $"launchctl list | grep -F -- '{serviceLabel}' || true";
         return await _transport.ExecuteAllowlistedAsync(_activeConfig!, cmd, ct).ConfigureAwait(false);
     }
@@ -164,6 +198,7 @@ public sealed class RootedModuleHost
             return "SSH session is not connected.";
         if (_devices.IsRevoked(_activeConfig.DeviceId))
         {
+            _credentialStore.DeletePassword(_activeConfig.DeviceId, _activeConfig.Username);
             Disconnect();
             _state = SshSessionState.DeviceRevoked;
             return "Device was revoked; privileged SSH access terminated.";
@@ -177,7 +212,8 @@ public sealed class RootedModuleHost
         int? uid,
         string? prefix,
         string summary,
-        bool hasAudioCli = false)
+        bool hasAudioCli = false,
+        SshFailureReason failureReason = SshFailureReason.None)
     {
         bool connected = state == SshSessionState.Connected;
         bool hasRoot = uid == 0;
@@ -185,7 +221,7 @@ public sealed class RootedModuleHost
         RootedFeatureStatus MapStatus(bool supportedWhenConnected, bool requiresRoot = true)
         {
             if (state == SshSessionState.AuthenticationFailed) return RootedFeatureStatus.AuthenticationFailed;
-            if (state == SshSessionState.DeviceRevoked) return RootedFeatureStatus.PermissionUnavailable;
+            if (state is SshSessionState.DeviceRevoked or SshSessionState.HostKeyMismatch) return RootedFeatureStatus.PermissionUnavailable;
             if (!connected) return RootedFeatureStatus.RequiresSsh;
             if (requiresRoot && !hasRoot) return RootedFeatureStatus.PermissionUnavailable;
             return supportedWhenConnected ? RootedFeatureStatus.Supported : RootedFeatureStatus.Unsupported;
@@ -195,13 +231,13 @@ public sealed class RootedModuleHost
         {
             new("ssh.connection", "SSH Connection", "SSH Connection",
                 connected ? RootedFeatureStatus.Connected : (state == SshSessionState.AuthenticationFailed ? RootedFeatureStatus.AuthenticationFailed : RootedFeatureStatus.RequiresSsh),
-                connected ? $"Connected (uid={uid}, {env})" : "Configure host, port, username (default: root), and public key"),
+                connected ? $"Connected (uid={uid}, {env})" : summary),
             new("rooted.diagnostics", "System Diagnostics", "Diagnostics",
                 MapStatus(true, requiresRoot: false),
                 connected ? $"Prefix {prefix ?? "/"} ({env})" : "Requires authenticated SSH"),
             new("rooted.services", "Device Services Status", "Device Services",
                 MapStatus(true, requiresRoot: true),
-                hasRoot ? "Read-only launchctl service inspection over SSH" : "Requires root SSH privileges"),
+                hasRoot ? "Read-only launchctl service inspection over SSH" : "Requires root SSH privileges (uid=0)"),
             new("rooted.audio.system-volume", "Privileged System Volume (SSH)", "Privileged Audio",
                 MapStatus(hasAudioCli, requiresRoot: true),
                 hasAudioCli
@@ -209,6 +245,6 @@ public sealed class RootedModuleHost
                     : "Unsupported on target device (no verified SSH system-volume CLI; ordinary Stock app-gain sync remains active)")
         };
 
-        return new RootedCapabilityReport(state, env, uid, hasRoot, prefix, features, summary);
+        return new RootedCapabilityReport(state, env, uid, hasRoot, prefix, features, summary, failureReason);
     }
 }

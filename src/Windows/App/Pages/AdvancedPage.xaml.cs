@@ -1,6 +1,7 @@
 using System.Reflection;
 using BackThread.App.Services;
 using BackThread.Desktop;
+using BackThread.Ssh;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using NativeShellKit.Abstractions.Navigation;
@@ -170,6 +171,66 @@ public sealed partial class AdvancedPage : Page
                 return;
             }
         }
+    }
+
+    private void OnSshAuthMethodChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (SshPasswordPanel is null)
+            return;
+        bool isPassword = SshAuthMethodCombo.SelectedItem is ComboBoxItem { Tag: string tag } &&
+            string.Equals(tag, "Password", StringComparison.OrdinalIgnoreCase);
+        SshPasswordPanel.Visibility = isPassword ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnSaveSshPasswordClick(object sender, RoutedEventArgs e)
+    {
+        string deviceId = (SshDeviceIdBox.Text ?? string.Empty).Trim();
+        string username = string.IsNullOrWhiteSpace(SshUsernameBox.Text) ? "root" : SshUsernameBox.Text.Trim();
+        string password = SshPasswordBox.Password ?? string.Empty;
+
+        if (string.IsNullOrWhiteSpace(deviceId))
+        {
+            ShowStatus(InfoBarSeverity.Warning, "Device ID required", "Enter the authorized iPhone Device ID before saving an SSH credential.");
+            return;
+        }
+        if (string.IsNullOrEmpty(password))
+        {
+            ShowStatus(InfoBarSeverity.Warning, "Password required", "Enter your SSH password explicitly; BackThread never supplies a default password.");
+            return;
+        }
+        if (SshRememberPasswordCheck.IsChecked != true)
+        {
+            ShowStatus(InfoBarSeverity.Informational, "Remember password unchecked", "Check 'Remember password in Windows Credential Manager' to persist this credential securely.");
+            return;
+        }
+
+        var store = new WindowsCredentialManagerSshStore();
+        bool saved = store.SavePassword(deviceId, username, password);
+        SshPasswordBox.Password = string.Empty;
+        if (saved)
+            ShowStatus(InfoBarSeverity.Success, "SSH credential saved", $"Stored protected SSH password for {username}@{deviceId} in Windows Credential Manager.");
+        else
+            ShowStatus(InfoBarSeverity.Error, "Credential store error", "Could not store the SSH credential in Windows Credential Manager.");
+    }
+
+    private void OnForgetSshPasswordClick(object sender, RoutedEventArgs e)
+    {
+        string deviceId = (SshDeviceIdBox.Text ?? string.Empty).Trim();
+        string username = string.IsNullOrWhiteSpace(SshUsernameBox.Text) ? "root" : SshUsernameBox.Text.Trim();
+        SshPasswordBox.Password = string.Empty;
+        if (string.IsNullOrWhiteSpace(deviceId))
+        {
+            ShowStatus(InfoBarSeverity.Warning, "Device ID required", "Enter the Device ID whose saved SSH password you want to remove.");
+            return;
+        }
+
+        var store = new WindowsCredentialManagerSshStore();
+        bool removed = store.DeletePassword(deviceId, username);
+        ShowStatus(InfoBarSeverity.Informational,
+            removed ? "Saved SSH password removed" : "No saved SSH password found",
+            removed
+                ? $"Removed saved SSH credential for {username}@{deviceId} from Windows Credential Manager."
+                : $"No saved SSH credential existed for {username}@{deviceId}.");
     }
 
     private void ShowStatus(InfoBarSeverity severity, string title, string message)

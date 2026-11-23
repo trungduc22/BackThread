@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace BackThread.Ssh;
@@ -5,7 +6,8 @@ namespace BackThread.Ssh;
 public enum SshAuthMethod
 {
     PublicKey = 0,
-    KeyboardInteractiveOrAgent = 1
+    Password = 1,
+    SshAgent = 2
 }
 
 public enum SshSessionState
@@ -16,7 +18,20 @@ public enum SshSessionState
     AuthenticationFailed = 3,
     HostKeyMismatch = 4,
     PermissionUnavailable = 5,
-    DeviceRevoked = 6
+    DeviceRevoked = 6,
+    HostUnavailable = 7
+}
+
+public enum SshFailureReason
+{
+    None = 0,
+    HostUnavailable = 1,
+    HostKeyMismatch = 2,
+    UnsupportedAuthMethod = 3,
+    InvalidCredentials = 4,
+    InsufficientPrivileges = 5,
+    DeviceRevoked = 6,
+    ConfigurationError = 7
 }
 
 public enum RootedFeatureStatus
@@ -39,8 +54,9 @@ public enum JailbreakEnvironmentKind
 
 /// <summary>
 /// Configuration for an authenticated SSH connection to a jailbroken iPhone.
-/// Username defaults to "root" (configurable). Never embeds default passwords and
-/// requires verified server host-key identity (StrictHostKeyChecking=yes).
+/// Username defaults to "root" (configurable). Supports user-provided password,
+/// public-key, and SSH-agent authentication. Never embeds or silently attempts
+/// default passwords and always enforces strict host-key verification.
 /// </summary>
 public sealed record SshConnectionConfig
 {
@@ -52,16 +68,32 @@ public sealed record SshConnectionConfig
     public int Port { get; init; } = DefaultPort;
     public string Username { get; init; } = DefaultUsername;
     public SshAuthMethod AuthMethod { get; init; } = SshAuthMethod.PublicKey;
-    /// <summary>Path to a user-provisioned SSH private key (never logged or serialized with key material).</summary>
+
+    /// <summary>Path to a user-provisioned SSH private key (never logged).</summary>
     public string? PrivateKeyPath { get; init; }
+
+    /// <summary>
+    /// User-entered SSH password for <see cref="SshAuthMethod.Password"/>.
+    /// Never serialized to JSON, never logged, never pre-populated with any default password.
+    /// </summary>
+    [JsonIgnore]
+    public string? Password { get; init; }
+
+    /// <summary>
+    /// Opt-in flag to persist the user-entered password in Windows Credential Manager
+    /// only after authentication succeeds. Defaults to false.
+    /// </summary>
+    public bool RememberPassword { get; init; }
+
     /// <summary>Required known_hosts line or pinned SSH host public key for strict server identity verification.</summary>
     public required string PinnedHostKeyLine { get; init; }
+
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(8);
 
     private static readonly Regex SafeHostRegex = new(@"^[a-zA-Z0-9.\-:\[\]]{1,128}$", RegexOptions.Compiled);
     private static readonly Regex SafeUserRegex = new(@"^[a-zA-Z0-9._\-]{1,64}$", RegexOptions.Compiled);
 
-    public void Validate()
+    public void Validate(bool allowStoredPasswordFallback = false)
     {
         if (string.IsNullOrWhiteSpace(DeviceId))
             throw new InvalidOperationException("SSH requires an authorized DeviceId.");
@@ -75,6 +107,8 @@ public sealed record SshConnectionConfig
             throw new InvalidOperationException("SSH host identity verification requires a valid single-line pinned host key (host-key checking cannot be disabled).");
         if (AuthMethod == SshAuthMethod.PublicKey && string.IsNullOrWhiteSpace(PrivateKeyPath))
             throw new InvalidOperationException("Public-key SSH authentication requires a user-configured private key path.");
+        if (AuthMethod == SshAuthMethod.Password && !allowStoredPasswordFallback && string.IsNullOrEmpty(Password))
+            throw new InvalidOperationException("Password SSH authentication requires a user-provided password (no default password is embedded).");
     }
 
     public string ToSafeDiagnosticSummary() =>
@@ -87,7 +121,8 @@ public sealed record SshCommandResult(
     string StandardOutput,
     string StandardError,
     SshSessionState FailureState = SshSessionState.Connected,
-    string? DiagnosticMessage = null);
+    string? DiagnosticMessage = null,
+    SshFailureReason FailureReason = SshFailureReason.None);
 
 public interface ISshTransport
 {

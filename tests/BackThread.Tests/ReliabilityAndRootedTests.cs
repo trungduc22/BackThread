@@ -140,6 +140,110 @@ public static class ReliabilityAndRootedTests
             Check.Equal(SshSessionState.DeviceRevoked, blocked.SessionState);
             Check.Equal(callsBefore, mockTransport.Calls);
         });
+
+        await test("ssh.password-auth-askpass-flags-and-credential-store", async () =>
+        {
+            var devices = new DeviceRegistry();
+            devices.RecordSeen("dev-pw", "iPhone 6", "Wi-Fi");
+            var credStore = new InMemorySshCredentialStore();
+
+            var pwCfg = new SshConnectionConfig
+            {
+                DeviceId = "dev-pw",
+                Host = "192.168.1.60",
+                Username = "root",
+                AuthMethod = SshAuthMethod.Password,
+                Password = "user-entered-secret-99",
+                RememberPassword = true,
+                PinnedHostKeyLine = "192.168.1.60 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey"
+            };
+
+            // Verify OpenSSH argument builder enables password auth (BatchMode=no, NumberOfPasswordPrompts=1)
+            // while keeping StrictHostKeyChecking=yes and NEVER putting the password on the command line.
+            var pwArgs = OpenSshTransport.BuildArgumentsForTest(pwCfg, "kh.txt", "id -u");
+            Check.True(pwArgs.Contains("BatchMode=no"), "Password auth must disable BatchMode");
+            Check.True(pwArgs.Contains("NumberOfPasswordPrompts=1"), "Password auth must allow 1 password prompt");
+            Check.True(pwArgs.Contains("StrictHostKeyChecking=yes"), "Password auth must preserve strict host-key verification");
+            Check.True(pwArgs.All(a => !a.Contains("user-entered-secret-99", StringComparison.Ordinal)), "Password must never appear in CLI arguments");
+            Check.True(!pwCfg.ToSafeDiagnosticSummary().Contains("user-entered-secret-99", StringComparison.Ordinal), "Password must never appear in diagnostic summaries");
+
+            // Verify PublicKey auth keeps BatchMode=yes and NumberOfPasswordPrompts=0.
+            var keyCfg = pwCfg with { AuthMethod = SshAuthMethod.PublicKey, PrivateKeyPath = "C:/keys/id_ed25519", Password = null };
+            var keyArgs = OpenSshTransport.BuildArgumentsForTest(keyCfg, "kh.txt", "id -u");
+            Check.True(keyArgs.Contains("BatchMode=yes"));
+            Check.True(keyArgs.Contains("NumberOfPasswordPrompts=0"));
+            Check.True(keyArgs.Contains("IdentitiesOnly=yes"));
+
+            // Controlled fixture: Rootful password auth succeeds and persists to credential store ONLY when RememberPassword=true.
+            string? seenPassword = null;
+            var transport = new FakeSshTransport((c, cmd) =>
+            {
+                seenPassword = c.Password;
+                return new SshCommandResult(true, 0, "0\narm64\nROOTFUL\nAUDIO_CLI_NONE\n", "");
+            });
+            var host = new RootedModuleHost(transport, devices, credStore);
+            var ok = await host.ConnectAndProbeCapabilitiesAsync(pwCfg, ct);
+            Check.Equal(SshSessionState.Connected, ok.SessionState);
+            Check.Equal(JailbreakEnvironmentKind.Rootful, ok.Environment);
+            Check.Equal("/", ok.JailbreakPrefix);
+            Check.Equal("user-entered-secret-99", seenPassword);
+            Check.Equal("user-entered-secret-99", credStore.TryReadPassword("dev-pw", "root"));
+
+            // Reconnect using saved credential when inline Password is omitted.
+            seenPassword = null;
+            var reconnectCfg = pwCfg with { Password = null };
+            var ok2 = await host.ConnectAndProbeCapabilitiesAsync(reconnectCfg, ct);
+            Check.Equal(SshSessionState.Connected, ok2.SessionState);
+            Check.Equal("user-entered-secret-99", seenPassword);
+
+            // Forgetting saved password requires explicit re-entry (never falls back to any default password).
+            Check.True(host.ForgetSavedPassword("dev-pw", "root"));
+            var missingPw = await host.ConnectAndProbeCapabilitiesAsync(reconnectCfg, ct);
+            Check.Equal(SshSessionState.AuthenticationFailed, missingPw.SessionState);
+            Check.Equal(SshFailureReason.ConfigurationError, missingPw.FailureReason);
+        });
+
+        await test("ssh.failure-classification-and-nonroot-privileges", async () =>
+        {
+            var (s1, r1, _) = OpenSshTransport.ClassifyFailure("ssh: connect to host 192.168.1.99 port 22: Connection refused", SshAuthMethod.Password);
+            Check.Equal(SshSessionState.HostUnavailable, s1);
+            Check.Equal(SshFailureReason.HostUnavailable, r1);
+
+            var (s2, r2, _) = OpenSshTransport.ClassifyFailure("Host key verification failed.", SshAuthMethod.Password);
+            Check.Equal(SshSessionState.HostKeyMismatch, s2);
+            Check.Equal(SshFailureReason.HostKeyMismatch, r2);
+
+            var (s3, r3, _) = OpenSshTransport.ClassifyFailure("root@192.168.1.99: Permission denied (publickey).", SshAuthMethod.Password);
+            Check.Equal(SshSessionState.AuthenticationFailed, s3);
+            Check.Equal(SshFailureReason.UnsupportedAuthMethod, r3);
+
+            var (s4, r4, _) = OpenSshTransport.ClassifyFailure("root@192.168.1.99: Permission denied (publickey,password).", SshAuthMethod.Password);
+            Check.Equal(SshSessionState.AuthenticationFailed, s4);
+            Check.Equal(SshFailureReason.InvalidCredentials, r4);
+
+            // Non-root SSH account (uid=501 mobile) succeeds auth but reports InsufficientPrivileges for root-only features.
+            var devices = new DeviceRegistry();
+            devices.RecordSeen("dev-mobile", "iPhone", "Wi-Fi");
+            var nonRootTransport = new FakeSshTransport((c, cmd) =>
+                new SshCommandResult(true, 0, "501\narm64\nROOTLESS\nAUDIO_CLI_NONE\n", ""));
+            var host = new RootedModuleHost(nonRootTransport, devices, new InMemorySshCredentialStore());
+            var nonRootReport = await host.ConnectAndProbeCapabilitiesAsync(new SshConnectionConfig
+            {
+                DeviceId = "dev-mobile",
+                Host = "192.168.1.77",
+                Username = "mobile",
+                AuthMethod = SshAuthMethod.Password,
+                Password = "mobile-user-pass",
+                PinnedHostKeyLine = "192.168.1.77 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey"
+            }, ct);
+
+            Check.Equal(SshSessionState.Connected, nonRootReport.SessionState);
+            Check.Equal(JailbreakEnvironmentKind.NonRootSsh, nonRootReport.Environment);
+            Check.Equal(SshFailureReason.InsufficientPrivileges, nonRootReport.FailureReason);
+            Check.True(!nonRootReport.HasRootPrivileges);
+            Check.Equal(RootedFeatureStatus.Supported, nonRootReport.Features.First(f => f.Id == "rooted.diagnostics").Status);
+            Check.Equal(RootedFeatureStatus.PermissionUnavailable, nonRootReport.Features.First(f => f.Id == "rooted.services").Status);
+        });
     }
 
     private sealed class FakeSshTransport(Func<SshConnectionConfig, string, SshCommandResult> handler) : ISshTransport
