@@ -160,10 +160,10 @@ jobs:
           build_ios_target "artifacts/ios12-rooted" "12.0" "-Wl,-no_fixup_chains" "1"
           build_ios_target "artifacts/ios-rooted" "13.0" "" "1"
 
-          ! strings artifacts/ios12-stock/Payload/BackThread.app/BackThread | grep -q "ROOTED MODULES (SSH-ONLY)"
-          ! strings artifacts/ios-stock/Payload/BackThread.app/BackThread | grep -q "ROOTED MODULES (SSH-ONLY)"
-          strings artifacts/ios12-rooted/Payload/BackThread.app/BackThread | grep -q "ROOTED MODULES (SSH-ONLY)"
-          strings artifacts/ios-rooted/Payload/BackThread.app/BackThread | grep -q "ROOTED MODULES (SSH-ONLY)"
+          ! grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios12-stock/Payload/BackThread.app/BackThread
+          ! grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios-stock/Payload/BackThread.app/BackThread
+          grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios12-rooted/Payload/BackThread.app/BackThread
+          grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios-rooted/Payload/BackThread.app/BackThread
 
           python3 - <<'PY'
           from pathlib import Path
