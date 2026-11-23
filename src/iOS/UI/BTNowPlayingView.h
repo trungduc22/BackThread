@@ -10,16 +10,13 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, nullable) void (^onSeekCommitted)(double seconds);
 @property(nonatomic, copy, nullable) void (^onReturnToWindowsTapped)(void);
 @property(nonatomic, copy, nullable) void (^onOpenVideoFocusTapped)(void);
-@property(nonatomic, copy, nullable) void (^onFocusPolicySelected)(NSString *policy);
-@property(nonatomic, copy, nullable) void (^onQualityCapSelected)(NSString *qualityCap);
-@property(nonatomic, copy, nullable) void (^onKeepAwakeToggled)(BOOL keepAwake);
-@property(nonatomic, copy, nullable) void (^onAmbientDimChanged)(BOOL dimmed);
+@property(nonatomic, copy, nullable) void (^onOpenSettingsTapped)(void);
 
 - (void)updateWithHostMediaState:(NSDictionary *)hostState
-                   playerSnapshot:(NSDictionary *)playerSnapshot
+                  playerSnapshot:(NSDictionary *)playerSnapshot
                      embedActive:(BOOL)embedActive
-                     focusPolicy:(NSString *)focusPolicy;
-- (void)wakeFromAmbientDim;
+                     focusPolicy:(NSString *)focusPolicy
+                       connected:(BOOL)connected;
 - (void)clearArtworkCache;
 @end
 

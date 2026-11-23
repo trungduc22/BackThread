@@ -1,5 +1,6 @@
 #import "BTViewController.h"
 #import "BTTheme.h"
+#import "BTNavigationDrawerView.h"
 #import "BTVideoSurfaceView.h"
 #import "BTNowPlayingView.h"
 #import "BTIdleHubView.h"
@@ -152,14 +153,8 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
     UILabel *_connectionLabel;
     UIButton *_menuButton;
 
-    /* Slide-over 3-bar hamburger drawer hiding all utility screens */
-    UIButton *_drawerBackdrop;
-    UIView *_drawerPanel;
-    NSArray<UIButton *> *_drawerNavButtons;
-    UIButton *_drawerFocusBtn;
-    UIButton *_drawerQualityBtn;
-    UIButton *_drawerAwakeBtn;
-    BOOL _drawerOpen;
+    /* Edge-safe slide-over navigation drawer */
+    BTNavigationDrawerView *_drawerView;
     NSString *_qualityCap;
     BOOL _keepAwake;
 
@@ -311,34 +306,32 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
     _pageTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_topBar addSubview:_pageTitleLabel];
 
-    /* Whisper-quiet floating connection pill in top-left on full-bleed Media screen */
+    /* Discreet tappable connection pill in top-left on Now Playing */
     _floatingStatusPill = [UIView new];
-    _floatingStatusPill.backgroundColor = [UIColor colorWithWhite:0 alpha:0.28];
-    _floatingStatusPill.layer.cornerRadius = 13;
-    _floatingStatusPill.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale;
-    _floatingStatusPill.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.12].CGColor;
+    _floatingStatusPill.backgroundColor = [BTTheme pillColor];
+    _floatingStatusPill.layer.cornerRadius = 15;
     _floatingStatusPill.translatesAutoresizingMaskIntoConstraints = NO;
+    UITapGestureRecognizer *pillTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(statusPillTapped)];
+    [_floatingStatusPill addGestureRecognizer:pillTap];
     [self.view addSubview:_floatingStatusPill];
 
     _statusDot = [UIView new];
     _statusDot.backgroundColor = [BTTheme accentAmber];
-    _statusDot.layer.cornerRadius = 3.5;
+    _statusDot.layer.cornerRadius = 4.0;
     _statusDot.translatesAutoresizingMaskIntoConstraints = NO;
 
-    _connectionLabel = [BTTheme labelWithSize:11 weight:UIFontWeightSemibold color:[UIColor colorWithWhite:1 alpha:0.86]];
+    _connectionLabel = [BTTheme labelWithSize:12 weight:UIFontWeightSemibold color:[BTTheme textSecondary]];
     _connectionLabel.text = _connectionText;
     _connectionLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_floatingStatusPill addSubview:_statusDot];
     [_floatingStatusPill addSubview:_connectionLabel];
 
-    /* Floating 3-bar hamburger button (☰) always tucked cleanly in top-right */
+    /* Discreet 44x44 menu button in top-right safe area */
     _menuButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_menuButton setImage:[BTTheme glyphNamed:@"menu" size:20] forState:UIControlStateNormal];
-    _menuButton.tintColor = [UIColor colorWithWhite:1 alpha:0.92];
-    _menuButton.backgroundColor = [UIColor colorWithWhite:0 alpha:0.38];
-    _menuButton.layer.cornerRadius = 14;
-    _menuButton.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale;
-    _menuButton.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.16].CGColor;
+    [_menuButton setImage:[BTTheme glyphNamed:@"menu" size:19] forState:UIControlStateNormal];
+    _menuButton.tintColor = [BTTheme textPrimary];
+    _menuButton.backgroundColor = [BTTheme pillColor];
+    _menuButton.layer.cornerRadius = 12;
     _menuButton.accessibilityLabel = @"Open menu";
     [_menuButton addTarget:self action:@selector(toggleDrawer) forControlEvents:UIControlEventTouchUpInside];
     _menuButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -357,210 +350,56 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
         [_pageTitleLabel.centerXAnchor constraintEqualToAnchor:_topBar.centerXAnchor],
         [_pageTitleLabel.centerYAnchor constraintEqualToAnchor:safe.topAnchor constant:24],
 
-        [_floatingStatusPill.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14],
+        [_floatingStatusPill.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
         [_floatingStatusPill.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
-        [_floatingStatusPill.heightAnchor constraintEqualToConstant:26],
+        [_floatingStatusPill.heightAnchor constraintEqualToConstant:30],
+        [_floatingStatusPill.trailingAnchor constraintLessThanOrEqualToAnchor:_menuButton.leadingAnchor constant:-12],
 
         [_statusDot.leadingAnchor constraintEqualToAnchor:_floatingStatusPill.leadingAnchor constant:10],
         [_statusDot.centerYAnchor constraintEqualToAnchor:_floatingStatusPill.centerYAnchor],
-        [_statusDot.widthAnchor constraintEqualToConstant:7],
-        [_statusDot.heightAnchor constraintEqualToConstant:7],
+        [_statusDot.widthAnchor constraintEqualToConstant:8],
+        [_statusDot.heightAnchor constraintEqualToConstant:8],
 
-        [_connectionLabel.leadingAnchor constraintEqualToAnchor:_statusDot.trailingAnchor constant:6],
-        [_connectionLabel.trailingAnchor constraintEqualToAnchor:_floatingStatusPill.trailingAnchor constant:-10],
+        [_connectionLabel.leadingAnchor constraintEqualToAnchor:_statusDot.trailingAnchor constant:7],
+        [_connectionLabel.trailingAnchor constraintEqualToAnchor:_floatingStatusPill.trailingAnchor constant:-12],
         [_connectionLabel.centerYAnchor constraintEqualToAnchor:_floatingStatusPill.centerYAnchor],
 
         [_menuButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
-        [_menuButton.topAnchor constraintEqualToAnchor:safe.topAnchor constant:4],
-        [_menuButton.widthAnchor constraintEqualToConstant:40],
-        [_menuButton.heightAnchor constraintEqualToConstant:40]
+        [_menuButton.topAnchor constraintEqualToAnchor:safe.topAnchor constant:2],
+        [_menuButton.widthAnchor constraintEqualToConstant:44],
+        [_menuButton.heightAnchor constraintEqualToConstant:44]
     ]];
 }
 
 - (void)setupHamburgerDrawer {
-    _drawerBackdrop = [UIButton buttonWithType:UIButtonTypeCustom];
-    _drawerBackdrop.backgroundColor = [UIColor colorWithWhite:0 alpha:0.48];
-    _drawerBackdrop.alpha = 0;
-    _drawerBackdrop.hidden = YES;
-    [_drawerBackdrop addTarget:self action:@selector(closeDrawer) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:_drawerBackdrop];
-
-    _drawerPanel = [UIView new];
-    _drawerPanel.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.11 alpha:0.96];
-    _drawerPanel.layer.cornerRadius = 20;
-    _drawerPanel.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale;
-    _drawerPanel.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.14].CGColor;
-    _drawerPanel.layer.shadowColor = [UIColor blackColor].CGColor;
-    _drawerPanel.layer.shadowOpacity = 0.55f;
-    _drawerPanel.layer.shadowRadius = 24;
-    _drawerPanel.hidden = YES;
-    [self.view addSubview:_drawerPanel];
-
-    UISwipeGestureRecognizer *swipeClose = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(closeDrawer)];
-    swipeClose.direction = UISwipeGestureRecognizerDirectionRight;
-    [_drawerPanel addGestureRecognizer:swipeClose];
-
-    UILabel *brand = [BTTheme labelWithSize:11 weight:UIFontWeightBold color:[BTTheme textMuted]];
-    brand.text = @"BACKTHREAD";
-    brand.translatesAutoresizingMaskIntoConstraints = NO;
-    [_drawerPanel addSubview:brand];
-
-    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [closeBtn setImage:[BTTheme glyphNamed:@"close" size:16] forState:UIControlStateNormal];
-    closeBtn.tintColor = [BTTheme textSecondary];
-    [closeBtn addTarget:self action:@selector(closeDrawer) forControlEvents:UIControlEventTouchUpInside];
-    closeBtn.translatesAutoresizingMaskIntoConstraints = NO;
-    [_drawerPanel addSubview:closeBtn];
-
-    NSArray<NSDictionary *> *items = @[
-        @{@"title": @"Now Playing", @"glyph": @"music", @"mode": @(BTWorkspaceMedia)},
-        @{@"title": @"Overview Hub", @"glyph": @"hub", @"mode": @(BTWorkspaceHub)},
-        @{@"title": @"Video PiP Focus", @"glyph": @"pip", @"mode": @(BTWorkspaceVideoFocus)},
-        @{@"title": @"Quick Actions", @"glyph": @"actions", @"mode": @(BTWorkspaceActions)},
-        @{@"title": @"Worker Jobs", @"glyph": @"worker", @"mode": @(BTWorkspaceWorker)},
-        @{@"title": @"Notifications", @"glyph": @"bell", @"mode": @(BTWorkspaceHistory)},
-        @{@"title": @"Setup & Pairing", @"glyph": @"settings", @"mode": @(BTWorkspaceSettings)}
-    ];
-
-    NSMutableArray<UIButton *> *navButtons = [NSMutableArray new];
-    UIStackView *list = [UIStackView new];
-    list.axis = UILayoutConstraintAxisVertical;
-    list.spacing = 4;
-    list.translatesAutoresizingMaskIntoConstraints = NO;
-    [_drawerPanel addSubview:list];
-
-    for (NSDictionary *item in items) {
-        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-        btn.tag = [item[@"mode"] integerValue];
-        [btn setImage:[BTTheme glyphNamed:item[@"glyph"] size:17] forState:UIControlStateNormal];
-        [btn setTitle:item[@"title"] forState:UIControlStateNormal];
-        btn.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
-        btn.tintColor = [BTTheme textPrimary];
-        [btn setTitleColor:[BTTheme textPrimary] forState:UIControlStateNormal];
-        btn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-        btn.layer.cornerRadius = 10;
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        btn.contentEdgeInsets = UIEdgeInsetsMake(9, 12, 9, 12);
-        btn.titleEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 0);
-#pragma clang diagnostic pop
-        [btn addTarget:self action:@selector(drawerItemTapped:) forControlEvents:UIControlEventTouchUpInside];
-        [list addArrangedSubview:btn];
-        [navButtons addObject:btn];
-    }
-    _drawerNavButtons = [navButtons copy];
-
-    UIView *divider = [UIView new];
-    divider.backgroundColor = [UIColor colorWithWhite:1 alpha:0.10];
-    divider.translatesAutoresizingMaskIntoConstraints = NO;
-    [_drawerPanel addSubview:divider];
-
-    _drawerFocusBtn = [self makeDrawerOptionButton:@"Focus: Auto" action:@selector(cycleDrawerFocus)];
-    _drawerQualityBtn = [self makeDrawerOptionButton:@"Cap: Auto" action:@selector(cycleDrawerQuality)];
-    _drawerAwakeBtn = [self makeDrawerOptionButton:@"Awake: On" action:@selector(toggleDrawerAwake)];
-
-    UIStackView *opts = [[UIStackView alloc] initWithArrangedSubviews:@[_drawerFocusBtn, _drawerQualityBtn, _drawerAwakeBtn]];
-    opts.axis = UILayoutConstraintAxisHorizontal;
-    opts.spacing = 6;
-    opts.distribution = UIStackViewDistributionFillEqually;
-    opts.translatesAutoresizingMaskIntoConstraints = NO;
-    [_drawerPanel addSubview:opts];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [brand.leadingAnchor constraintEqualToAnchor:_drawerPanel.leadingAnchor constant:16],
-        [brand.topAnchor constraintEqualToAnchor:_drawerPanel.topAnchor constant:16],
-
-        [closeBtn.trailingAnchor constraintEqualToAnchor:_drawerPanel.trailingAnchor constant:-10],
-        [closeBtn.centerYAnchor constraintEqualToAnchor:brand.centerYAnchor],
-        [closeBtn.widthAnchor constraintEqualToConstant:32],
-        [closeBtn.heightAnchor constraintEqualToConstant:32],
-
-        [list.leadingAnchor constraintEqualToAnchor:_drawerPanel.leadingAnchor constant:10],
-        [list.trailingAnchor constraintEqualToAnchor:_drawerPanel.trailingAnchor constant:-10],
-        [list.topAnchor constraintEqualToAnchor:brand.bottomAnchor constant:10],
-
-        [divider.leadingAnchor constraintEqualToAnchor:_drawerPanel.leadingAnchor constant:14],
-        [divider.trailingAnchor constraintEqualToAnchor:_drawerPanel.trailingAnchor constant:-14],
-        [divider.topAnchor constraintEqualToAnchor:list.bottomAnchor constant:8],
-        [divider.heightAnchor constraintEqualToConstant:1.0 / UIScreen.mainScreen.scale],
-
-        [opts.leadingAnchor constraintEqualToAnchor:_drawerPanel.leadingAnchor constant:10],
-        [opts.trailingAnchor constraintEqualToAnchor:_drawerPanel.trailingAnchor constant:-10],
-        [opts.topAnchor constraintEqualToAnchor:divider.bottomAnchor constant:8],
-        [opts.bottomAnchor constraintLessThanOrEqualToAnchor:_drawerPanel.bottomAnchor constant:-10]
-    ]];
+    __weak typeof(self) weakSelf = self;
+    _drawerView = [[BTNavigationDrawerView alloc] initWithFrame:self.view.bounds];
+    _drawerView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _drawerView.onSelectDestination = ^(NSInteger tag) {
+        [weakSelf switchWorkspaceMode:(BTWorkspaceMode)tag];
+    };
+    _drawerView.onCycleFocusPolicy = ^{ [weakSelf cycleDrawerFocus]; };
+    _drawerView.onCycleQualityCap = ^{ [weakSelf cycleDrawerQuality]; };
+    _drawerView.onToggleKeepAwake = ^{ [weakSelf toggleDrawerAwake]; };
+    [self.view addSubview:_drawerView];
+    [_drawerView attachRightEdgePanToView:self.view];
+    [self updateDrawerOptionLabels];
 }
 
-- (UIButton *)makeDrawerOptionButton:(NSString *)title action:(SEL)action {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-    [b setTitle:title forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
-    [b setTitleColor:[BTTheme textPrimary] forState:UIControlStateNormal];
-    b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.08];
-    b.layer.cornerRadius = 8;
-    [b.heightAnchor constraintEqualToConstant:30].active = YES;
-    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    return b;
-}
-
-- (void)layoutDrawerAnimated:(BOOL)animated {
-    CGFloat w = self.view.bounds.size.width;
-    CGFloat h = self.view.bounds.size.height;
-    UIEdgeInsets safe = self.view.safeAreaInsets;
-    CGFloat panelW = MIN(252.0, w - 28.0);
-    CGFloat panelH = MIN(h - safe.top - safe.bottom - 20.0, 386.0);
-    CGFloat panelY = safe.top + MAX(10.0, (h - safe.top - safe.bottom - panelH) * 0.5);
-    CGFloat openX = w - safe.right - panelW - 10.0;
-    CGFloat closedX = w + 24.0;
-
-    _drawerBackdrop.frame = self.view.bounds;
-    if (_drawerOpen) {
-        _drawerBackdrop.hidden = NO;
-        _drawerPanel.hidden = NO;
-        [self.view bringSubviewToFront:_drawerBackdrop];
-        [self.view bringSubviewToFront:_drawerPanel];
-        [self.view bringSubviewToFront:_notificationOverlay];
-    }
-
-    void (^apply)(void) = ^{
-        self->_drawerBackdrop.alpha = self->_drawerOpen ? 1.0 : 0.0;
-        self->_drawerPanel.frame = CGRectMake(self->_drawerOpen ? openX : closedX, panelY, panelW, panelH);
-    };
-    void (^done)(BOOL) = ^(BOOL finished) {
-        (void)finished;
-        if (!self->_drawerOpen) {
-            self->_drawerBackdrop.hidden = YES;
-            self->_drawerPanel.hidden = YES;
-        }
-    };
-
-    if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
-        [UIView animateWithDuration:0.24 delay:0 usingSpringWithDamping:0.92 initialSpringVelocity:0.4 options:UIViewAnimationOptionCurveEaseOut animations:apply completion:done];
-    } else {
-        apply();
-        done(YES);
-    }
+- (void)statusPillTapped {
+    [self switchWorkspaceMode:BTWorkspaceSettings];
 }
 
 - (void)toggleDrawer {
-    [_nowPlayingView wakeFromAmbientDim];
-    _drawerOpen = !_drawerOpen;
-    [self layoutDrawerAnimated:YES];
+    [_drawerView toggleAnimated:YES];
 }
 
 - (void)closeDrawer {
-    if (!_drawerOpen) return;
-    _drawerOpen = NO;
-    [self layoutDrawerAnimated:YES];
+    [_drawerView setOpen:NO animated:YES];
 }
 
 - (void)backToMediaTapped {
     [self switchWorkspaceMode:BTWorkspaceMedia];
-}
-
-- (void)drawerItemTapped:(UIButton *)sender {
-    [self closeDrawer];
-    [self switchWorkspaceMode:(BTWorkspaceMode)sender.tag];
 }
 
 - (void)cycleDrawerFocus {
@@ -587,16 +426,9 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
 }
 
 - (void)updateDrawerOptionLabels {
-    NSString *focusShort = _focusPolicy ?: @"Auto";
-    if ([focusShort isEqualToString:@"DuckVideo"]) focusShort = @"Duck";
-    else if ([focusShort isEqualToString:@"KeepVideoMuteAudio"]) focusShort = @"Mute";
-    else if ([focusShort isEqualToString:@"LivePcmOnly"]) focusShort = @"PCM";
-    else if ([focusShort isEqualToString:@"IndependentOnly"]) focusShort = @"iPhone";
-    [_drawerFocusBtn setTitle:[NSString stringWithFormat:@"Focus:%@", focusShort] forState:UIControlStateNormal];
-
-    NSString *qShort = [_qualityCap isEqualToString:@"audio-only"] ? @"Audio" : (_qualityCap ?: @"auto").capitalizedString;
-    [_drawerQualityBtn setTitle:[NSString stringWithFormat:@"Cap:%@", qShort] forState:UIControlStateNormal];
-    [_drawerAwakeBtn setTitle:_keepAwake ? @"Awake:On" : @"Awake:Off" forState:UIControlStateNormal];
+    [_drawerView setFocusPolicy:_focusPolicy ?: @"Auto"
+                     qualityCap:_qualityCap ?: @"auto"
+                      keepAwake:_keepAwake];
 }
 
 - (void)setupWorkspaceViews {
@@ -634,18 +466,7 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
     _nowPlayingView.onSeekCommitted = ^(double seconds) { [weakSelf handleSeek:seconds]; };
     _nowPlayingView.onReturnToWindowsTapped = ^{ [weakSelf handleReturnToWindows]; };
     _nowPlayingView.onOpenVideoFocusTapped = ^{ [weakSelf switchWorkspaceMode:BTWorkspaceVideoFocus]; };
-    _nowPlayingView.onFocusPolicySelected = ^(NSString *policy) { [weakSelf applyLocalFocusPolicy:policy]; };
-    _nowPlayingView.onQualityCapSelected = ^(NSString *cap) { [weakSelf applyQualityCap:cap]; };
-    _nowPlayingView.onKeepAwakeToggled = ^(BOOL awake) { [weakSelf applyKeepAwake:awake]; };
-    _nowPlayingView.onAmbientDimChanged = ^(BOOL dimmed) {
-        BTViewController *strong = weakSelf;
-        if (!strong || strong->_workspaceMode != BTWorkspaceMedia) return;
-        CGFloat target = dimmed ? 0.36 : 0.92;
-        [UIView animateWithDuration:(dimmed ? 1.0 : 0.35) delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction animations:^{
-            strong->_floatingStatusPill.alpha = target;
-            strong->_menuButton.alpha = dimmed ? 0.45 : 0.92;
-        } completion:nil];
-    };
+    _nowPlayingView.onOpenSettingsTapped = ^{ [weakSelf switchWorkspaceMode:BTWorkspaceSettings]; };
 
     _quickActionsView = [BTQuickActionsView new];
     _quickActionsView.onActionInvoked = ^(NSString *actionId) {
@@ -758,7 +579,7 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    [self layoutDrawerAnimated:NO];
+    _drawerView.frame = self.view.bounds;
 }
 
 - (BOOL)prefersStatusBarHidden {
@@ -817,17 +638,7 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
         case BTWorkspaceSettings: tabName = @"settings"; title = @"Setup & Pairing"; break;
     }
     _pageTitleLabel.text = title;
-
-    for (UIButton *btn in _drawerNavButtons) {
-        BOOL active = (btn.tag == (NSInteger)mode) || (mode == BTWorkspaceAmbient && btn.tag == (NSInteger)BTWorkspaceVideoFocus);
-        btn.backgroundColor = active ? [UIColor colorWithRed:0.24 green:0.84 blue:0.78 alpha:0.20] : [UIColor clearColor];
-        btn.tintColor = active ? [BTTheme accentTeal] : [BTTheme textPrimary];
-        [btn setTitleColor:(active ? [BTTheme accentTeal] : [BTTheme textPrimary]) forState:UIControlStateNormal];
-    }
-
-    if (fullBleedMedia) {
-        [_nowPlayingView wakeFromAmbientDim];
-    }
+    [_drawerView setActiveDestinationTag:(NSInteger)mode];
 
     BOOL independentVideo = _directPlayer.independentActive && _directPlayer.hasVideoTrack;
     BOOL showVideoSurface = fullscreen || (mode == BTWorkspaceMedia && independentVideo && !_embedController);
@@ -859,9 +670,8 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
     if (!_menuButton.hidden) {
         [self.view bringSubviewToFront:_menuButton];
     }
-    if (_drawerOpen) {
-        [self.view bringSubviewToFront:_drawerBackdrop];
-        [self.view bringSubviewToFront:_drawerPanel];
+    if (_drawerView.open) {
+        [self.view bringSubviewToFront:_drawerView];
     }
     [self.view bringSubviewToFront:_notificationOverlay];
 
@@ -1053,7 +863,8 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
             _connectionText = state.length ? state : @"Waiting for USB or Wi-Fi host";
         }
         _connectionLabel.text = _connectionText;
-        [self refreshAuxiliaryDiagnostics];
+        [_drawerView setConnectionText:_connectionText connected:connected];
+        [self refreshMediaUI];
     } else if ([type isEqualToString:@"transport.wifi.provision"]) {
         NSString *pcName = BTSafeStr(body[@"pcName"], @"Windows PC");
         NSString *code = BTSafeStr(body[@"checkCode"], @"");
@@ -1200,8 +1011,9 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
 - (void)refreshMediaUI {
     [_nowPlayingView updateWithHostMediaState:_latestHostMediaState
                                playerSnapshot:_latestPlayerSnapshot
-                                 embedActive:(_embedController != nil)
-                                 focusPolicy:_focusPolicy];
+                                  embedActive:(_embedController != nil)
+                                  focusPolicy:_focusPolicy
+                                    connected:_usbConnected];
     [self updateDrawerOptionLabels];
     [self refreshAuxiliaryDiagnostics];
 }

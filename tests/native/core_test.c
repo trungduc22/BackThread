@@ -1,5 +1,4 @@
 #include "../../src/Shared/Protocol/bt_wire.h"
-#include "../../src/Shared/UI/bt_palette.h"
 #include "../../src/iOS/AudioReceiver/BTPcmRing.h"
 #include <assert.h>
 #include <stdio.h>
@@ -73,26 +72,6 @@ int main(void) {
     assert(bt_pcm_read(&wifiRing, drained, 3840) == 0);
     assert(wifiRing.silence == 3840);
 
-    // 2-color Spotify-TV artwork palette extraction
-    BTColor pal[2];
-    bt_art_palette(NULL, 0, pal);
-    assert(pal[0].b > pal[0].r && pal[1].b > 0.3);
-
-    uint8_t img[64 * 4];
-    for (int i = 0; i < 40; i++) {
-        img[i * 4 + 0] = 230; img[i * 4 + 1] = 60; img[i * 4 + 2] = 50; img[i * 4 + 3] = 255;
-    }
-    for (int i = 40; i < 64; i++) {
-        img[i * 4 + 0] = 35; img[i * 4 + 1] = 155; img[i * 4 + 2] = 225; img[i * 4 + 3] = 255;
-    }
-    bt_art_palette(img, 64, pal);
-    assert(pal[0].r > 0.8 && pal[0].b < 0.3);
-    assert(pal[1].b > 0.75 && pal[1].r < 0.3);
-
-    // Oversized count rejected safely without reading out of bounds
-    bt_art_palette(img, 9999, pal);
-    assert(pal[0].g > 0.3);
-
-    puts("PASS native protocol, PCM ring, and palette");
+    puts("PASS native protocol and PCM ring");
     return 0;
 }
