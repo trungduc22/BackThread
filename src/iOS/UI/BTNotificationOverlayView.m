@@ -294,12 +294,12 @@ static NSString *BTNotifStr(id val, NSString *fallback) {
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
-        self.backgroundColor = [BTTheme canvasColor];
+        self.backgroundColor = [BTTheme groupedBackgroundColor];
         _events = @[];
 
-        UILabel *header = [BTTheme labelWithSize:15 weight:UIFontWeightBold color:[BTTheme textPrimary]];
-        header.text = @"Notification History";
-        UIButton *clearBtn = [BTTheme pillButtonWithTitle:@"Clear All" target:self action:@selector(clearTapped)];
+        UILabel *header = [BTTheme labelWithSize:13 weight:UIFontWeightSemibold color:[BTTheme textSecondary]];
+        header.text = @"RECENT NOTIFICATIONS";
+        UIButton *clearBtn = [BTTheme pillButtonWithTitle:@"Clear" target:self action:@selector(clearTapped)];
 
         UIStackView *top = [[UIStackView alloc] initWithArrangedSubviews:@[header, clearBtn]];
         top.axis = UILayoutConstraintAxisHorizontal;
@@ -388,7 +388,7 @@ static NSString *BTNotifStr(id val, NSString *fallback) {
         bodyLbl.numberOfLines = 3;
         bodyLbl.text = BTNotifStr(ev[@"body"], @"");
 
-        UIButton *inspectBtn = [BTTheme pillButtonWithTitle:@"Inspect Fullscreen" target:self action:@selector(replayTapped:)];
+        UIButton *inspectBtn = [BTTheme pillButtonWithTitle:@"Inspect" target:self action:@selector(replayTapped:)];
         inspectBtn.tag = i;
 
         UIStackView *topRow = [[UIStackView alloc] initWithArrangedSubviews:@[metaLbl, inspectBtn]];

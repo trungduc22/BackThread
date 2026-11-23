@@ -10,43 +10,43 @@
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
-        self.backgroundColor = [BTTheme canvasColor];
+        self.backgroundColor = [BTTheme groupedBackgroundColor];
         _scroll = [UIScrollView new];
         _scroll.translatesAutoresizingMaskIntoConstraints = NO;
         [self addSubview:_scroll];
 
         UIView *pairCard = [BTTheme cardView];
-        UILabel *pairTitle = [BTTheme labelWithSize:14 weight:UIFontWeightBold color:[BTTheme textPrimary]];
-        pairTitle.text = @"Host Pairing & Security (USB + Pinned Wi-Fi TLS)";
-        UILabel *pairHint = [BTTheme labelWithSize:12 weight:UIFontWeightRegular color:[BTTheme textSecondary]];
-        pairHint.numberOfLines = 2;
-        pairHint.text = @"Scan the PC QR code for pinned TLS Wi-Fi pairing or paste a 64-hex key (hot-reloaded immediately, 0600 protected).";
+        UILabel *pairTitle = [BTTheme labelWithSize:13 weight:UIFontWeightSemibold color:[BTTheme textSecondary]];
+        pairTitle.text = @"PAIRING";
+        UILabel *pairHint = [BTTheme labelWithSize:13 weight:UIFontWeightRegular color:[BTTheme textSecondary]];
+        pairHint.numberOfLines = 0;
+        pairHint.text = @"Scan the QR code in BackThread Settings on Windows, or enter a pairing key manually.";
         UIButton *qrBtn = [BTTheme primaryButtonWithTitle:@"Scan Wi-Fi QR Code" target:self action:@selector(scanQrTapped)];
-        UIButton *pairBtn = [BTTheme pillButtonWithTitle:@"Paste 64-Hex Key" target:self action:@selector(pairTapped)];
+        UIButton *pairBtn = [BTTheme pillButtonWithTitle:@"Enter Key Manually" target:self action:@selector(pairTapped)];
         UIStackView *pairRow = [[UIStackView alloc] initWithArrangedSubviews:@[qrBtn, pairBtn]];
         pairRow.axis = UILayoutConstraintAxisHorizontal;
         pairRow.spacing = 8;
         pairRow.distribution = UIStackViewDistributionFillEqually;
         UIStackView *pairStack = [[UIStackView alloc] initWithArrangedSubviews:@[pairTitle, pairHint, pairRow]];
         pairStack.axis = UILayoutConstraintAxisVertical;
-        pairStack.spacing = 6;
+        pairStack.spacing = 8;
         pairStack.translatesAutoresizingMaskIntoConstraints = NO;
         [pairCard addSubview:pairStack];
 
         UIView *diagCard = [BTTheme cardView];
-        UILabel *diagTitle = [BTTheme labelWithSize:14 weight:UIFontWeightBold color:[BTTheme accentTeal]];
-        diagTitle.text = @"Audio Session & Transport Diagnostics";
-        _diagLabel = [BTTheme labelWithSize:12 weight:UIFontWeightMedium color:[BTTheme textPrimary]];
-        _diagLabel.numberOfLines = 2;
-        _diagLabel.text = @"Waiting for host telemetry";
+        UILabel *diagTitle = [BTTheme labelWithSize:13 weight:UIFontWeightSemibold color:[BTTheme textSecondary]];
+        diagTitle.text = @"DIAGNOSTICS & STORAGE";
+        _diagLabel = [BTTheme labelWithSize:13 weight:UIFontWeightMedium color:[BTTheme textPrimary]];
+        _diagLabel.numberOfLines = 0;
+        _diagLabel.text = @"Not connected to host";
         _audioLabel = [BTTheme labelWithSize:12 weight:UIFontWeightRegular color:[BTTheme textSecondary]];
-        _audioLabel.numberOfLines = 3;
-        _audioLabel.text = @"AVAudioSession coordinator idle";
-        _cacheFeedbackLabel = [BTTheme labelWithSize:11 weight:UIFontWeightMedium color:[BTTheme accentAmber]];
-        _cacheFeedbackLabel.text = @"Cache limit: 24 MiB bounded in Caches/BackThreadBuffered";
+        _audioLabel.numberOfLines = 0;
+        _audioLabel.text = @"Audio session idle";
+        _cacheFeedbackLabel = [BTTheme labelWithSize:12 weight:UIFontWeightRegular color:[BTTheme textMuted]];
+        _cacheFeedbackLabel.text = @"Buffered media cache is automatically bounded to 24 MB.";
 
-        UIButton *evictBtn = [BTTheme pillButtonWithTitle:@"Evict Buffered Media Cache" target:self action:@selector(evictTapped)];
-        UIButton *clearBtn = [BTTheme pillButtonWithTitle:@"Clear Notification History" target:self action:@selector(clearTapped)];
+        UIButton *evictBtn = [BTTheme pillButtonWithTitle:@"Clear Media Cache" target:self action:@selector(evictTapped)];
+        UIButton *clearBtn = [BTTheme pillButtonWithTitle:@"Clear Notifications" target:self action:@selector(clearTapped)];
         UIStackView *btnRow = [[UIStackView alloc] initWithArrangedSubviews:@[evictBtn, clearBtn]];
         btnRow.axis = UILayoutConstraintAxisHorizontal;
         btnRow.spacing = 8;
@@ -54,13 +54,26 @@
 
         UIStackView *diagStack = [[UIStackView alloc] initWithArrangedSubviews:@[diagTitle, _diagLabel, _audioLabel, _cacheFeedbackLabel, btnRow]];
         diagStack.axis = UILayoutConstraintAxisVertical;
-        diagStack.spacing = 6;
+        diagStack.spacing = 8;
         diagStack.translatesAutoresizingMaskIntoConstraints = NO;
         [diagCard addSubview:diagStack];
 
-        UIStackView *root = [[UIStackView alloc] initWithArrangedSubviews:@[pairCard, diagCard]];
+        UIView *aboutCard = [BTTheme cardView];
+        NSString *ver = [NSBundle.mainBundle.infoDictionary objectForKey:@"CFBundleShortVersionString"] ?: @"0.2.0";
+        UILabel *aboutTitle = [BTTheme labelWithSize:13 weight:UIFontWeightSemibold color:[BTTheme textSecondary]];
+        aboutTitle.text = @"ABOUT";
+        UILabel *aboutDetail = [BTTheme labelWithSize:13 weight:UIFontWeightRegular color:[BTTheme textPrimary]];
+        aboutDetail.numberOfLines = 0;
+        aboutDetail.text = [NSString stringWithFormat:@"BackThread Companion · Version %@", ver];
+        UIStackView *aboutStack = [[UIStackView alloc] initWithArrangedSubviews:@[aboutTitle, aboutDetail]];
+        aboutStack.axis = UILayoutConstraintAxisVertical;
+        aboutStack.spacing = 4;
+        aboutStack.translatesAutoresizingMaskIntoConstraints = NO;
+        [aboutCard addSubview:aboutStack];
+
+        UIStackView *root = [[UIStackView alloc] initWithArrangedSubviews:@[pairCard, diagCard, aboutCard]];
         root.axis = UILayoutConstraintAxisVertical;
-        root.spacing = 10;
+        root.spacing = 12;
         root.translatesAutoresizingMaskIntoConstraints = NO;
         [_scroll addSubview:root];
 
@@ -70,21 +83,26 @@
             [_scroll.topAnchor constraintEqualToAnchor:self.topAnchor],
             [_scroll.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
 
-            [root.leadingAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.leadingAnchor constant:12],
-            [root.trailingAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.trailingAnchor constant:-12],
-            [root.topAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.topAnchor constant:8],
-            [root.bottomAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.bottomAnchor constant:-8],
-            [root.widthAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.widthAnchor constant:-24],
+            [root.leadingAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.leadingAnchor constant:16],
+            [root.trailingAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.trailingAnchor constant:-16],
+            [root.topAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.topAnchor constant:12],
+            [root.bottomAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.bottomAnchor constant:-16],
+            [root.widthAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.widthAnchor constant:-32],
 
-            [pairStack.leadingAnchor constraintEqualToAnchor:pairCard.leadingAnchor constant:12],
-            [pairStack.trailingAnchor constraintEqualToAnchor:pairCard.trailingAnchor constant:-12],
-            [pairStack.topAnchor constraintEqualToAnchor:pairCard.topAnchor constant:10],
-            [pairStack.bottomAnchor constraintEqualToAnchor:pairCard.bottomAnchor constant:-10],
+            [pairStack.leadingAnchor constraintEqualToAnchor:pairCard.leadingAnchor constant:14],
+            [pairStack.trailingAnchor constraintEqualToAnchor:pairCard.trailingAnchor constant:-14],
+            [pairStack.topAnchor constraintEqualToAnchor:pairCard.topAnchor constant:12],
+            [pairStack.bottomAnchor constraintEqualToAnchor:pairCard.bottomAnchor constant:-12],
 
-            [diagStack.leadingAnchor constraintEqualToAnchor:diagCard.leadingAnchor constant:12],
-            [diagStack.trailingAnchor constraintEqualToAnchor:diagCard.trailingAnchor constant:-12],
-            [diagStack.topAnchor constraintEqualToAnchor:diagCard.topAnchor constant:10],
-            [diagStack.bottomAnchor constraintEqualToAnchor:diagCard.bottomAnchor constant:-10]
+            [diagStack.leadingAnchor constraintEqualToAnchor:diagCard.leadingAnchor constant:14],
+            [diagStack.trailingAnchor constraintEqualToAnchor:diagCard.trailingAnchor constant:-14],
+            [diagStack.topAnchor constraintEqualToAnchor:diagCard.topAnchor constant:12],
+            [diagStack.bottomAnchor constraintEqualToAnchor:diagCard.bottomAnchor constant:-12],
+
+            [aboutStack.leadingAnchor constraintEqualToAnchor:aboutCard.leadingAnchor constant:14],
+            [aboutStack.trailingAnchor constraintEqualToAnchor:aboutCard.trailingAnchor constant:-14],
+            [aboutStack.topAnchor constraintEqualToAnchor:aboutCard.topAnchor constant:12],
+            [aboutStack.bottomAnchor constraintEqualToAnchor:aboutCard.bottomAnchor constant:-12]
         ]];
     }
     return self;
@@ -93,11 +111,11 @@
 - (void)pairTapped { if (self.onPairTapped) self.onPairTapped(); }
 - (void)scanQrTapped { if (self.onScanQrTapped) self.onScanQrTapped(); }
 - (void)evictTapped {
-    _cacheFeedbackLabel.text = @"Buffered media cache evicted (LRU reset)";
+    _cacheFeedbackLabel.text = @"Media cache cleared.";
     if (self.onEvictCacheTapped) self.onEvictCacheTapped();
 }
 - (void)clearTapped {
-    _cacheFeedbackLabel.text = @"Notification history cleared";
+    _cacheFeedbackLabel.text = @"Notification history cleared.";
     if (self.onClearHistoryTapped) self.onClearHistoryTapped();
 }
 

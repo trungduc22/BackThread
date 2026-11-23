@@ -12,18 +12,18 @@
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
-        self.backgroundColor = [BTTheme canvasColor];
+        self.backgroundColor = [BTTheme groupedBackgroundColor];
         _actions = @[];
 
         _scroll = [UIScrollView new];
         _scroll.translatesAutoresizingMaskIntoConstraints = NO;
         [self addSubview:_scroll];
 
-        _headerLabel = [BTTheme labelWithSize:15 weight:UIFontWeightBold color:[BTTheme textPrimary]];
-        _headerLabel.text = @"Windows Quick Actions (Allowlisted)";
+        _headerLabel = [BTTheme labelWithSize:13 weight:UIFontWeightSemibold color:[BTTheme textSecondary]];
+        _headerLabel.text = @"WINDOWS ACTIONS";
 
-        _feedbackLabel = [BTTheme labelWithSize:12 weight:UIFontWeightMedium color:[BTTheme accentTeal]];
-        _feedbackLabel.text = @"Tap any action to trigger on Windows";
+        _feedbackLabel = [BTTheme labelWithSize:13 weight:UIFontWeightRegular color:[BTTheme textSecondary]];
+        _feedbackLabel.text = @"Tap an action to run it on your PC.";
 
         _rowsStack = [UIStackView new];
         _rowsStack.axis = UILayoutConstraintAxisVertical;
@@ -86,7 +86,7 @@
         UIView *card = [BTTheme cardView];
         UILabel *empty = [BTTheme labelWithSize:13 weight:UIFontWeightMedium color:[BTTheme textSecondary]];
         empty.numberOfLines = 2;
-        empty.text = @"No allowlisted Quick Actions registered yet.\nConnect BackThread Windows Host to sync actions.";
+        empty.text = @"No quick actions available yet.\nConnect to your PC to sync actions.";
         empty.translatesAutoresizingMaskIntoConstraints = NO;
         [card addSubview:empty];
         [NSLayoutConstraint activateConstraints:@[

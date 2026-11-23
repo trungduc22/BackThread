@@ -13,14 +13,14 @@
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
-        self.backgroundColor = [BTTheme canvasColor];
+        self.backgroundColor = [BTTheme groupedBackgroundColor];
 
         UIView *jobCard = [BTTheme cardView];
         jobCard.translatesAutoresizingMaskIntoConstraints = NO;
         [self addSubview:jobCard];
 
-        UILabel *section = [BTTheme labelWithSize:12 weight:UIFontWeightBold color:[BTTheme accentBlue]];
-        section.text = @"COMPANION WORKER & USB BUFFER";
+        UILabel *section = [BTTheme labelWithSize:13 weight:UIFontWeightSemibold color:[BTTheme textSecondary]];
+        section.text = @"BACKGROUND WORKER";
 
         _pressureBadge = [BTTheme labelWithSize:11 weight:UIFontWeightBold color:[BTTheme accentGreen]];
         _pressureBadge.text = @" Memory Normal ";
@@ -42,11 +42,11 @@
 
         _detailLabel = [BTTheme labelWithSize:13 weight:UIFontWeightRegular color:[BTTheme textSecondary]];
         _detailLabel.numberOfLines = 3;
-        _detailLabel.text = @"File hashing, verification, metadata inspection, and text analysis jobs run bounded on A8.";
+        _detailLabel.text = @"File hashing, verification, metadata inspection, and text analysis jobs run bounded on this iPhone.";
 
         _bufferedLabel = [BTTheme labelWithSize:12 weight:UIFontWeightMedium color:[BTTheme textMuted]];
         _bufferedLabel.numberOfLines = 2;
-        _bufferedLabel.text = @"Mode B Buffered Stream: Inactive";
+        _bufferedLabel.text = @"Buffered Stream: Inactive";
 
         _cancelButton = [BTTheme pillButtonWithTitle:@"Cancel active job" target:self action:@selector(cancelTapped)];
         _cancelButton.enabled = NO;
@@ -111,7 +111,7 @@
         _lastJobId = nil;
         _titleLabel.text = @"No background jobs";
         _progressView.progress = 0;
-        _detailLabel.text = @"File hashing, verification, metadata inspection, and text analysis jobs run bounded on A8.";
+        _detailLabel.text = @"File hashing, verification, metadata inspection, and text analysis jobs run bounded on this iPhone.";
         _cancelButton.enabled = NO;
     }
 
@@ -120,13 +120,13 @@
         uint64_t received = [bufferedStatus[@"receivedBytes"] unsignedLongLongValue];
         uint64_t total = [bufferedStatus[@"totalBytes"] unsignedLongLongValue];
         BOOL eof = [bufferedStatus[@"eofReached"] boolValue];
-        _bufferedLabel.text = [NSString stringWithFormat:@"Mode B USB Stream %@ · %.2f / %.2f MiB%@",
+        _bufferedLabel.text = [NSString stringWithFormat:@"Buffered Stream %@ · %.2f / %.2f MB%@",
                                [streamId substringToIndex:MIN((NSUInteger)8, streamId.length)],
                                (double)received / (1024.0 * 1024.0),
                                (double)total / (1024.0 * 1024.0),
-                               eof ? @" (EOF)" : @""];
+                               eof ? @" (Complete)" : @""];
     } else {
-        _bufferedLabel.text = @"Mode B Buffered Stream: Inactive";
+        _bufferedLabel.text = @"Buffered Stream: Inactive";
     }
 }
 
