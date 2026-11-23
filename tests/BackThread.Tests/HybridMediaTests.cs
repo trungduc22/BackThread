@@ -32,6 +32,20 @@ internal static class HybridMediaTests
         private bool originalMute;
         public int EnsureMuteCalls { get; private set; }
         public int RestoreCalls { get; private set; }
+        public event EventHandler<EndpointVolumeSnapshot>? EndpointVolumeChanged;
+        public void StartObserving() { }
+
+        public EndpointVolumeSnapshot SetMuted(bool isMuted)
+        {
+            EndpointVolumeSnapshot snap;
+            lock (gate)
+            {
+                muted = isMuted;
+                snap = new(true, "Mock Speakers (USB Audio)", volumeScalar, muted, muteSaved);
+            }
+            EndpointVolumeChanged?.Invoke(this, snap);
+            return snap;
+        }
 
         public MockAudioController(float initialVolume = 0.72f, bool initialMuted = false)
         {
