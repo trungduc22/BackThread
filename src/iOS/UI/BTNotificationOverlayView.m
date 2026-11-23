@@ -350,6 +350,31 @@ static NSString *BTNotifStr(id val, NSString *fallback) {
     }
 }
 
+- (void)deleteTapped:(UIButton *)btn {
+    NSInteger idx = btn.tag;
+    if (idx >= 0 && (NSUInteger)idx < _events.count && self.onDeleteEventTapped) {
+        NSString *eid = BTNotifStr(_events[(NSUInteger)idx][@"id"], @"");
+        if (eid.length) self.onDeleteEventTapped(eid);
+    }
+}
+
+- (NSString *)formattedTimestampForEvent:(NSDictionary *)ev {
+    NSString *iso = BTNotifStr(ev[@"receivedAt"], @"");
+    if (!iso.length) return @"";
+    static NSISO8601DateFormatter *inFmt = nil;
+    static NSDateFormatter *outFmt = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        inFmt = [NSISO8601DateFormatter new];
+        inFmt.formatOptions = NSISO8601DateFormatWithInternetDateTime;
+        outFmt = [NSDateFormatter new];
+        outFmt.dateStyle = NSDateFormatterShortStyle;
+        outFmt.timeStyle = NSDateFormatterShortStyle;
+    });
+    NSDate *d = [inFmt dateFromString:iso];
+    return d ? [outFmt stringFromDate:d] : @"";
+}
+
 - (void)updateWithEvents:(NSArray<NSDictionary *> *)events {
     _events = [events copy] ?: @[];
     for (UIView *v in [_listStack.arrangedSubviews copy]) {
@@ -359,7 +384,7 @@ static NSString *BTNotifStr(id val, NSString *fallback) {
     if (_events.count == 0) {
         UIView *card = [BTTheme cardView];
         UILabel *empty = [BTTheme labelWithSize:13 weight:UIFontWeightRegular color:[BTTheme textSecondary]];
-        empty.text = @"No active Windows notifications in history.";
+        empty.text = @"No saved Windows notifications in history.";
         empty.translatesAutoresizingMaskIntoConstraints = NO;
         [card addSubview:empty];
         [NSLayoutConstraint activateConstraints:@[
@@ -376,11 +401,27 @@ static NSString *BTNotifStr(id val, NSString *fallback) {
         NSDictionary *ev = _events[(NSUInteger)i];
         UIView *card = [BTTheme cardView];
         NSInteger p = [ev[@"priority"] integerValue];
+        BOOL isRead = [ev[@"read"] boolValue];
         NSString *meta = BTNotifStr(ev[@"appName"], BTNotifStr(ev[@"source"], @"Windows"));
-        UILabel *metaLbl = [BTTheme labelWithSize:11 weight:UIFontWeightBold color:p >= 3 ? [BTTheme accentRed] : (p == 2 ? [BTTheme accentAmber] : [BTTheme accentBlue])];
-        metaLbl.text = [NSString stringWithFormat:@"%@ · P%ld", meta, (long)p];
+        NSString *ts = [self formattedTimestampForEvent:ev];
 
-        UILabel *titleLbl = [BTTheme labelWithSize:14 weight:UIFontWeightSemibold color:[BTTheme textPrimary]];
+        UIView *unreadDot = [UIView new];
+        unreadDot.backgroundColor = [BTTheme systemTintColor];
+        unreadDot.layer.cornerRadius = 3.5;
+        unreadDot.hidden = isRead;
+        unreadDot.translatesAutoresizingMaskIntoConstraints = NO;
+        [unreadDot.widthAnchor constraintEqualToConstant:7.0].active = YES;
+        [unreadDot.heightAnchor constraintEqualToConstant:7.0].active = YES;
+
+        UILabel *metaLbl = [BTTheme labelWithSize:11 weight:UIFontWeightBold color:p >= 3 ? [BTTheme accentRed] : (p == 2 ? [BTTheme accentAmber] : [BTTheme accentBlue])];
+        metaLbl.text = ts.length ? [NSString stringWithFormat:@"%@ · %@", meta, ts] : meta;
+
+        UIStackView *leftMeta = [[UIStackView alloc] initWithArrangedSubviews:@[unreadDot, metaLbl]];
+        leftMeta.axis = UILayoutConstraintAxisHorizontal;
+        leftMeta.spacing = 6;
+        leftMeta.alignment = UIStackViewAlignmentCenter;
+
+        UILabel *titleLbl = [BTTheme labelWithSize:14 weight:isRead ? UIFontWeightMedium : UIFontWeightBold color:[BTTheme textPrimary]];
         titleLbl.numberOfLines = 2;
         titleLbl.text = BTNotifStr(ev[@"title"], @"Notification");
 
@@ -388,10 +429,15 @@ static NSString *BTNotifStr(id val, NSString *fallback) {
         bodyLbl.numberOfLines = 3;
         bodyLbl.text = BTNotifStr(ev[@"body"], @"");
 
-        UIButton *inspectBtn = [BTTheme pillButtonWithTitle:@"Inspect" target:self action:@selector(replayTapped:)];
+        UIButton *inspectBtn = [BTTheme pillButtonWithTitle:@"Open" target:self action:@selector(replayTapped:)];
         inspectBtn.tag = i;
+        UIButton *delBtn = [BTTheme pillButtonWithTitle:@"Delete" target:self action:@selector(deleteTapped:)];
+        delBtn.tag = i;
+        UIStackView *btnRow = [[UIStackView alloc] initWithArrangedSubviews:@[inspectBtn, delBtn]];
+        btnRow.axis = UILayoutConstraintAxisHorizontal;
+        btnRow.spacing = 6;
 
-        UIStackView *topRow = [[UIStackView alloc] initWithArrangedSubviews:@[metaLbl, inspectBtn]];
+        UIStackView *topRow = [[UIStackView alloc] initWithArrangedSubviews:@[leftMeta, btnRow]];
         topRow.axis = UILayoutConstraintAxisHorizontal;
         topRow.distribution = UIStackViewDistributionEqualSpacing;
         topRow.alignment = UIStackViewAlignmentCenter;

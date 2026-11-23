@@ -13,6 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface BTHistoryPanelView : UIView
 @property(nonatomic, copy, nullable) void (^onReplayFullscreenTapped)(NSDictionary *event);
+@property(nonatomic, copy, nullable) void (^onDeleteEventTapped)(NSString *eventId);
 @property(nonatomic, copy, nullable) void (^onClearTapped)(void);
 - (void)updateWithEvents:(NSArray<NSDictionary *> *)events;
 @end

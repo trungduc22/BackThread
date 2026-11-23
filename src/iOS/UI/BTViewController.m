@@ -16,6 +16,7 @@
 #import "../Media/BTYouTubeEmbedController.h"
 #import "../Transport/BTWifiClient.h"
 #import <AVFoundation/AVFoundation.h>
+#import <UserNotifications/UserNotifications.h>
 
 @interface BTQrScannerViewController : UIViewController <AVCaptureMetadataOutputObjectsDelegate>
 @property(nonatomic, copy) void (^onCodeScanned)(NSString *value);
@@ -144,6 +145,25 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
     return [val isKindOfClass:NSString.class] ? val : fallback;
 }
 
+static UIColor *BTSubtleConnectedDotColor(void) {
+    return [UIColor colorWithRed:0.28 green:0.74 blue:0.56 alpha:0.86];
+}
+
+static UIColor *BTSubtlePillSurfaceColor(void) {
+    if (@available(iOS 13.0, *)) {
+        return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            if (tc.userInterfaceStyle == UIUserInterfaceStyleLight) {
+                return [UIColor colorWithWhite:0.94 alpha:0.58];
+            }
+            return [UIColor colorWithWhite:0.10 alpha:0.52];
+        }];
+    }
+    return [UIColor colorWithWhite:0.10 alpha:0.52];
+}
+
+@interface BTViewController () <UNUserNotificationCenterDelegate>
+@end
+
 @implementation BTViewController {
     UIView *_topBar;
     UIButton *_backToMediaButton;
@@ -260,6 +280,8 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
     [self setupWorkspaceViews];
     [self setupVideoSurfaceAndOverlay];
     [self setupHamburgerDrawer];
+    [self setupNativeNotifications];
+    [self loadNotificationHistory];
 
     if (_agent) {
         [self bindAgent:_agent];
@@ -306,21 +328,23 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
     _pageTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_topBar addSubview:_pageTitleLabel];
 
-    /* Discreet tappable connection pill in top-left on Now Playing */
+    /* Subtle translucent tappable connection indicator in top-left on Now Playing */
     _floatingStatusPill = [UIView new];
-    _floatingStatusPill.backgroundColor = [BTTheme pillColor];
-    _floatingStatusPill.layer.cornerRadius = 15;
+    _floatingStatusPill.backgroundColor = BTSubtlePillSurfaceColor();
+    _floatingStatusPill.layer.cornerRadius = 15.0;
+    _floatingStatusPill.layer.borderWidth = 0.5;
+    _floatingStatusPill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
     _floatingStatusPill.translatesAutoresizingMaskIntoConstraints = NO;
     UITapGestureRecognizer *pillTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(statusPillTapped)];
     [_floatingStatusPill addGestureRecognizer:pillTap];
     [self.view addSubview:_floatingStatusPill];
 
     _statusDot = [UIView new];
-    _statusDot.backgroundColor = [BTTheme accentAmber];
-    _statusDot.layer.cornerRadius = 4.0;
+    _statusDot.backgroundColor = [[BTTheme accentAmber] colorWithAlphaComponent:0.85];
+    _statusDot.layer.cornerRadius = 3.5;
     _statusDot.translatesAutoresizingMaskIntoConstraints = NO;
 
-    _connectionLabel = [BTTheme labelWithSize:12 weight:UIFontWeightSemibold color:[BTTheme textSecondary]];
+    _connectionLabel = [BTTheme labelWithSize:11.5 weight:UIFontWeightMedium color:[BTTheme textSecondary]];
     _connectionLabel.text = _connectionText;
     _connectionLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_floatingStatusPill addSubview:_statusDot];
@@ -357,8 +381,8 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
 
         [_statusDot.leadingAnchor constraintEqualToAnchor:_floatingStatusPill.leadingAnchor constant:10],
         [_statusDot.centerYAnchor constraintEqualToAnchor:_floatingStatusPill.centerYAnchor],
-        [_statusDot.widthAnchor constraintEqualToConstant:8],
-        [_statusDot.heightAnchor constraintEqualToConstant:8],
+        [_statusDot.widthAnchor constraintEqualToConstant:7],
+        [_statusDot.heightAnchor constraintEqualToConstant:7],
 
         [_connectionLabel.leadingAnchor constraintEqualToAnchor:_statusDot.trailingAnchor constant:7],
         [_connectionLabel.trailingAnchor constraintEqualToAnchor:_floatingStatusPill.trailingAnchor constant:-12],
@@ -482,13 +506,11 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
     _historyPanelView.onClearTapped = ^{
         [weakSelf clearNotificationHistory];
     };
+    _historyPanelView.onDeleteEventTapped = ^(NSString *eventId) {
+        [weakSelf deleteNotificationWithId:eventId];
+    };
     _historyPanelView.onReplayFullscreenTapped = ^(NSDictionary *event) {
-        BTViewController *strong = weakSelf;
-        if (!strong) return;
-        NSMutableDictionary *replay = [event mutableCopy];
-        replay[@"priority"] = @3;
-        [strong->_notificationOverlay presentNotification:replay expiresInterval:30.0];
-        [strong setNeedsStatusBarAppearanceUpdate];
+        [weakSelf openNotificationDetail:event];
     };
 
     _settingsView = [BTSettingsView new];
@@ -852,14 +874,14 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
 
         if (connected) {
             BOOL isWifi = [route isEqualToString:@"Wi-Fi"] || [state containsString:@"Wi-Fi"];
-            _statusDot.backgroundColor = isWifi ? [BTTheme accentTeal] : [BTTheme accentGreen];
-            _connectionText = isWifi ? (state.length ? state : @"Wi-Fi TLS Connected") : @"USB Connected";
+            _statusDot.backgroundColor = BTSubtleConnectedDotColor();
+            _connectionText = isWifi ? (state.length ? state : @"Connected via Wi-Fi") : @"Connected via USB";
             [self reportPhoneHealth];
         } else if (_directPlayer.independentActive || _embedController != nil) {
-            _statusDot.backgroundColor = [BTTheme accentTeal];
+            _statusDot.backgroundColor = BTSubtleConnectedDotColor();
             _connectionText = @"Wi-Fi Independent · Host Away";
         } else {
-            _statusDot.backgroundColor = [BTTheme accentAmber];
+            _statusDot.backgroundColor = [[BTTheme accentAmber] colorWithAlphaComponent:0.85];
             _connectionText = state.length ? state : @"Waiting for USB or Wi-Fi host";
         }
         _connectionLabel.text = _connectionText;
@@ -961,51 +983,198 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
     }
 }
 
-- (NSDate *)expiryForEvent:(NSDictionary *)event {
-    NSISO8601DateFormatter *f = [NSISO8601DateFormatter new];
-    f.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
-    NSDate *date = [f dateFromString:BTSafeStr(event[@"expiresUtc"], @"")];
-    if (!date) {
-        f.formatOptions = NSISO8601DateFormatWithInternetDateTime;
-        date = [f dateFromString:BTSafeStr(event[@"expiresUtc"], @"")];
-    }
-    return date;
+#pragma mark - Native iOS Notifications & Persistent History
+
+- (NSString *)notificationHistoryPath {
+    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/BackThread"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                              withIntermediateDirectories:YES
+                                               attributes:@{NSFilePosixPermissions: @0700}
+                                                    error:nil];
+    return [dir stringByAppendingPathComponent:@"notification-history.json"];
 }
 
-- (void)pruneExpiredEvents {
-    NSIndexSet *expired = [_events indexesOfObjectsPassingTest:^BOOL(NSDictionary *ev, NSUInteger idx, BOOL *stop) {
-        (void)idx; (void)stop;
-        NSDate *exp = [self expiryForEvent:ev];
-        return !exp || exp.timeIntervalSinceNow <= 0;
+- (void)setupNativeNotifications {
+    UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+    center.delegate = self;
+    [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
+                          completionHandler:^(BOOL granted, NSError * _Nullable error) {
+        (void)granted;
+        (void)error;
     }];
-    if (expired.count > 0) {
-        [_events removeObjectsAtIndexes:expired];
+}
+
+- (void)loadNotificationHistory {
+    NSData *raw = [NSData dataWithContentsOfFile:[self notificationHistoryPath]];
+    if (raw.length > 0) {
+        id parsed = [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil];
+        if ([parsed isKindOfClass:NSArray.class]) {
+            [_events removeAllObjects];
+            for (id item in (NSArray *)parsed) {
+                if ([item isKindOfClass:NSDictionary.class]) {
+                    [_events addObject:item];
+                }
+            }
+            while (_events.count > 128) [_events removeObjectAtIndex:0];
+        }
     }
+    [_historyPanelView updateWithEvents:_events];
+}
+
+- (void)saveNotificationHistory {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:_events options:0 error:nil];
+    if (!data) return;
+    NSString *path = [self notificationHistoryPath];
+    [data writeToFile:path options:NSDataWritingAtomic error:nil];
+    [[NSFileManager defaultManager] setAttributes:@{
+        NSFilePosixPermissions: @0600,
+        NSFileProtectionKey: NSFileProtectionCompleteUntilFirstUserAuthentication
+    } ofItemAtPath:path error:nil];
 }
 
 - (void)presentNotificationEvent:(NSDictionary *)event {
-    [_events addObject:event];
-    while (_events.count > 64) [_events removeObjectAtIndex:0];
-    [self pruneExpiredEvents];
+    NSString *eid = BTSafeStr(event[@"id"], @"");
+    if (!eid.length) {
+        eid = [[[NSUUID UUID] UUIDString] lowercaseString];
+    }
+
+    /* Deduplicate against persistent history (prevents duplicates after Wi-Fi reconnect) */
+    for (NSDictionary *existing in _events) {
+        if ([BTSafeStr(existing[@"id"], @"") isEqualToString:eid]) {
+            return;
+        }
+    }
+
+    NSISO8601DateFormatter *isoFmt = [NSISO8601DateFormatter new];
+    isoFmt.formatOptions = NSISO8601DateFormatWithInternetDateTime;
+    NSMutableDictionary *record = [NSMutableDictionary dictionaryWithDictionary:event ?: @{}];
+    record[@"id"] = eid;
+    if (![record[@"receivedAt"] isKindOfClass:NSString.class]) {
+        record[@"receivedAt"] = [isoFmt stringFromDate:[NSDate date]];
+    }
+    record[@"read"] = @NO;
+
+    [_events addObject:[record copy]];
+    while (_events.count > 128) [_events removeObjectAtIndex:0];
+    [self saveNotificationHistory];
     [_historyPanelView updateWithEvents:_events];
     [self refreshAuxiliaryDiagnostics];
 
-    NSInteger priority = [event[@"priority"] integerValue];
+    /* Deliver genuine native iOS system notification via UserNotifications.framework (no custom overlay) */
+    NSInteger priority = [record[@"priority"] integerValue];
     if (priority <= 0) return;
 
-    NSDate *exp = [self expiryForEvent:event];
-    NSTimeInterval remaining = exp ? exp.timeIntervalSinceNow : 8.0;
-    [_notificationOverlay presentNotification:event expiresInterval:remaining];
-    [self setNeedsStatusBarAppearanceUpdate];
-    if (@available(iOS 11.0, *)) {
-        [self setNeedsUpdateOfHomeIndicatorAutoHidden];
+    NSString *appName = BTSafeStr(record[@"appName"], BTSafeStr(record[@"source"], @"Windows"));
+    NSString *title = BTSafeStr(record[@"title"], @"Notification");
+    NSString *body = BTSafeStr(record[@"body"], @"");
+
+    UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+    content.title = title;
+    content.subtitle = appName;
+    content.body = body;
+    content.threadIdentifier = appName;
+    content.userInfo = @{@"eventId": eid};
+    if (priority >= 2) {
+        content.sound = [UNNotificationSound defaultSound];
+    }
+
+    UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:eid content:content trigger:nil];
+    [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:req withCompletionHandler:nil];
+}
+
+- (void)openNotificationDetail:(NSDictionary *)event {
+    NSString *eid = BTSafeStr(event[@"id"], @"");
+    if (eid.length) {
+        for (NSUInteger i = 0; i < _events.count; i++) {
+            if ([BTSafeStr(_events[i][@"id"], @"") isEqualToString:eid]) {
+                NSMutableDictionary *updated = [_events[i] mutableCopy];
+                updated[@"read"] = @YES;
+                _events[i] = [updated copy];
+                [self saveNotificationHistory];
+                [_historyPanelView updateWithEvents:_events];
+                break;
+            }
+        }
+    }
+
+    NSString *appName = BTSafeStr(event[@"appName"], BTSafeStr(event[@"source"], @"Windows"));
+    NSString *title = BTSafeStr(event[@"title"], @"Notification");
+    NSString *body = BTSafeStr(event[@"body"], @"");
+    NSString *header = [NSString stringWithFormat:@"%@ — %@", appName, title];
+
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:header
+                                                                   message:body
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    if (eid.length) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"Delete"
+                                                  style:UIAlertActionStyleDestructive
+                                                handler:^(UIAlertAction * _Nonnull action) {
+            (void)action;
+            [weakSelf deleteNotificationWithId:eid];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:nil]];
+    if (self.presentedViewController == nil) {
+        [self presentViewController:sheet animated:YES completion:nil];
+    }
+}
+
+- (void)deleteNotificationWithId:(NSString *)eventId {
+    if (!eventId.length) return;
+    NSIndexSet *matches = [_events indexesOfObjectsPassingTest:^BOOL(NSDictionary *ev, NSUInteger idx, BOOL *stop) {
+        (void)idx; (void)stop;
+        return [BTSafeStr(ev[@"id"], @"") isEqualToString:eventId];
+    }];
+    if (matches.count > 0) {
+        [_events removeObjectsAtIndexes:matches];
+        [self saveNotificationHistory];
+        [_historyPanelView updateWithEvents:_events];
+        [self refreshAuxiliaryDiagnostics];
+        [[UNUserNotificationCenter currentNotificationCenter] removeDeliveredNotificationsWithIdentifiers:@[eventId]];
     }
 }
 
 - (void)clearNotificationHistory {
     [_events removeAllObjects];
+    [self saveNotificationHistory];
     [_historyPanelView updateWithEvents:@[]];
     [self refreshAuxiliaryDiagnostics];
+    [[UNUserNotificationCenter currentNotificationCenter] removeAllDeliveredNotifications];
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions options))completionHandler {
+    (void)center;
+    (void)notification;
+    if (@available(iOS 14.0, *)) {
+        completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound);
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        completionHandler(UNNotificationPresentationOptionAlert | UNNotificationPresentationOptionSound);
+#pragma clang diagnostic pop
+    }
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+didReceiveNotificationResponse:(UNNotificationResponse *)response
+         withCompletionHandler:(void (^)(void))completionHandler {
+    (void)center;
+    NSString *eid = BTSafeStr(response.notification.request.content.userInfo[@"eventId"], @"");
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self switchWorkspaceMode:BTWorkspaceHistory];
+        if (eid.length) {
+            for (NSDictionary *ev in self->_events) {
+                if ([BTSafeStr(ev[@"id"], @"") isEqualToString:eid]) {
+                    [self openNotificationDetail:ev];
+                    break;
+                }
+            }
+        }
+        completionHandler();
+    });
 }
 
 - (void)refreshMediaUI {
@@ -1019,7 +1188,6 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
 }
 
 - (void)refreshAuxiliaryDiagnostics {
-    [self pruneExpiredEvents];
     NSDictionary *pcmStats = [_agent.audio statistics] ?: @{};
     NSDictionary *sessionStatus = [[BTAudioSessionCoordinator sharedCoordinator] statusSnapshot];
     NSDictionary *hostSession = [_latestHostMediaState[@"session"] isKindOfClass:NSDictionary.class]

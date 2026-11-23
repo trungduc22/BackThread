@@ -134,7 +134,7 @@ jobs:
               UI_OBJS="$UI_OBJS $out"
             done
             xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=$MIN_OS $LINK_EXTRA $UI_OBJS \
-              -framework UIKit -framework Foundation -framework AVFoundation -framework AVKit -framework CoreMedia -framework AudioToolbox -framework MediaPlayer -framework WebKit -framework Security -framework Network -framework ImageIO -framework CoreGraphics -framework QuartzCore -framework SystemConfiguration \
+              -framework UIKit -framework Foundation -framework UserNotifications -framework AVFoundation -framework AVKit -framework CoreMedia -framework AudioToolbox -framework MediaPlayer -framework WebKit -framework Security -framework Network -framework ImageIO -framework CoreGraphics -framework QuartzCore -framework SystemConfiguration \
               -weak_framework PDFKit -weak_framework Vision -weak_framework Speech -lz \
               -o "$OUT_DIR/Payload/BackThread.app/BackThread"
 
