@@ -217,7 +217,7 @@ static UIColor *BTColorFromHex(NSString *hex, UIColor *fallback) {
                 NSString *title = [item[@"title"] isKindOfClass:NSString.class] ? item[@"title"] : @"Action";
                 NSString *aid = [item[@"id"] isKindOfClass:NSString.class] ? item[@"id"] : @"";
                 BOOL available = !isDeck || ![item[@"available"] isKindOfClass:NSNumber.class] || [item[@"available"] boolValue];
-                UIColor *accent = isDeck ? BTColorFromHex(item[@"accentHex"], [BTTheme accentColor]) : [BTTheme accentColor];
+                UIColor *accent = isDeck ? BTColorFromHex(item[@"accentHex"], [BTTheme accentBlue]) : [BTTheme accentBlue];
 
                 UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
                 [btn setTitle:title forState:UIControlStateNormal];
