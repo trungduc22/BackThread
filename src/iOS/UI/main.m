@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import "BTViewController.h"
 #import "../Agent/BTAgent.h"
+#import "../Transport/BTWifiClient.h"
 #include <unistd.h>
 
 static void BTStartup(NSString *phase, NSException *exception) {
