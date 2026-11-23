@@ -1,0 +1,66 @@
+<Page
+    x:Class="BackThread.App.Pages.AudioPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer>
+        <StackPanel MaxWidth="920" HorizontalAlignment="Stretch" Padding="36,24,36,36" Spacing="8">
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="2">
+                    <TextBlock Text="Audio" Style="{StaticResource SettingsPageTitleStyle}" />
+                    <TextBlock Text="Configure WASAPI loopback routing between Windows speakers and your iPhone, and adjust per-app volume." Style="{StaticResource SettingsDescriptionStyle}" />
+                </StackPanel>
+                <Button Grid.Column="1" VerticalAlignment="Center" Content="Refresh" Click="OnRefreshClick" />
+            </Grid>
+
+            <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="True" Severity="Informational" />
+
+            <TextBlock Text="Output routing" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="Audio output mode" Style="{StaticResource BodyTextBlockStyle}" />
+                        <TextBlock Text="Choose whether Windows audio plays on PC speakers, streams only to iPhone, or plays on both." Style="{StaticResource SettingsDescriptionStyle}" />
+                    </StackPanel>
+                    <ComboBox
+                        x:Name="OutputModeCombo"
+                        Grid.Column="1"
+                        Width="190"
+                        VerticalAlignment="Center"
+                        SelectionChanged="OnOutputModeChanged">
+                        <ComboBoxItem Content="PC Only" Tag="PcOnly" />
+                        <ComboBoxItem Content="Phone Only" Tag="PhoneOnly" />
+                        <ComboBoxItem Content="Both (PC + iPhone)" Tag="Both" />
+                    </ComboBox>
+                </Grid>
+            </Border>
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="WASAPI capture status" Style="{StaticResource BodyTextBlockStyle}" />
+                    <TextBlock x:Name="CaptureEndpointText" Text="Loading audio endpoint…" Style="{StaticResource SettingsDescriptionStyle}" />
+                    <TextBlock x:Name="CaptureSignalText" Text="—" Style="{StaticResource SettingsDescriptionStyle}" />
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="Per-app volume mixer" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+            <Expander
+                x:Name="MixerExpander"
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch"
+                IsExpanded="True"
+                Header="Windows audio sessions">
+                <StackPanel x:Name="MixerListPanel" Spacing="10" Padding="4,8" />
+            </Expander>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

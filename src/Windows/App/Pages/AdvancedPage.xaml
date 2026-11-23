@@ -1,0 +1,125 @@
+<Page
+    x:Class="BackThread.App.Pages.AdvancedPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer>
+        <StackPanel MaxWidth="920" HorizontalAlignment="Stretch" Padding="36,24,36,36" Spacing="8">
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="2">
+                    <TextBlock Text="Advanced" Style="{StaticResource SettingsPageTitleStyle}" />
+                    <TextBlock Text="Startup behavior, appearance, daemon diagnostics, logs, and version information." Style="{StaticResource SettingsDescriptionStyle}" />
+                </StackPanel>
+                <Button Grid.Column="1" VerticalAlignment="Center" Content="Refresh" Click="OnRefreshClick" />
+            </Grid>
+
+            <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="True" Severity="Informational" />
+
+            <TextBlock Text="Application" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="Start daemon at Windows sign-in" Style="{StaticResource BodyTextBlockStyle}" />
+                        <TextBlock Text="Starts headless BackThread.Daemon.exe in the system tray with zero WinUI memory overhead." Style="{StaticResource SettingsDescriptionStyle}" />
+                    </StackPanel>
+                    <ToggleSwitch
+                        x:Name="StartupToggle"
+                        Grid.Column="1"
+                        VerticalAlignment="Center"
+                        OnContent="On"
+                        OffContent="Off"
+                        MinWidth="0"
+                        Toggled="OnStartupToggled" />
+                </Grid>
+            </Border>
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="App theme" Style="{StaticResource BodyTextBlockStyle}" />
+                        <TextBlock Text="Select which app theme to display. Defaults to your Windows system theme." Style="{StaticResource SettingsDescriptionStyle}" />
+                    </StackPanel>
+                    <ComboBox
+                        x:Name="ThemeCombo"
+                        Grid.Column="1"
+                        Width="170"
+                        VerticalAlignment="Center"
+                        SelectionChanged="OnThemeChanged">
+                        <ComboBoxItem Content="Use system setting" Tag="System" />
+                        <ComboBoxItem Content="Light" Tag="Light" />
+                        <ComboBoxItem Content="Dark" Tag="Dark" />
+                    </ComboBox>
+                </Grid>
+            </Border>
+
+            <TextBlock Text="Diagnostics &amp; service control" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+            <Expander
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch"
+                IsExpanded="True"
+                Header="Process &amp; IPC diagnostics">
+                <StackPanel Spacing="6" Padding="4,6">
+                    <TextBlock x:Name="UiMetricsText" Text="Settings UI: —" Style="{StaticResource SettingsDescriptionStyle}" />
+                    <TextBlock x:Name="DaemonMetricsText" Text="Daemon: —" Style="{StaticResource SettingsDescriptionStyle}" />
+                    <TextBlock x:Name="PipeMetricsText" Text="IPC pipe: —" Style="{StaticResource SettingsDescriptionStyle}" />
+                </StackPanel>
+            </Expander>
+
+            <Expander
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch"
+                Header="Recent daemon logs">
+                <TextBox
+                    x:Name="LogsBox"
+                    IsReadOnly="True"
+                    AcceptsReturn="True"
+                    TextWrapping="NoWrap"
+                    FontFamily="Consolas"
+                    FontSize="12"
+                    Height="220"
+                    ScrollViewer.VerticalScrollBarVisibility="Auto"
+                    ScrollViewer.HorizontalScrollBarVisibility="Auto" />
+            </Expander>
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="Stop background daemon" Style="{StaticResource BodyTextBlockStyle}" />
+                        <TextBlock Text="Disconnects any active iPhone session, stops BackThread.Daemon, and closes this window." Style="{StaticResource SettingsDescriptionStyle}" />
+                    </StackPanel>
+                    <Button Grid.Column="1" VerticalAlignment="Center" Content="Stop daemon" Click="OnShutdownDaemonClick" />
+                </Grid>
+            </Border>
+
+            <TextBlock Text="About" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="BackThread Settings" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <TextBlock x:Name="VersionText" Text="Version 0.2.0 · MIT License" Style="{StaticResource SettingsDescriptionStyle}" />
+                    <HyperlinkButton
+                        Content="github.com/trungduc22/BackThread"
+                        NavigateUri="https://github.com/trungduc22/BackThread"
+                        Padding="0" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

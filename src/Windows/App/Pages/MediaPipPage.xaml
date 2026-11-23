@@ -1,0 +1,82 @@
+<Page
+    x:Class="BackThread.App.Pages.MediaPipPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer>
+        <StackPanel MaxWidth="920" HorizontalAlignment="Stretch" Padding="36,24,36,36" Spacing="8">
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="2">
+                    <TextBlock Text="Media &amp; PiP" Style="{StaticResource SettingsPageTitleStyle}" />
+                    <TextBlock Text="Current playback summary and External PiP handoff controls between Windows and iPhone." Style="{StaticResource SettingsDescriptionStyle}" />
+                </StackPanel>
+                <Button Grid.Column="1" VerticalAlignment="Center" Content="Refresh" Click="OnRefreshClick" />
+            </Grid>
+
+            <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="True" Severity="Informational" />
+
+            <TextBlock Text="Current session" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+            <!-- Compact informational Now Playing row (not a full-screen player) -->
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xE8D6;" FontSize="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                        <TextBlock x:Name="TrackTitleText" Text="Nothing playing" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="TrackSubtitleText" Text="Play media on Windows or hand off a URL to iPhone." Style="{StaticResource SettingsDescriptionStyle}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="HandoffStateText" Text="Owner: WindowsOwned · Mode: LivePcm" Style="{StaticResource SettingsDescriptionStyle}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Button x:Name="PrevBtn" ToolTipService.ToolTip="Previous" Click="OnPrevClick" IsEnabled="False">
+                            <FontIcon Glyph="&#xE892;" FontSize="14" />
+                        </Button>
+                        <Button x:Name="PlayPauseBtn" ToolTipService.ToolTip="Play / Pause" Click="OnPlayPauseClick" IsEnabled="False">
+                            <FontIcon x:Name="PlayPauseIcon" Glyph="&#xE768;" FontSize="14" />
+                        </Button>
+                        <Button x:Name="NextBtn" ToolTipService.ToolTip="Next" Click="OnNextClick" IsEnabled="False">
+                            <FontIcon Glyph="&#xE893;" FontSize="14" />
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <TextBlock Text="External PiP handoff" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <StackPanel Spacing="12">
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="Send URL to iPhone" Style="{StaticResource BodyTextBlockStyle}" />
+                        <TextBlock Text="Hand off a direct HTTP/HTTPS media stream, HLS playlist, or supported video URL to play on iPhone." Style="{StaticResource SettingsDescriptionStyle}" />
+                    </StackPanel>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox
+                            x:Name="MediaUrlBox"
+                            PlaceholderText="https://example.com/stream.m3u8 or YouTube URL" />
+                        <Button
+                            Grid.Column="1"
+                            Content="Send to iPhone"
+                            Style="{StaticResource AccentButtonStyle}"
+                            Click="OnSendMediaClick" />
+                        <Button
+                            Grid.Column="2"
+                            Content="Return to PC"
+                            Click="OnReturnClick" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

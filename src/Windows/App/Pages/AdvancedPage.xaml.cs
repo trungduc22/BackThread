@@ -1,0 +1,170 @@
+using System.Reflection;
+using BackThread.App.Services;
+using BackThread.Desktop;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using NativeShellKit.Abstractions.Navigation;
+using NativeShellKit.Abstractions.Settings;
+using NativeShellKit.Windows.Startup;
+
+namespace BackThread.App.Pages;
+
+public sealed partial class AdvancedPage : Page
+{
+    private readonly DaemonClient daemon;
+    private readonly WindowsStartupService startup;
+    private readonly IDiagnosticsService diagnostics;
+    private readonly Func<AppThemeMode> getTheme;
+    private readonly Action<AppThemeMode> setTheme;
+    private readonly Action closeApp;
+    private bool initializing;
+
+    public AdvancedPage(
+        DaemonClient daemon,
+        WindowsStartupService startup,
+        IDiagnosticsService diagnostics,
+        Func<AppThemeMode> getTheme,
+        Action<AppThemeMode> setTheme,
+        Action closeApp)
+    {
+        this.daemon = daemon;
+        this.startup = startup;
+        this.diagnostics = diagnostics;
+        this.getTheme = getTheme;
+        this.setTheme = setTheme;
+        this.closeApp = closeApp;
+        InitializeComponent();
+
+        initializing = true;
+        StartupToggle.IsOn = startup.IsEnabled();
+        SelectTheme(getTheme());
+        initializing = false;
+
+        string? ver = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3);
+        VersionText.Text = $"Version {ver ?? "0.2.0"} · MIT License";
+
+        Loaded += async (_, _) => await RefreshAsync();
+    }
+
+    private void OnStartupToggled(object sender, RoutedEventArgs e)
+    {
+        if (initializing)
+            return;
+
+        if (StartupToggle.IsOn)
+        {
+            string? daemonExe = DaemonContract.ResolveSibling(DaemonContract.DaemonExecutableName, DaemonContract.DaemonPathEnvironmentVariable);
+            if (!string.IsNullOrWhiteSpace(daemonExe))
+            {
+                startup.Enable(daemonExe, startMinimized: true);
+                ShowStatus(InfoBarSeverity.Success, "Auto-start enabled", "BackThread.Daemon will start automatically at sign-in.");
+            }
+            else
+            {
+                initializing = true;
+                StartupToggle.IsOn = false;
+                initializing = false;
+                ShowStatus(InfoBarSeverity.Warning, "Daemon executable not found", "BackThread.Daemon.exe was not found next to BackThread.App.exe.");
+            }
+        }
+        else
+        {
+            startup.Disable();
+            ShowStatus(InfoBarSeverity.Informational, "Auto-start disabled", "BackThread.Daemon will not launch automatically at sign-in.");
+        }
+    }
+
+    private void OnThemeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (initializing)
+            return;
+        if (ThemeCombo.SelectedItem is not ComboBoxItem { Tag: string tag })
+            return;
+
+        var mode = tag switch
+        {
+            "Light" => AppThemeMode.Light,
+            "Dark" => AppThemeMode.Dark,
+            _ => AppThemeMode.System
+        };
+        setTheme(mode);
+    }
+
+    private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
+
+    private async void OnShutdownDaemonClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = "Stop BackThread daemon?",
+            Content = "Stopping the daemon will end active USB/Wi-Fi streaming and close BackThread Settings.",
+            PrimaryButtonText = "Stop daemon",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+            return;
+
+        try
+        {
+            await daemon.CallAsync(DaemonOperations.DaemonShutdown);
+            closeApp();
+        }
+        catch (Exception ex)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Shutdown failed", ex.Message);
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        var uiMetrics = diagnostics.CaptureMetrics();
+        UiMetricsText.Text = $"Settings UI: {uiMetrics.WorkingSetBytes / (1024.0 * 1024.0):0.0} MB working set · {uiMetrics.ThreadCount} threads (exits when closed)";
+
+        try
+        {
+            var d = await daemon.CallAsync(DaemonOperations.DiagnosticsSnapshot);
+            double wsMb = (d.Num("workingSetBytes") ?? 0) / (1024.0 * 1024.0);
+            DaemonMetricsText.Text = $"Daemon: {wsMb:0.0} MB · PID {d.Str("processId")} · {d.Str("threadCount")} threads · Uptime {d.Str("uptimeSeconds")}s";
+            PipeMetricsText.Text = $"IPC pipe: {d.Str("pipeName")} ({d.Str("allowedOperations")} allowlisted operations)";
+
+            var logs = await daemon.CallAsync(DaemonOperations.LogsTail, new { count = 80 });
+            LogsBox.Text = string.Join(Environment.NewLine, logs.Items("lines").Select(l => l.GetString()));
+        }
+        catch (Exception ex)
+        {
+            DaemonMetricsText.Text = "Daemon: offline or unreachable";
+            ShowStatus(InfoBarSeverity.Warning, "Daemon diagnostics unavailable", ex.Message);
+        }
+    }
+
+    private void SelectTheme(AppThemeMode mode)
+    {
+        string target = mode switch
+        {
+            AppThemeMode.Light => "Light",
+            AppThemeMode.Dark => "Dark",
+            _ => "System"
+        };
+        foreach (object item in ThemeCombo.Items)
+        {
+            if (item is ComboBoxItem cbi &&
+                cbi.Tag is string tag &&
+                string.Equals(tag, target, StringComparison.OrdinalIgnoreCase))
+            {
+                ThemeCombo.SelectedItem = cbi;
+                return;
+            }
+        }
+    }
+
+    private void ShowStatus(InfoBarSeverity severity, string title, string message)
+    {
+        StatusInfoBar.Severity = severity;
+        StatusInfoBar.Title = title;
+        StatusInfoBar.Message = message;
+        StatusInfoBar.IsOpen = true;
+    }
+}

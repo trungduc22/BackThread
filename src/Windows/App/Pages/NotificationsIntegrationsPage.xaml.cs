@@ -10,33 +10,40 @@ public sealed partial class NotificationsIntegrationsPage : Page
 {
     private readonly DaemonClient daemon;
     private readonly INotificationService notifications;
+    private bool initializing;
 
     public NotificationsIntegrationsPage(DaemonClient daemon, INotificationService notifications)
     {
         this.daemon = daemon;
         this.notifications = notifications;
         InitializeComponent();
-        UpdateQuietButton();
+
+        initializing = true;
+        QuietHoursToggle.IsOn = notifications.Preferences.QuietHoursEnabled;
+        initializing = false;
+
         Loaded += async (_, _) => await RefreshAsync();
     }
 
-    private void UpdateQuietButton() =>
-        QuietHoursBtn.Content = notifications.Preferences.QuietHoursEnabled ? "Quiet Hours: ON" : "Quiet Hours: OFF";
-
-    private void OnToggleQuietClick(object sender, RoutedEventArgs e)
+    private void OnQuietHoursToggled(object sender, RoutedEventArgs e)
     {
-        notifications.Preferences.QuietHoursEnabled = !notifications.Preferences.QuietHoursEnabled;
-        UpdateQuietButton();
+        if (initializing)
+            return;
+        notifications.Preferences.QuietHoursEnabled = QuietHoursToggle.IsOn;
     }
 
     private async void OnTestNotificationClick(object sender, RoutedEventArgs e)
     {
         var result = await notifications.PublishAsync(new AppNotificationRequest(
-            "BackThread Companion",
-            "Unified NativeShellKit notification channel is active.",
+            "BackThread Settings",
+            "Notification channel is active.",
             NotificationSeverity.Success,
             DeduplicationKey: $"test-{DateTimeOffset.UtcNow.Ticks}"));
-        StatusText.Text = $"Notification dispatched: inApp={result.PresentedInApp}, native={result.NativeSubmissionStatus}";
+
+        StatusInfoBar.Severity = InfoBarSeverity.Success;
+        StatusInfoBar.Title = "Test notification sent";
+        StatusInfoBar.Message = $"In-app: {result.PresentedInApp} · Native: {result.NativeSubmissionStatus}";
+        StatusInfoBar.IsOpen = true;
     }
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
@@ -45,25 +52,20 @@ public sealed partial class NotificationsIntegrationsPage : Page
     {
         try
         {
-            var dev = await daemon.CallAsync(DaemonOperations.DevSample);
-            int models = dev.Items("loadedOllamaModels").Count();
-            int procs = dev.Items("activeDevProcesses").Count();
-            DevCard.Value = dev.Bool("enabled") ? (dev.Bool("ollamaReachable") ? $"Ollama ({models})" : "Enabled") : "Opt-in Off";
-            DevCard.Caption = $"Active dev processes: {procs}";
-
-            var gpu = await daemon.CallAsync(DaemonOperations.GpuSample);
-            var first = gpu.Items("gpus").FirstOrDefault();
-            if (first.ValueKind == System.Text.Json.JsonValueKind.Object)
-            {
-                GpuCard.Value = first.Num("utilizationPercent") is double u ? $"{u:0}%" : "Detected";
-                GpuCard.Caption = first.Str("name", "GPU");
-            }
-            else
-            {
-                GpuCard.Value = "Unavailable";
-                GpuCard.Caption = "No GPU telemetry reported";
-            }
+            var status = await daemon.CallAsync(DaemonOperations.NotificationsStatus);
+            string access = status.Str("accessStatus", status.Str("status", "Unknown"));
+            string detail = status.Str("detail", status.Str("reason", ""));
+            ListenerStatusText.Text = string.IsNullOrWhiteSpace(detail) || detail == "—"
+                ? $"Listener status: {access}"
+                : $"Listener status: {access} · {detail}";
+            StatusInfoBar.IsOpen = false;
         }
-        catch (Exception ex) { StatusText.Text = "Error: " + ex.Message; }
+        catch (Exception ex)
+        {
+            StatusInfoBar.Severity = InfoBarSeverity.Error;
+            StatusInfoBar.Title = "Unable to read notification status";
+            StatusInfoBar.Message = ex.Message;
+            StatusInfoBar.IsOpen = true;
+        }
     }
 }

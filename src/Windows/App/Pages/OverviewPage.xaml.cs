@@ -2,62 +2,87 @@ using BackThread.App.Services;
 using BackThread.Desktop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using NativeShellKit.DesignSystem.Controls;
 
 namespace BackThread.App.Pages;
 
 public sealed partial class OverviewPage : Page
 {
     private readonly DaemonClient daemon;
+    private readonly Action<string> navigate;
     private readonly DispatcherTimer timer;
 
-    public OverviewPage(DaemonClient daemon)
+    public OverviewPage(DaemonClient daemon, Action<string> navigate)
     {
         this.daemon = daemon;
+        this.navigate = navigate;
         InitializeComponent();
-        timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+
+        timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         timer.Tick += async (_, _) => await RefreshAsync();
-        Loaded += async (_, _) => { timer.Start(); await RefreshAsync(); };
+        Loaded += async (_, _) =>
+        {
+            timer.Start();
+            await RefreshAsync();
+        };
         Unloaded += (_, _) => timer.Stop();
     }
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
+    private void OnOpenDevicesClick(object sender, RoutedEventArgs e) => navigate("devices");
+    private void OnOpenConnectionClick(object sender, RoutedEventArgs e) => navigate("connection");
+    private void OnOpenAudioClick(object sender, RoutedEventArgs e) => navigate("audio");
+    private void OnOpenWorkersClick(object sender, RoutedEventArgs e) => navigate("workers");
+    private void OnOpenAdvancedClick(object sender, RoutedEventArgs e) => navigate("advanced");
 
     private async Task RefreshAsync()
     {
         try
         {
             var status = await daemon.CallAsync(DaemonOperations.StatusGet);
-            ErrorText.Visibility = Visibility.Collapsed;
-
-            string state = status.Str("state", "unknown");
-            ConnectionIndicator.State = state == "connected" ? ShellIndicatorState.Healthy
-                : state == "connecting" ? ShellIndicatorState.Active
-                : ShellIndicatorState.Warning;
-            ConnectionIndicator.Label = $"Host: {state}";
-
+            string state = status.Str("state", "disconnected");
             string route = status.Str("activeRoute", "None");
             string rtt = status.Num("rttMilliseconds") is double r ? $"{r:0.0} ms" : "n/a";
-            RouteCard.Value = route;
-            RouteCard.Caption = $"RTT {rtt} • Failovers {status.Str("failoverCount", "0")}";
+            string failovers = status.Str("failoverCount", "0");
+
+            bool connected = string.Equals(state, "connected", StringComparison.OrdinalIgnoreCase);
+            StatusInfoBar.Severity = connected ? InfoBarSeverity.Success : InfoBarSeverity.Informational;
+            StatusInfoBar.Title = connected ? $"Connected via {route}" : "Daemon running — waiting for iPhone";
+            StatusInfoBar.Message = connected
+                ? $"RTT {rtt} · Failovers: {failovers}"
+                : "Connect your iPhone over USB or pair over Wi-Fi from Devices.";
+            StatusInfoBar.IsOpen = true;
+
+            DaemonSummaryText.Text = $"Running · State: {state} · Pipe: {daemon.PipeName}";
+            ConnectionSummaryText.Text = connected
+                ? $"Active route: {route} · RTT {rtt} · Failovers: {failovers}"
+                : "No iPhone connected";
+
+            string audioMode = status.Str("audioOutputMode", "Both");
+            string packetMs = status.Str("audioPacketMs", "10");
+            string silenceSleep = status.Str("audioSilenceSleep", "No");
+            AudioSummaryText.Text = $"Mode: {audioMode} · Packet: {packetMs} ms · Silence sleep: {silenceSleep}";
+
+            string profile = status.Str("powerProfile", "Balanced");
+            string offloaded = status.Str("offload.offloadedJobsCount", "0");
+            string local = status.Str("offload.keptLocalJobsCount", "0");
+            PowerSummaryText.Text = $"Profile: {profile} · Offloaded jobs: {offloaded} · Local: {local}";
 
             double? cpu = status.Num("telemetry.cpuUsagePercent");
             double? ram = status.Num("telemetry.memoryUsedPercent");
-            TelemetryCard.Value = cpu is double c ? $"{c:0}% CPU" : "n/a";
-            TelemetryCard.Caption = ram is double m ? $"RAM {m:0}% • {status.Str("telemetry.batteryStatus", "")}" : "Telemetry pending";
-
-            AudioCard.Value = status.Str("audioOutputMode", "Both");
-            AudioCard.Caption = $"{status.Str("audioPacketMs", "10")} ms • SilenceSleep: {status.Str("audioSilenceSleep", "No")}";
-
-            OffloadCard.Value = status.Str("powerProfile", "Balanced");
-            OffloadCard.Caption = $"Offloaded {status.Str("offload.offloadedJobsCount", "0")} • Local {status.Str("offload.keptLocalJobsCount", "0")}";
+            string battery = status.Str("telemetry.batteryStatus", "");
+            TelemetrySummaryText.Text = cpu is double c && ram is double m
+                ? $"CPU {c:0}% · Memory {m:0}%" + (string.IsNullOrWhiteSpace(battery) ? "" : $" · {battery}")
+                : "Telemetry pending";
         }
         catch (Exception ex)
         {
-            ConnectionIndicator.State = ShellIndicatorState.Error;
-            ConnectionIndicator.Label = "Daemon unreachable";
-            ErrorText.Text = ex.Message;
-            ErrorText.Visibility = Visibility.Visible;
+            StatusInfoBar.Severity = InfoBarSeverity.Error;
+            StatusInfoBar.Title = "BackThread daemon is not reachable";
+            StatusInfoBar.Message = ex.Message;
+            StatusInfoBar.IsOpen = true;
+
+            DaemonSummaryText.Text = "Offline or unreachable";
+            ConnectionSummaryText.Text = "Unavailable while daemon is offline";
         }
     }
 }

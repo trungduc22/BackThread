@@ -1,0 +1,116 @@
+<Page
+    x:Class="BackThread.App.Pages.WorkersRulesPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer>
+        <StackPanel MaxWidth="920" HorizontalAlignment="Stretch" Padding="36,24,36,36" Spacing="8">
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="2">
+                    <TextBlock Text="Workers &amp; Rules" Style="{StaticResource SettingsPageTitleStyle}" />
+                    <TextBlock Text="Power profile, compute offload guards, automation rules, and opt-in GPU/dev monitors." Style="{StaticResource SettingsDescriptionStyle}" />
+                </StackPanel>
+                <Button Grid.Column="1" VerticalAlignment="Center" Content="Refresh" Click="OnRefreshClick" />
+            </Grid>
+
+            <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="True" Severity="Informational" />
+
+            <TextBlock Text="Power &amp; compute offload" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="Power profile" Style="{StaticResource BodyTextBlockStyle}" />
+                        <TextBlock Text="Balances background sampling, offload eligibility, and power usage on this PC." Style="{StaticResource SettingsDescriptionStyle}" />
+                    </StackPanel>
+                    <ComboBox
+                        x:Name="PowerProfileCombo"
+                        Grid.Column="1"
+                        Width="170"
+                        VerticalAlignment="Center"
+                        SelectionChanged="OnPowerProfileChanged">
+                        <ComboBoxItem Content="Eco" Tag="Eco" />
+                        <ComboBoxItem Content="Balanced" Tag="Balanced" />
+                        <ComboBoxItem Content="Performance" Tag="Performance" />
+                    </ComboBox>
+                </Grid>
+            </Border>
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <StackPanel Spacing="2">
+                    <TextBlock Text="iPhone compute eligibility" Style="{StaticResource BodyTextBlockStyle}" />
+                    <TextBlock x:Name="OffloadSummaryText" Text="Loading offload status…" Style="{StaticResource SettingsDescriptionStyle}" />
+                </StackPanel>
+            </Border>
+
+            <Expander
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch"
+                Header="Offload decision evaluator">
+                <StackPanel Spacing="10" Padding="4,6">
+                    <TextBlock Text="Test whether a sample worker job would run locally or offload to iPhone." Style="{StaticResource SettingsDescriptionStyle}" />
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="200" />
+                            <ColumnDefinition Width="120" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ComboBox x:Name="JobKindBox" HorizontalAlignment="Stretch" SelectedIndex="0">
+                            <ComboBoxItem Content="ocr.extract" />
+                            <ComboBoxItem Content="media.transcode" />
+                            <ComboBoxItem Content="audio.classify" />
+                        </ComboBox>
+                        <TextBox x:Name="PayloadMbBox" Grid.Column="1" Text="4.0" PlaceholderText="MB" />
+                        <Button Grid.Column="2" Content="Evaluate" Click="OnEvaluateClick" />
+                    </Grid>
+                    <TextBlock x:Name="EvalResultText" Style="{StaticResource SettingsDescriptionStyle}" />
+                </StackPanel>
+            </Expander>
+
+            <TextBlock Text="Automation rules &amp; charge guard" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="Automation rules" Style="{StaticResource BodyTextBlockStyle}" />
+                        <TextBlock x:Name="RulesSummaryText" Text="Loading rules…" Style="{StaticResource SettingsDescriptionStyle}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button Content="Pause 60 min" Click="OnPauseRulesClick" />
+                        <Button Content="Resume" Click="OnResumeRulesClick" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <StackPanel Spacing="2">
+                    <TextBlock Text="Charge Guard" Style="{StaticResource BodyTextBlockStyle}" />
+                    <TextBlock x:Name="ChargeGuardText" Text="Loading Charge Guard status…" Style="{StaticResource SettingsDescriptionStyle}" />
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="System monitors" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+            <Expander
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch"
+                Header="GPU &amp; developer environment telemetry">
+                <StackPanel Spacing="6" Padding="4,6">
+                    <TextBlock x:Name="GpuSummaryText" Text="Checking GPU telemetry…" Style="{StaticResource SettingsDescriptionStyle}" />
+                    <TextBlock x:Name="DevSummaryText" Text="Checking dev environment…" Style="{StaticResource SettingsDescriptionStyle}" />
+                </StackPanel>
+            </Expander>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

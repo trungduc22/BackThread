@@ -2,128 +2,108 @@
     x:Class="BackThread.App.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="BackThread">
-    <Grid x:Name="RootGrid" RequestedTheme="Dark" Background="#090D16">
-        <!-- Main page content (full-bleed for Spotify-TV Media view, padded for utility views) -->
-        <ContentPresenter x:Name="PageHost" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+    Title="BackThread Settings">
+    <Grid x:Name="RootGrid">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
 
-        <!-- Custom frameless title bar drag strip -->
-        <Grid x:Name="TitleBarDragStrip" Height="46" VerticalAlignment="Top" Background="Transparent" />
-
-        <!-- Floating top-left 3-bar hamburger button (☰) + quiet status pill -->
-        <StackPanel
-            x:Name="TopLeftChrome"
-            Orientation="Horizontal"
-            Spacing="10"
-            HorizontalAlignment="Left"
-            VerticalAlignment="Top"
-            Margin="14,8,0,0">
-            <Button
-                x:Name="HamburgerButton"
-                Width="38"
-                Height="38"
-                Padding="0"
-                CornerRadius="12"
-                Background="#660A0F1A"
-                BorderBrush="#28FFFFFF"
-                BorderThickness="1"
-                Click="OnHamburgerClick"
-                ToolTipService.ToolTip="Menu">
-                <FontIcon Glyph="&#xE700;" FontSize="16" Foreground="#F2FFFFFF" />
-            </Button>
-
-            <Border
-                x:Name="StatusPill"
-                Height="32"
-                VerticalAlignment="Center"
-                CornerRadius="16"
-                Padding="12,0"
-                Background="#550A0F1A"
-                BorderBrush="#22FFFFFF"
-                BorderThickness="1">
-                <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
-                    <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="#F59E0B" />
-                    <TextBlock x:Name="StatusPillText" Text="BackThread" FontSize="12" FontWeight="SemiBold" Foreground="#E6FFFFFF" VerticalAlignment="Center" />
-                </StackPanel>
-            </Border>
-        </StackPanel>
-
-        <!-- In-app notification toast host -->
-        <ContentPresenter
-            x:Name="BannerHost"
-            HorizontalAlignment="Center"
-            VerticalAlignment="Top"
-            Margin="0,56,0,0" />
-
-        <!-- Slide-over hamburger drawer backdrop + dark frosted panel hiding all utility views -->
-        <Grid x:Name="DrawerOverlay" Visibility="Collapsed">
-            <Border x:Name="DrawerBackdrop" Background="#80000000" PointerPressed="OnBackdropPressed" />
-
-            <Border
-                x:Name="DrawerPanel"
-                Width="272"
-                HorizontalAlignment="Left"
-                VerticalAlignment="Stretch"
-                Background="#F50B111E"
-                BorderBrush="#26FFFFFF"
-                BorderThickness="0,0,1,0"
-                CornerRadius="0,18,18,0"
-                Padding="14,16,14,16">
-                <Border.RenderTransform>
-                    <TranslateTransform x:Name="DrawerTranslate" X="-290" />
-                </Border.RenderTransform>
-
-                <Grid RowSpacing="10">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-
-                    <Grid Grid.Row="0" Margin="6,2,2,8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel VerticalAlignment="Center" Spacing="2">
-                            <TextBlock Text="BACKTHREAD" FontSize="11" FontWeight="Bold" CharacterSpacing="120" Foreground="#88FFFFFF" />
-                            <TextBlock Text="Companion Workspace" FontSize="15" FontWeight="SemiBold" Foreground="#F5FFFFFF" />
-                        </StackPanel>
-                        <Button
-                            Grid.Column="1"
-                            Width="34"
-                            Height="34"
-                            Padding="0"
-                            CornerRadius="10"
-                            Background="Transparent"
-                            BorderThickness="0"
-                            Click="OnCloseDrawerClick"
-                            ToolTipService.ToolTip="Close menu">
-                            <FontIcon Glyph="&#xE711;" FontSize="13" Foreground="#CCFFFFFF" />
-                        </Button>
-                    </Grid>
-
-                    <StackPanel x:Name="DrawerNavList" Grid.Row="1" Spacing="4" />
-
-                    <Border Grid.Row="2" BorderBrush="#1AFFFFFF" BorderThickness="0,1,0,0" Padding="4,10,4,0">
-                        <Button
-                            x:Name="DrawerSettingsButton"
-                            HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Left"
-                            Height="40"
-                            CornerRadius="10"
-                            Background="Transparent"
-                            BorderThickness="0"
-                            Tag="settings"
-                            Click="OnDrawerNavClick">
-                            <StackPanel Orientation="Horizontal" Spacing="12">
-                                <FontIcon Glyph="&#xE713;" FontSize="15" Foreground="#D0FFFFFF" />
-                                <TextBlock Text="Diagnostics &amp; Settings" FontSize="13.5" Foreground="#E6FFFFFF" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
-                    </Border>
-                </Grid>
-            </Border>
+        <!-- Native Windows 11 integrated title bar -->
+        <Grid
+            x:Name="AppTitleBar"
+            Grid.Row="0"
+            Height="36"
+            Padding="16,0,140,0"
+            Background="Transparent">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <FontIcon Glyph="&#xE713;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <TextBlock
+                    Text="BackThread Settings"
+                    Style="{StaticResource CaptionTextBlockStyle}"
+                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                    VerticalAlignment="Center" />
+            </StackPanel>
         </Grid>
+
+        <!-- Native WinUI 3 NavigationView -->
+        <NavigationView
+            x:Name="NavView"
+            Grid.Row="1"
+            PaneDisplayMode="Auto"
+            OpenPaneLength="240"
+            IsSettingsVisible="False"
+            IsBackButtonVisible="Collapsed"
+            IsPaneToggleButtonVisible="True"
+            SelectionChanged="OnNavSelectionChanged">
+
+            <NavigationView.MenuItems>
+                <NavigationViewItem Content="Overview" Tag="overview">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE80F;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Devices" Tag="devices">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8EA;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Connection" Tag="connection">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE701;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Audio" Tag="audio">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE767;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Media &amp; PiP" Tag="media">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE768;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Notifications" Tag="notifications">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xEA8F;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Workers &amp; Rules" Tag="workers">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE90F;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.MenuItems>
+
+            <NavigationView.FooterMenuItems>
+                <NavigationViewItem Content="Advanced" Tag="advanced">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE713;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.FooterMenuItems>
+
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- In-app notification InfoBar -->
+                <InfoBar
+                    x:Name="AppNotificationBar"
+                    Grid.Row="0"
+                    Margin="28,12,28,0"
+                    IsOpen="False"
+                    IsClosable="True" />
+
+                <!-- Active Settings Page -->
+                <ContentPresenter
+                    x:Name="PageHost"
+                    Grid.Row="1"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Stretch" />
+            </Grid>
+        </NavigationView>
     </Grid>
 </Window>
