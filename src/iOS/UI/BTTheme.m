@@ -169,6 +169,34 @@
     return view;
 }
 
++ (UIView *)nativeBlurBackgroundWithCornerRadius:(CGFloat)cornerRadius darker:(BOOL)darker {
+    if (UIAccessibilityIsReduceTransparencyEnabled()) {
+        UIView *fallback = [UIView new];
+        fallback.backgroundColor = [UIColor colorWithRed:0.08 green:0.09 blue:0.11 alpha:(darker ? 0.86 : 0.74)];
+        fallback.layer.cornerRadius = cornerRadius;
+        fallback.layer.borderWidth = 0.5;
+        fallback.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
+        fallback.clipsToBounds = YES;
+        fallback.userInteractionEnabled = NO;
+        return fallback;
+    }
+
+    UIBlurEffectStyle style;
+    if (@available(iOS 13.0, *)) {
+        style = darker ? UIBlurEffectStyleSystemChromeMaterialDark : UIBlurEffectStyleSystemThinMaterialDark;
+    } else {
+        style = UIBlurEffectStyleDark;
+    }
+    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:style]];
+    blur.contentView.backgroundColor = [UIColor colorWithRed:0.05 green:0.06 blue:0.09 alpha:(darker ? 0.28 : 0.14)];
+    blur.layer.cornerRadius = cornerRadius;
+    blur.layer.borderWidth = 0.5;
+    blur.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
+    blur.clipsToBounds = YES;
+    blur.userInteractionEnabled = NO;
+    return blur;
+}
+
 + (void)styleChipLabel:(UILabel *)label accent:(UIColor *)accent {
     label.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
     label.textColor = accent;

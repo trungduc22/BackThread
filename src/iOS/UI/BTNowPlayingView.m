@@ -127,6 +127,13 @@ static double BTNowNum(id val) {
     NSTimer *_idleDimTimer;
     BOOL _isIdleDimmed;
 
+    /* Generation-aware metadata transition grace period (prevents "Nothing Playing" flashes) */
+    NSTimer *_emptyMetadataGraceTimer;
+    uint64_t _metadataGeneration;
+    NSString *_lastValidTitle;
+    NSString *_lastValidArtist;
+    NSArray<UIColor *> *_currentAmbientColors;
+
     UIView *_artShadowContainer;
     UIView *_videoSlotView;
     UIImageView *_artworkView;
@@ -180,6 +187,7 @@ static double BTNowNum(id val) {
         _ambientLayer.endPoint = CGPointMake(1.0, 1.0);
         _ambientLayer.locations = @[@0.0, @0.52, @1.0];
         NSArray<UIColor *> *defaults = BTDefaultAmbientColors();
+        _currentAmbientColors = defaults;
         _ambientLayer.colors = @[(id)defaults[0].CGColor, (id)defaults[1].CGColor, (id)defaults[2].CGColor];
         [self.layer insertSublayer:_ambientLayer atIndex:0];
 
@@ -196,7 +204,7 @@ static double BTNowNum(id val) {
         [self addSubview:_statusStrip];
 
         _clockLabel = [UILabel new];
-        _clockLabel.font = [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightSemibold];
+        _clockLabel.font = [UIFont monospacedDigitSystemFontOfSize:16.5 weight:UIFontWeightSemibold];
         _clockLabel.textColor = [BTTheme textPrimary];
         [_statusStrip addSubview:_clockLabel];
 
@@ -384,6 +392,7 @@ static double BTNowNum(id val) {
     [_progressTimer invalidate];
     [_statusTimer invalidate];
     [_idleDimTimer invalidate];
+    [_emptyMetadataGraceTimer invalidate];
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
@@ -468,21 +477,40 @@ static double BTNowNum(id val) {
 
 - (void)applyAmbientColors:(NSArray<UIColor *> *)colors {
     if (colors.count < 3) colors = BTDefaultAmbientColors();
+    if (_currentAmbientColors && [_currentAmbientColors isEqualToArray:colors]) return;
+    _currentAmbientColors = [colors copy];
     NSArray *cgColors = @[(id)colors[0].CGColor, (id)colors[1].CGColor, (id)colors[2].CGColor];
     if (UIAccessibilityIsReduceMotionEnabled()) {
+        [_ambientLayer removeAnimationForKey:@"ambientColors"];
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         _ambientLayer.colors = cgColors;
         [CATransaction commit];
         return;
     }
+    NSArray *fromColors = _ambientLayer.presentationLayer ? _ambientLayer.presentationLayer.colors : _ambientLayer.colors;
+    [_ambientLayer removeAnimationForKey:@"ambientColors"];
     CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"colors"];
-    anim.fromValue = _ambientLayer.presentationLayer ? _ambientLayer.presentationLayer.colors : _ambientLayer.colors;
+    anim.fromValue = fromColors;
     anim.toValue = cgColors;
-    anim.duration = 0.65;
+    anim.duration = 1.05;
     anim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
     _ambientLayer.colors = cgColors;
     [_ambientLayer addAnimation:anim forKey:@"ambientColors"];
+}
+
+- (void)setLabel:(UILabel *)label textSmoothly:(NSString *)newText {
+    NSString *target = newText ?: @"";
+    if ([label.text isEqualToString:target]) return;
+    if (UIAccessibilityIsReduceMotionEnabled() || !label.window) {
+        label.text = target;
+        return;
+    }
+    [UIView transitionWithView:label
+                      duration:0.22
+                       options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
+                    animations:^{ label.text = target; }
+                    completion:nil];
 }
 
 - (UIImage *)smallThumbImage {
@@ -515,42 +543,71 @@ static double BTNowNum(id val) {
     CGFloat h = self.bounds.size.height;
     CGFloat padX = MAX(20.0, MAX(safe.left, safe.right) + 16.0);
 
-    /* Compact status strip aligned cleanly in top right safe area (leaves left side for menu button) */
-    CGFloat stripTop = safe.top + 10.0;
-    CGFloat statusW = MIN(220.0, w - padX * 2.0 - 52.0);
-    _statusStrip.frame = CGRectMake(w - padX - statusW, stripTop, statusW, 24.0);
-    CGFloat sx = statusW;
+    /* Shared safe-area header contract:
+       - Leading [safe.left + 12 .. safe.left + 64] reserved for top-left 44x44 hamburger button.
+       - Trailing [safe.left + 68 .. w - safe.right - 14] hosts [Clock] [Wi-Fi] [BT] [Battery] with zero overlap. */
+    CGFloat reservedLeading = safe.left + 68.0;
+    CGFloat trailingMargin = MAX(14.0, safe.right + 12.0);
+    CGFloat maxStatusW = MAX(120.0, w - reservedLeading - trailingMargin);
+    CGFloat clockSize = (w <= 330.0) ? 15.0 : 16.5;
+    _clockLabel.font = [UIFont monospacedDigitSystemFontOfSize:clockSize weight:UIFontWeightSemibold];
+
+    _statusStrip.frame = CGRectMake(reservedLeading, safe.top + 9.0, maxStatusW, 34.0);
+    CGSize clkSz = [_clockLabel sizeThatFits:CGSizeMake(72.0, 26.0)];
+    CGFloat clkW = ceil(clkSz.width);
+    CGSize wifiSz = [_wifiIndicator sizeThatFits:CGSizeMake(44.0, 20.0)];
+    CGFloat wifiW = (_wifiIndicator.text.length > 0) ? ceil(wifiSz.width) : 0.0;
+    CGFloat btW = _btIndicator.hidden ? 0.0 : 18.0;
     CGSize pctSz = [_batteryPercentLabel sizeThatFits:CGSizeMake(44.0, 20.0)];
-    if (pctSz.width > 1.0) {
-        sx -= ceil(pctSz.width);
-        _batteryPercentLabel.frame = CGRectMake(sx, 2.0, ceil(pctSz.width), 20.0);
+    CGFloat pctW = (_batteryPercentLabel.text.length > 0) ? ceil(pctSz.width) : 0.0;
+    CGFloat batW = 26.0;
+
+    /* Gracefully drop optional percentage or Wi-Fi text before ever overflowing reserved header bounds */
+    BOOL showPct = (pctW > 1.0);
+    BOOL showWifi = (wifiW > 1.0);
+    CGFloat needed = clkW + 10.0 + (showWifi ? wifiW + 7.0 : 0.0) + (btW > 0 ? btW + 6.0 : 0.0) + batW + (showPct ? 4.0 + pctW : 0.0);
+    if (needed > maxStatusW && showPct) {
+        showPct = NO;
+        needed -= (4.0 + pctW);
+    }
+    if (needed > maxStatusW && showWifi) {
+        showWifi = NO;
+    }
+
+    CGFloat sx = maxStatusW;
+    if (showPct) {
+        sx -= pctW;
+        _batteryPercentLabel.frame = CGRectMake(sx, 7.0, pctW, 20.0);
+        _batteryPercentLabel.hidden = NO;
         sx -= 4.0;
     } else {
         _batteryPercentLabel.frame = CGRectZero;
+        _batteryPercentLabel.hidden = YES;
     }
-    sx -= 26.0;
-    _batteryIconView.frame = CGRectMake(sx, 5.5, 26.0, 13.0);
-    sx -= 8.0;
-    if (!_btIndicator.hidden) {
-        sx -= 20.0;
-        _btIndicator.frame = CGRectMake(sx, 2.0, 20.0, 20.0);
+    sx -= batW;
+    _batteryIconView.frame = CGRectMake(sx, 10.5, batW, 13.0);
+    sx -= 7.0;
+    if (btW > 0.0) {
+        sx -= btW;
+        _btIndicator.frame = CGRectMake(sx, 7.0, btW, 20.0);
         sx -= 6.0;
     } else {
         _btIndicator.frame = CGRectZero;
     }
-    CGSize wifiSz = [_wifiIndicator sizeThatFits:CGSizeMake(44.0, 20.0)];
-    if (wifiSz.width > 1.0) {
-        sx -= ceil(wifiSz.width);
-        _wifiIndicator.frame = CGRectMake(sx, 2.0, ceil(wifiSz.width), 20.0);
-        sx -= 8.0;
+    if (showWifi) {
+        sx -= wifiW;
+        _wifiIndicator.frame = CGRectMake(sx, 7.0, wifiW, 20.0);
+        _wifiIndicator.hidden = NO;
+        sx -= 10.0;
     } else {
         _wifiIndicator.frame = CGRectZero;
+        _wifiIndicator.hidden = YES;
     }
-    CGSize clkSz = [_clockLabel sizeThatFits:CGSizeMake(56.0, 20.0)];
-    sx -= ceil(clkSz.width);
-    _clockLabel.frame = CGRectMake(MAX(0.0, sx), 2.0, ceil(clkSz.width), 20.0);
+    sx -= clkW;
+    _clockLabel.frame = CGRectMake(MAX(0.0, sx), 4.0, clkW, 26.0);
 
-    CGFloat topY = safe.top + 48.0;
+    /* Start media content cleanly below both header row (48pt) and subtle connection pill (26pt) */
+    CGFloat topY = safe.top + (w > h ? 76.0 : 84.0);
     CGFloat bottomY = h - MAX(14.0, safe.bottom + 10.0);
     CGFloat usableW = MAX(200.0, w - padX * 2.0);
     CGFloat usableH = MAX(180.0, bottomY - topY);
@@ -692,15 +749,21 @@ static double BTNowNum(id val) {
     }
 
     if (_isDisconnected) {
-        _titleLabel.text = @"Not Connected";
-        _artistLabel.text = @"Connect over USB or pair over Wi-Fi in Settings.";
+        [_emptyMetadataGraceTimer invalidate];
+        _emptyMetadataGraceTimer = nil;
+        _metadataGeneration++;
+        _lastValidTitle = nil;
+        _lastValidArtist = nil;
+        [self setLabel:_titleLabel textSmoothly:@"Not Connected"];
+        [self setLabel:_artistLabel textSmoothly:@"Connect over USB or pair over Wi-Fi in Settings."];
         _statusLabel.text = @"";
         _statusLabel.textColor = [BTTheme textMuted];
         _setupButton.hidden = NO;
         _controlsContainer.hidden = YES;
         _videoFocusButton.hidden = YES;
         _returnButton.hidden = YES;
-        [self updateArtworkBase64:nil];
+        [self updateArtworkBase64:nil forceReset:YES];
+        [self refreshStatusStrip];
         [self setNeedsLayout];
         return;
     }
@@ -713,13 +776,39 @@ static double BTNowNum(id val) {
     NSString *source = independent ? @"iPhone" : [self cleanSourceName:BTNowStr(session[@"source"], @"")];
     BOOL hasSession = title.length > 0;
 
-    _titleLabel.text = hasSession ? title : @"Nothing Playing";
     if (hasSession) {
-        _artistLabel.text = artist.length
+        [_emptyMetadataGraceTimer invalidate];
+        _emptyMetadataGraceTimer = nil;
+        _metadataGeneration++;
+        NSString *artistLine = artist.length
             ? (source.length ? [NSString stringWithFormat:@"%@ · %@", artist, source] : artist)
             : (source.length ? source : @"PC Media");
+        _lastValidTitle = [title copy];
+        _lastValidArtist = [artistLine copy];
+        [self setLabel:_titleLabel textSmoothly:title];
+        [self setLabel:_artistLabel textSmoothly:artistLine];
+    } else if (_lastValidTitle.length > 0) {
+        /* Presentation-only 420ms grace period: keep previous title, artist & ambient palette intact
+           while switching tracks/videos so "Nothing Playing" never flashes between Video A and Video B. */
+        if (!_emptyMetadataGraceTimer) {
+            uint64_t expectedGen = _metadataGeneration;
+            __weak typeof(self) weakSelf = self;
+            _emptyMetadataGraceTimer = [NSTimer scheduledTimerWithTimeInterval:0.42 repeats:NO block:^(NSTimer *timer) {
+                (void)timer;
+                BTNowPlayingView *strong = weakSelf;
+                if (!strong || strong->_metadataGeneration != expectedGen) return;
+                strong->_emptyMetadataGraceTimer = nil;
+                strong->_lastValidTitle = nil;
+                strong->_lastValidArtist = nil;
+                [strong setLabel:strong->_titleLabel textSmoothly:@"Nothing Playing"];
+                [strong setLabel:strong->_artistLabel textSmoothly:@"Start music or video on your PC."];
+                [strong updateArtworkBase64:nil forceReset:YES];
+                [strong setNeedsLayout];
+            }];
+        }
     } else {
-        _artistLabel.text = @"Start music or video on your PC.";
+        [self setLabel:_titleLabel textSmoothly:@"Nothing Playing"];
+        [self setLabel:_artistLabel textSmoothly:@"Start music or video on your PC."];
     }
 
     if (errorText.length) {
@@ -768,7 +857,7 @@ static double BTNowNum(id val) {
     _returnButton.hidden = !independent;
 
     NSString *artB64 = [session[@"artworkBase64"] isKindOfClass:NSString.class] ? session[@"artworkBase64"] : nil;
-    [self updateArtworkBase64:artB64];
+    [self updateArtworkBase64:artB64 forceReset:NO];
     [self refreshStatusStrip];
     [self setNeedsLayout];
 }
@@ -781,9 +870,13 @@ static double BTNowNum(id val) {
     _elapsedLabel.text = [BTTheme formatDuration:pos];
 }
 
-- (void)updateArtworkBase64:(NSString *)b64 {
+- (void)updateArtworkBase64:(NSString *)b64 forceReset:(BOOL)forceReset {
     if (!b64.length) {
-        if (_artworkKey != nil) {
+        /* Never flash default/black palette during an active track transition while waiting for Video B's artwork. */
+        if (!forceReset && (_lastValidTitle.length > 0 || _emptyMetadataGraceTimer != nil)) {
+            return;
+        }
+        if (_artworkKey != nil || forceReset) {
             _artworkKey = nil;
             _artworkView.image = nil;
             _placeholderGlyph.hidden = NO;
@@ -800,14 +893,26 @@ static double BTNowNum(id val) {
     dispatch_async(_artQueue, ^{
         NSData *data = [[NSData alloc] initWithBase64EncodedString:token options:NSDataBase64DecodingIgnoreUnknownCharacters];
         UIImage *img = data.length ? [UIImage imageWithData:data] : nil;
-        NSArray<UIColor *> *palette = cachedPalette ?: BTExtractThreeColorPalette(img);
+        NSArray<UIColor *> *palette = cachedPalette ?: (img ? BTExtractThreeColorPalette(img) : nil);
         dispatch_async(dispatch_get_main_queue(), ^{
             BTNowPlayingView *strong = weakSelf;
             if (!strong || ![strong->_artworkKey isEqualToString:token]) return;
+            if (!img) {
+                /* Graceful artwork decode failure: keep existing ambient palette instead of flashing black. */
+                return;
+            }
             if (palette) [strong->_paletteCache setObject:palette forKey:token];
-            strong->_artworkView.image = img;
-            strong->_placeholderGlyph.hidden = (img != nil);
-            [strong applyAmbientColors:palette];
+            strong->_placeholderGlyph.hidden = YES;
+            if (UIAccessibilityIsReduceMotionEnabled() || !strong->_artworkView.window) {
+                strong->_artworkView.image = img;
+            } else {
+                [UIView transitionWithView:strong->_artworkView
+                                  duration:0.24
+                                   options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
+                                animations:^{ strong->_artworkView.image = img; }
+                                completion:nil];
+            }
+            if (palette) [strong applyAmbientColors:palette];
         });
     });
 }

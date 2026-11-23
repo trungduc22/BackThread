@@ -40,12 +40,22 @@
         [self addSubview:_backdrop];
 
         _panelView = [UIView new];
-        _panelView.backgroundColor = [BTTheme surfaceColor];
+        _panelView.backgroundColor = [UIColor clearColor];
         _panelView.layer.shadowColor = [UIColor blackColor].CGColor;
         _panelView.layer.shadowOpacity = 0.25f;
         _panelView.layer.shadowRadius = 18.0;
         _panelView.layer.shadowOffset = CGSizeMake(-4.0, 0.0);
         [self addSubview:_panelView];
+
+        UIView *drawerBlur = [BTTheme nativeBlurBackgroundWithCornerRadius:0.0 darker:YES];
+        drawerBlur.translatesAutoresizingMaskIntoConstraints = NO;
+        [_panelView addSubview:drawerBlur];
+        [NSLayoutConstraint activateConstraints:@[
+            [drawerBlur.leadingAnchor constraintEqualToAnchor:_panelView.leadingAnchor],
+            [drawerBlur.trailingAnchor constraintEqualToAnchor:_panelView.trailingAnchor],
+            [drawerBlur.topAnchor constraintEqualToAnchor:_panelView.topAnchor],
+            [drawerBlur.bottomAnchor constraintEqualToAnchor:_panelView.bottomAnchor]
+        ]];
 
         _closePan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleClosePan:)];
         _closePan.delegate = self;

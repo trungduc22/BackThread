@@ -149,18 +149,6 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     return [UIColor colorWithRed:0.28 green:0.74 blue:0.56 alpha:0.86];
 }
 
-static UIColor *BTSubtlePillSurfaceColor(void) {
-    if (@available(iOS 13.0, *)) {
-        return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
-            if (tc.userInterfaceStyle == UIUserInterfaceStyleLight) {
-                return [UIColor colorWithWhite:0.94 alpha:0.58];
-            }
-            return [UIColor colorWithWhite:0.10 alpha:0.52];
-        }];
-    }
-    return [UIColor colorWithWhite:0.10 alpha:0.52];
-}
-
 @interface BTViewController () <UNUserNotificationCenterDelegate>
 @end
 
@@ -328,13 +316,15 @@ static UIColor *BTSubtlePillSurfaceColor(void) {
     _pageTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_topBar addSubview:_pageTitleLabel];
 
-    /* Subtle translucent tappable connection indicator in top-left on Now Playing */
+    /* Subtle translucent blurred connection indicator placed cleanly below the header row (never overlaps menu or clock) */
     _floatingStatusPill = [UIView new];
-    _floatingStatusPill.backgroundColor = BTSubtlePillSurfaceColor();
-    _floatingStatusPill.layer.cornerRadius = 15.0;
-    _floatingStatusPill.layer.borderWidth = 0.5;
-    _floatingStatusPill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    _floatingStatusPill.backgroundColor = [UIColor clearColor];
+    _floatingStatusPill.layer.cornerRadius = 13.0;
+    _floatingStatusPill.clipsToBounds = YES;
     _floatingStatusPill.translatesAutoresizingMaskIntoConstraints = NO;
+    UIView *pillBlur = [BTTheme nativeBlurBackgroundWithCornerRadius:13.0 darker:NO];
+    pillBlur.translatesAutoresizingMaskIntoConstraints = NO;
+    [_floatingStatusPill addSubview:pillBlur];
     UITapGestureRecognizer *pillTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(statusPillTapped)];
     [_floatingStatusPill addGestureRecognizer:pillTap];
     [self.view addSubview:_floatingStatusPill];
@@ -350,13 +340,17 @@ static UIColor *BTSubtlePillSurfaceColor(void) {
     [_floatingStatusPill addSubview:_statusDot];
     [_floatingStatusPill addSubview:_connectionLabel];
 
-    /* Discreet 44x44 menu button in top-right safe area */
+    /* Top-left 44x44 hamburger menu button with darker subtle native iOS blur (reserved leading header region) */
     _menuButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [_menuButton setImage:[BTTheme glyphNamed:@"menu" size:19] forState:UIControlStateNormal];
-    _menuButton.tintColor = [BTTheme textPrimary];
-    _menuButton.backgroundColor = [BTTheme pillColor];
-    _menuButton.layer.cornerRadius = 12;
+    _menuButton.tintColor = [UIColor colorWithWhite:0.96 alpha:0.94];
+    _menuButton.backgroundColor = [UIColor clearColor];
+    _menuButton.layer.cornerRadius = 12.0;
+    _menuButton.clipsToBounds = YES;
     _menuButton.accessibilityLabel = @"Open menu";
+    UIView *menuBlur = [BTTheme nativeBlurBackgroundWithCornerRadius:12.0 darker:YES];
+    menuBlur.translatesAutoresizingMaskIntoConstraints = NO;
+    [_menuButton insertSubview:menuBlur atIndex:0];
     [_menuButton addTarget:self action:@selector(toggleDrawer) forControlEvents:UIControlEventTouchUpInside];
     _menuButton.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:_menuButton];
@@ -368,30 +362,40 @@ static UIColor *BTSubtlePillSurfaceColor(void) {
         [_topBar.topAnchor constraintEqualToAnchor:self.view.topAnchor],
         [_topBar.bottomAnchor constraintEqualToAnchor:safe.topAnchor constant:48],
 
-        [_backToMediaButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [_backToMediaButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:60],
         [_backToMediaButton.centerYAnchor constraintEqualToAnchor:safe.topAnchor constant:24],
 
         [_pageTitleLabel.centerXAnchor constraintEqualToAnchor:_topBar.centerXAnchor],
         [_pageTitleLabel.centerYAnchor constraintEqualToAnchor:safe.topAnchor constant:24],
 
-        [_floatingStatusPill.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
-        [_floatingStatusPill.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
-        [_floatingStatusPill.heightAnchor constraintEqualToConstant:30],
-        [_floatingStatusPill.trailingAnchor constraintLessThanOrEqualToAnchor:_menuButton.leadingAnchor constant:-12],
+        /* Leading header control: [☰] at top-left (x: safe.left + 12 .. safe.left + 56) */
+        [_menuButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [_menuButton.topAnchor constraintEqualToAnchor:safe.topAnchor constant:4],
+        [_menuButton.widthAnchor constraintEqualToConstant:44],
+        [_menuButton.heightAnchor constraintEqualToConstant:44],
+        [menuBlur.leadingAnchor constraintEqualToAnchor:_menuButton.leadingAnchor],
+        [menuBlur.trailingAnchor constraintEqualToAnchor:_menuButton.trailingAnchor],
+        [menuBlur.topAnchor constraintEqualToAnchor:_menuButton.topAnchor],
+        [menuBlur.bottomAnchor constraintEqualToAnchor:_menuButton.bottomAnchor],
 
-        [_statusDot.leadingAnchor constraintEqualToAnchor:_floatingStatusPill.leadingAnchor constant:10],
+        /* Subtle connection pill cleanly below header row: never collides with menu or clock/battery */
+        [_floatingStatusPill.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14],
+        [_floatingStatusPill.topAnchor constraintEqualToAnchor:_menuButton.bottomAnchor constant:6],
+        [_floatingStatusPill.heightAnchor constraintEqualToConstant:26],
+        [_floatingStatusPill.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-14],
+        [pillBlur.leadingAnchor constraintEqualToAnchor:_floatingStatusPill.leadingAnchor],
+        [pillBlur.trailingAnchor constraintEqualToAnchor:_floatingStatusPill.trailingAnchor],
+        [pillBlur.topAnchor constraintEqualToAnchor:_floatingStatusPill.topAnchor],
+        [pillBlur.bottomAnchor constraintEqualToAnchor:_floatingStatusPill.bottomAnchor],
+
+        [_statusDot.leadingAnchor constraintEqualToAnchor:_floatingStatusPill.leadingAnchor constant:9],
         [_statusDot.centerYAnchor constraintEqualToAnchor:_floatingStatusPill.centerYAnchor],
         [_statusDot.widthAnchor constraintEqualToConstant:7],
         [_statusDot.heightAnchor constraintEqualToConstant:7],
 
-        [_connectionLabel.leadingAnchor constraintEqualToAnchor:_statusDot.trailingAnchor constant:7],
-        [_connectionLabel.trailingAnchor constraintEqualToAnchor:_floatingStatusPill.trailingAnchor constant:-12],
-        [_connectionLabel.centerYAnchor constraintEqualToAnchor:_floatingStatusPill.centerYAnchor],
-
-        [_menuButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
-        [_menuButton.topAnchor constraintEqualToAnchor:safe.topAnchor constant:2],
-        [_menuButton.widthAnchor constraintEqualToConstant:44],
-        [_menuButton.heightAnchor constraintEqualToConstant:44]
+        [_connectionLabel.leadingAnchor constraintEqualToAnchor:_statusDot.trailingAnchor constant:6],
+        [_connectionLabel.trailingAnchor constraintEqualToAnchor:_floatingStatusPill.trailingAnchor constant:-10],
+        [_connectionLabel.centerYAnchor constraintEqualToAnchor:_floatingStatusPill.centerYAnchor]
     ]];
 }
 

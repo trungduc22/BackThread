@@ -26,6 +26,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (UIButton *)pillButtonWithTitle:(NSString *)title target:(id)target action:(SEL)action;
 + (UIButton *)primaryButtonWithTitle:(NSString *)title target:(id)target action:(SEL)action;
 + (UIView *)cardView;
++ (UIView *)nativeBlurBackgroundWithCornerRadius:(CGFloat)cornerRadius darker:(BOOL)darker;
 + (void)styleChipLabel:(UILabel *)label accent:(UIColor *)accent;
 + (NSString *)formatDuration:(double)seconds;
 + (NSString *)displayModeName:(NSString *)mode;
