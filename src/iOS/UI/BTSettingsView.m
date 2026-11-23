@@ -59,19 +59,52 @@
         [diagCard addSubview:diagStack];
 
         UIView *aboutCard = [BTTheme cardView];
-        NSString *ver = [NSBundle.mainBundle.infoDictionary objectForKey:@"CFBundleShortVersionString"] ?: @"0.2.0";
+        NSString *ver = [NSBundle.mainBundle.infoDictionary objectForKey:@"CFBundleShortVersionString"] ?: @"0.3.0";
         UILabel *aboutTitle = [BTTheme labelWithSize:13 weight:UIFontWeightSemibold color:[BTTheme textSecondary]];
         aboutTitle.text = @"ABOUT";
         UILabel *aboutDetail = [BTTheme labelWithSize:13 weight:UIFontWeightRegular color:[BTTheme textPrimary]];
         aboutDetail.numberOfLines = 0;
-        aboutDetail.text = [NSString stringWithFormat:@"BackThread Companion · Version %@", ver];
+#if defined(BT_BUILD_ROOTED) && BT_BUILD_ROOTED
+        aboutDetail.text = [NSString stringWithFormat:@"BackThread Companion · Version %@\nBuild Profile: ROOTED (SSH-Only Privileged Modules)", ver];
+#else
+        aboutDetail.text = [NSString stringWithFormat:@"BackThread Companion · Version %@\nBuild Profile: STOCK (Public iOS APIs Only)", ver];
+#endif
         UIStackView *aboutStack = [[UIStackView alloc] initWithArrangedSubviews:@[aboutTitle, aboutDetail]];
         aboutStack.axis = UILayoutConstraintAxisVertical;
         aboutStack.spacing = 4;
         aboutStack.translatesAutoresizingMaskIntoConstraints = NO;
         [aboutCard addSubview:aboutStack];
 
-        UIStackView *root = [[UIStackView alloc] initWithArrangedSubviews:@[pairCard, diagCard, aboutCard]];
+        NSMutableArray<UIView *> *cards = [NSMutableArray arrayWithObjects:pairCard, diagCard, nil];
+
+#if defined(BT_BUILD_ROOTED) && BT_BUILD_ROOTED
+        UIView *rootedCard = [BTTheme cardView];
+        UILabel *rootedTitle = [BTTheme labelWithSize:13 weight:UIFontWeightSemibold color:[BTTheme textSecondary]];
+        rootedTitle.text = @"ROOTED MODULES (SSH-ONLY)";
+        UILabel *rootedDetail = [BTTheme labelWithSize:12 weight:UIFontWeightRegular color:[BTTheme textPrimary]];
+        rootedDetail.numberOfLines = 0;
+        rootedDetail.text =
+            @"SSH Connection: Requires SSH (default user: root)\n"
+            @"Rooted Capabilities: Diagnostics · Device Services · Privileged Audio\n"
+            @"Security Boundary: Ordinary Wi-Fi pairing does NOT grant SSH access. "
+            @"All privileged operations run exclusively from Windows over authenticated SSH with host-key verification. "
+            @"Configure SSH credentials on Windows BackThread Settings.";
+        UIStackView *rootedStack = [[UIStackView alloc] initWithArrangedSubviews:@[rootedTitle, rootedDetail]];
+        rootedStack.axis = UILayoutConstraintAxisVertical;
+        rootedStack.spacing = 6;
+        rootedStack.translatesAutoresizingMaskIntoConstraints = NO;
+        [rootedCard addSubview:rootedStack];
+        [NSLayoutConstraint activateConstraints:@[
+            [rootedStack.leadingAnchor constraintEqualToAnchor:rootedCard.leadingAnchor constant:14],
+            [rootedStack.trailingAnchor constraintEqualToAnchor:rootedCard.trailingAnchor constant:-14],
+            [rootedStack.topAnchor constraintEqualToAnchor:rootedCard.topAnchor constant:12],
+            [rootedStack.bottomAnchor constraintEqualToAnchor:rootedCard.bottomAnchor constant:-12]
+        ]];
+        [cards addObject:rootedCard];
+#endif
+
+        [cards addObject:aboutCard];
+        UIStackView *root = [[UIStackView alloc] initWithArrangedSubviews:cards];
         root.axis = UILayoutConstraintAxisVertical;
         root.spacing = 12;
         root.translatesAutoresizingMaskIntoConstraints = NO;

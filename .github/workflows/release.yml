@@ -122,8 +122,9 @@ jobs:
             local OUT_DIR="$1"
             local MIN_OS="$2"
             local LINK_EXTRA="$3"
+            local ROOTED="$4"
             mkdir -p "$OUT_DIR/Payload/BackThread.app" "$OUT_DIR/obj"
-            local CFLAGS="-arch arm64 -miphoneos-version-min=$MIN_OS -O2 -Wall -Wextra -Werror -Werror=unguarded-availability-new -fobjc-arc -fblocks $INC"
+            local CFLAGS="-arch arm64 -miphoneos-version-min=$MIN_OS -O2 -Wall -Wextra -Werror -Werror=unguarded-availability-new -fobjc-arc -fblocks -DBT_BUILD_ROOTED=$ROOTED $INC"
 
             local OBJS=""
             for f in $C_SRCS; do
@@ -153,8 +154,16 @@ jobs:
             codesign --force --sign - --entitlements src/iOS/Resources/BackThread.entitlements "$OUT_DIR/Payload/BackThread.app"
           }
 
-          build_ios_target "artifacts/ios12" "12.0" "-Wl,-no_fixup_chains"
-          build_ios_target "artifacts/ios" "13.0" ""
+          mkdir -p artifacts/ios
+          build_ios_target "artifacts/ios12-stock" "12.0" "-Wl,-no_fixup_chains" "0"
+          build_ios_target "artifacts/ios-stock" "13.0" "" "0"
+          build_ios_target "artifacts/ios12-rooted" "12.0" "-Wl,-no_fixup_chains" "1"
+          build_ios_target "artifacts/ios-rooted" "13.0" "" "1"
+
+          ! strings artifacts/ios12-stock/Payload/BackThread.app/BackThread | grep -q "ROOTED MODULES (SSH-ONLY)"
+          ! strings artifacts/ios-stock/Payload/BackThread.app/BackThread | grep -q "ROOTED MODULES (SSH-ONLY)"
+          strings artifacts/ios12-rooted/Payload/BackThread.app/BackThread | grep -q "ROOTED MODULES (SSH-ONLY)"
+          strings artifacts/ios-rooted/Payload/BackThread.app/BackThread | grep -q "ROOTED MODULES (SSH-ONLY)"
 
           python3 - <<'PY'
           from pathlib import Path
@@ -163,17 +172,21 @@ jobs:
           import ios_build_support as s
 
           control = Path("src/iOS/control").read_bytes()
-          app12 = Path("artifacts/ios12/Payload/BackThread.app")
-          assert s.macho(app12 / "BackThread", profile="ios12-universal")["signed"]
-          s.write_ipa(Path("artifacts/ios/BackThread-iOS12.ipa"), app12)
-          s.debian(Path("artifacts/ios/BackThread-iOS12-rootful.deb"), control, app12)
+          app12_stock = Path("artifacts/ios12-stock/Payload/BackThread.app")
+          app12_rooted = Path("artifacts/ios12-rooted/Payload/BackThread.app")
+          assert s.macho(app12_stock / "BackThread", profile="ios12-universal")["signed"]
+          assert s.macho(app12_rooted / "BackThread", profile="ios12-universal")["signed"]
+          s.write_ipa(Path("artifacts/ios/BackThread-iOS12.ipa"), app12_stock)
+          s.debian(Path("artifacts/ios/BackThread-iOS12-rootful.deb"), control, app12_rooted)
 
-          app13 = Path("artifacts/ios/Payload/BackThread.app")
-          assert s.macho(app13 / "BackThread", profile="ios13")["signed"]
-          s.write_ipa(Path("artifacts/ios/BackThread-iOS13-18.ipa"), app13)
-          s.write_tipa(Path("artifacts/ios/BackThread-TrollStore-iOS14-17.tipa"), app13, require_signed=True)
-          s.debian(Path("artifacts/ios/BackThread-iOS13-14-rootful.deb"), control, app13)
-          s.debian_rootless(Path("artifacts/ios/BackThread-iOS15-18-rootless.deb"), control, app13)
+          app13_stock = Path("artifacts/ios-stock/Payload/BackThread.app")
+          app13_rooted = Path("artifacts/ios-rooted/Payload/BackThread.app")
+          assert s.macho(app13_stock / "BackThread", profile="ios13")["signed"]
+          assert s.macho(app13_rooted / "BackThread", profile="ios13")["signed"]
+          s.write_ipa(Path("artifacts/ios/BackThread-iOS13-18.ipa"), app13_stock)
+          s.write_tipa(Path("artifacts/ios/BackThread-TrollStore-iOS14-17.tipa"), app13_stock, require_signed=True)
+          s.debian(Path("artifacts/ios/BackThread-iOS13-14-rootful.deb"), control, app13_rooted)
+          s.debian_rootless(Path("artifacts/ios/BackThread-iOS15-18-rootless.deb"), control, app13_rooted)
           PY
 
       - name: Upload iOS release packages

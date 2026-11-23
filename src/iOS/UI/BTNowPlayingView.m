@@ -1,8 +1,107 @@
 #import "BTNowPlayingView.h"
 #import "BTTheme.h"
+#import <AVFoundation/AVFoundation.h>
 #import <AVKit/AVKit.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <ImageIO/ImageIO.h>
+
+static NSArray<UIColor *> *BTDefaultAmbientColors(void) {
+    return @[
+        [UIColor colorWithRed:0.10 green:0.12 blue:0.18 alpha:1.0],
+        [UIColor colorWithRed:0.07 green:0.08 blue:0.12 alpha:1.0],
+        [UIColor colorWithRed:0.04 green:0.05 blue:0.08 alpha:1.0]
+    ];
+}
+
+static UIColor *BTSoftenAmbientColor(CGFloat r, CGFloat g, CGFloat b, CGFloat targetMax) {
+    CGFloat h = 0, s = 0, v = 0, a = 1;
+    UIColor *raw = [UIColor colorWithRed:r green:g blue:b alpha:1.0];
+    if ([raw getHue:&h saturation:&s brightness:&v alpha:&a]) {
+        s = MIN(s, 0.58);
+        v = MAX(0.10, MIN(v * 0.62, targetMax));
+        return [UIColor colorWithHue:h saturation:s brightness:v alpha:1.0];
+    }
+    return [UIColor colorWithRed:r * 0.45 green:g * 0.45 blue:b * 0.45 alpha:1.0];
+}
+
+static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image) {
+    if (!image || !image.CGImage) return BTDefaultAmbientColors();
+    const size_t dim = 16;
+    uint8_t pixels[dim * dim * 4];
+    memset(pixels, 0, sizeof(pixels));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(pixels, dim, dim, 8, dim * 4, cs, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return BTDefaultAmbientColors();
+    CGContextDrawImage(ctx, CGRectMake(0, 0, dim, dim), image.CGImage);
+    CGContextRelease(ctx);
+
+    double rSum[3] = {0}, gSum[3] = {0}, bSum[3] = {0}, cnt[3] = {0};
+    for (size_t y = 0; y < dim; y++) {
+        size_t band = (y < 5) ? 0 : ((y < 11) ? 1 : 2);
+        for (size_t x = 0; x < dim; x++) {
+            size_t idx = (y * dim + x) * 4;
+            if (pixels[idx + 3] < 64) continue;
+            rSum[band] += pixels[idx] / 255.0;
+            gSum[band] += pixels[idx + 1] / 255.0;
+            bSum[band] += pixels[idx + 2] / 255.0;
+            cnt[band] += 1.0;
+        }
+    }
+    NSMutableArray<UIColor *> *colors = [NSMutableArray arrayWithCapacity:3];
+    const CGFloat caps[3] = {0.38, 0.28, 0.22};
+    for (int i = 0; i < 3; i++) {
+        if (cnt[i] > 0.5) {
+            [colors addObject:BTSoftenAmbientColor(rSum[i] / cnt[i], gSum[i] / cnt[i], bSum[i] / cnt[i], caps[i])];
+        } else {
+            [colors addObject:BTDefaultAmbientColors()[i]];
+        }
+    }
+    return [colors copy];
+}
+
+static UIImage *BTBatteryGlyphImage(float level, BOOL charging, UIColor *tint) {
+    CGSize sz = CGSizeMake(26.0, 13.0);
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:sz];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef c = ctx.CGContext;
+        CGRect body = CGRectMake(1.0, 1.5, 21.0, 10.0);
+        UIBezierPath *outline = [UIBezierPath bezierPathWithRoundedRect:body cornerRadius:2.5];
+        [[tint colorWithAlphaComponent:0.75] setStroke];
+        outline.lineWidth = 1.1;
+        [outline stroke];
+
+        /* Terminal nub */
+        UIBezierPath *nub = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(23.0, 4.5, 2.0, 4.0) cornerRadius:0.8];
+        [[tint colorWithAlphaComponent:0.65] setFill];
+        [nub fill];
+
+        /* Charge fill inside body */
+        float clamped = (level < 0.0f) ? 0.5f : fmaxf(0.05f, fminf(1.0f, level));
+        CGFloat fillW = MAX(1.5, (body.size.width - 3.6) * clamped);
+        UIColor *fillColor = charging
+            ? [BTTheme accentGreen]
+            : (clamped <= 0.20f ? [BTTheme accentRed] : [tint colorWithAlphaComponent:0.90]);
+        [fillColor setFill];
+        UIBezierPath *fillPath = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(body.origin.x + 1.8, body.origin.y + 1.8, fillW, body.size.height - 3.6) cornerRadius:1.2];
+        [fillPath fill];
+
+        /* Charging bolt drawn INSIDE the battery glyph */
+        if (charging) {
+            UIBezierPath *bolt = [UIBezierPath bezierPath];
+            [bolt moveToPoint:CGPointMake(12.8, 2.8)];
+            [bolt addLineToPoint:CGPointMake(9.4, 6.8)];
+            [bolt addLineToPoint:CGPointMake(11.6, 6.8)];
+            [bolt addLineToPoint:CGPointMake(10.4, 10.2)];
+            [bolt addLineToPoint:CGPointMake(13.8, 6.0)];
+            [bolt addLineToPoint:CGPointMake(11.6, 6.0)];
+            [bolt closePath];
+            [[UIColor whiteColor] setFill];
+            [bolt fill];
+        }
+        (void)c;
+    }];
+}
 
 static NSString *BTNowStr(id val, NSString *fallback) {
     return [val isKindOfClass:NSString.class] ? val : fallback;
@@ -13,6 +112,20 @@ static double BTNowNum(id val) {
 }
 
 @implementation BTNowPlayingView {
+    CAGradientLayer *_ambientLayer;
+    UIView *_dimVeil;
+    NSCache<NSString *, NSArray<UIColor *> *> *_paletteCache;
+
+    UIView *_statusStrip;
+    UILabel *_clockLabel;
+    UILabel *_wifiIndicator;
+    UILabel *_btIndicator;
+    UIImageView *_batteryIconView;
+    UILabel *_batteryPercentLabel;
+    NSTimer *_statusTimer;
+    NSTimer *_idleDimTimer;
+    BOOL _isIdleDimmed;
+
     UIView *_artShadowContainer;
     UIView *_videoSlotView;
     UIImageView *_artworkView;
@@ -56,7 +169,59 @@ static double BTNowNum(id val) {
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = [BTTheme canvasColor];
         _artQueue = dispatch_queue_create("app.backthread.artwork.decode", DISPATCH_QUEUE_SERIAL);
+        _paletteCache = [NSCache new];
+        _paletteCache.countLimit = 24;
         _isDisconnected = YES;
+
+        /* Three-color soft ambient gradient driven by artwork palette */
+        _ambientLayer = [CAGradientLayer layer];
+        _ambientLayer.startPoint = CGPointMake(0.0, 0.0);
+        _ambientLayer.endPoint = CGPointMake(1.0, 1.0);
+        _ambientLayer.locations = @[@0.0, @0.52, @1.0];
+        NSArray<UIColor *> *defaults = BTDefaultAmbientColors();
+        _ambientLayer.colors = @[(id)defaults[0].CGColor, (id)defaults[1].CGColor, (id)defaults[2].CGColor];
+        [self.layer insertSublayer:_ambientLayer atIndex:0];
+
+        /* Subtle veil for 3.5s idle dimming (preserves faint 3-color ambient; never touches system brightness) */
+        _dimVeil = [UIView new];
+        _dimVeil.backgroundColor = [UIColor blackColor];
+        _dimVeil.alpha = 0.0;
+        _dimVeil.userInteractionEnabled = NO;
+        [self addSubview:_dimVeil];
+
+        /* Compact modern iOS-inspired status strip (public APIs only; never duplicates system status bar) */
+        _statusStrip = [UIView new];
+        _statusStrip.userInteractionEnabled = NO;
+        [self addSubview:_statusStrip];
+
+        _clockLabel = [UILabel new];
+        _clockLabel.font = [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightSemibold];
+        _clockLabel.textColor = [BTTheme textPrimary];
+        [_statusStrip addSubview:_clockLabel];
+
+        _wifiIndicator = [UILabel new];
+        _wifiIndicator.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
+        _wifiIndicator.textColor = [BTTheme textSecondary];
+        _wifiIndicator.text = @"";
+        [_statusStrip addSubview:_wifiIndicator];
+
+        _btIndicator = [UILabel new];
+        _btIndicator.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
+        _btIndicator.textColor = [BTTheme systemTintColor];
+        _btIndicator.text = @"BT";
+        _btIndicator.hidden = YES;
+        [_statusStrip addSubview:_btIndicator];
+
+        _batteryIconView = [UIImageView new];
+        _batteryIconView.contentMode = UIViewContentModeScaleAspectFit;
+        [_statusStrip addSubview:_batteryIconView];
+
+        _batteryPercentLabel = [UILabel new];
+        _batteryPercentLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightMedium];
+        _batteryPercentLabel.textColor = [BTTheme textSecondary];
+        [_statusStrip addSubview:_batteryPercentLabel];
+
+        UIDevice.currentDevice.batteryMonitoringEnabled = YES;
 
         /* Album artwork / compact video container */
         _artShadowContainer = [UIView new];
@@ -204,12 +369,119 @@ static double BTNowNum(id val) {
             (void)timer;
             [weakSelf interpolateTimeline];
         }];
+        _statusTimer = [NSTimer scheduledTimerWithTimeInterval:15.0 repeats:YES block:^(NSTimer *timer) {
+            (void)timer;
+            [weakSelf refreshStatusStrip];
+        }];
+        [self refreshStatusStrip];
+        [self resetIdleDimTimer];
     }
     return self;
 }
 
 - (void)dealloc {
     [_progressTimer invalidate];
+    [_statusTimer invalidate];
+    [_idleDimTimer invalidate];
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (CGRectContainsPoint(self.bounds, point)) {
+        [self resetIdleDimTimer];
+    }
+    return [super hitTest:point withEvent:event];
+}
+
+- (void)resetIdleDimTimer {
+    [_idleDimTimer invalidate];
+    _idleDimTimer = nil;
+    if (_isIdleDimmed) {
+        [self applyIdleDimState:NO];
+    }
+    __weak typeof(self) weakSelf = self;
+    _idleDimTimer = [NSTimer scheduledTimerWithTimeInterval:3.5 repeats:NO block:^(NSTimer *timer) {
+        (void)timer;
+        [weakSelf applyIdleDimState:YES];
+    }];
+}
+
+- (void)applyIdleDimState:(BOOL)dimmed {
+    if (_isIdleDimmed == dimmed) return;
+    _isIdleDimmed = dimmed;
+
+    [_dimVeil.layer removeAllAnimations];
+    [_controlsContainer.layer removeAllAnimations];
+    [_bottomStrip.layer removeAllAnimations];
+    [_statusStrip.layer removeAllAnimations];
+
+    void (^changes)(void) = ^{
+        self->_dimVeil.alpha = dimmed ? 0.34 : 0.0;
+        self->_controlsContainer.alpha = dimmed ? 0.44 : 1.0;
+        self->_bottomStrip.alpha = dimmed ? 0.36 : 1.0;
+        self->_statusStrip.alpha = dimmed ? 0.62 : 1.0;
+        self->_titleLabel.alpha = dimmed ? 0.82 : 1.0;
+        self->_artistLabel.alpha = dimmed ? 0.68 : 1.0;
+    };
+
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        changes();
+    } else {
+        NSTimeInterval dur = dimmed ? 0.85 : 0.22;
+        [UIView animateWithDuration:dur
+                              delay:0.0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:changes
+                         completion:nil];
+    }
+}
+
+- (void)refreshStatusStrip {
+    static NSDateFormatter *fmt = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        fmt = [NSDateFormatter new];
+        fmt.dateFormat = @"HH:mm";
+    });
+    _clockLabel.text = [fmt stringFromDate:[NSDate date]];
+
+    /* Bluetooth indicator only when a real public AVAudioSession Bluetooth route is active */
+    BOOL hasBt = NO;
+    for (AVAudioSessionPortDescription *outPort in AVAudioSession.sharedInstance.currentRoute.outputs) {
+        if ([outPort.portType isEqualToString:AVAudioSessionPortBluetoothA2DP] ||
+            [outPort.portType isEqualToString:AVAudioSessionPortBluetoothHFP] ||
+            [outPort.portType isEqualToString:AVAudioSessionPortBluetoothLE]) {
+            hasBt = YES;
+            break;
+        }
+    }
+    _btIndicator.hidden = !hasBt;
+    _wifiIndicator.text = _isDisconnected ? @"" : @"Wi-Fi";
+
+    float level = UIDevice.currentDevice.batteryLevel;
+    UIDeviceBatteryState st = UIDevice.currentDevice.batteryState;
+    BOOL charging = (st == UIDeviceBatteryStateCharging || st == UIDeviceBatteryStateFull);
+    _batteryIconView.image = BTBatteryGlyphImage(level, charging, [BTTheme textPrimary]);
+    _batteryPercentLabel.text = (level >= 0.0f) ? [NSString stringWithFormat:@"%d%%", (int)lroundf(level * 100.0f)] : @"";
+    [self setNeedsLayout];
+}
+
+- (void)applyAmbientColors:(NSArray<UIColor *> *)colors {
+    if (colors.count < 3) colors = BTDefaultAmbientColors();
+    NSArray *cgColors = @[(id)colors[0].CGColor, (id)colors[1].CGColor, (id)colors[2].CGColor];
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _ambientLayer.colors = cgColors;
+        [CATransaction commit];
+        return;
+    }
+    CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"colors"];
+    anim.fromValue = _ambientLayer.presentationLayer ? _ambientLayer.presentationLayer.colors : _ambientLayer.colors;
+    anim.toValue = cgColors;
+    anim.duration = 0.65;
+    anim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    _ambientLayer.colors = cgColors;
+    [_ambientLayer addAnimation:anim forKey:@"ambientColors"];
 }
 
 - (UIImage *)smallThumbImage {
@@ -231,11 +503,53 @@ static double BTNowNum(id val) {
 - (void)layoutSubviews {
     [super layoutSubviews];
 
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _ambientLayer.frame = self.bounds;
+    [CATransaction commit];
+    _dimVeil.frame = self.bounds;
+
     UIEdgeInsets safe = self.safeAreaInsets;
     CGFloat w = self.bounds.size.width;
     CGFloat h = self.bounds.size.height;
     CGFloat padX = MAX(20.0, MAX(safe.left, safe.right) + 16.0);
-    CGFloat topY = safe.top + 52.0;
+
+    /* Compact status strip aligned cleanly in top right safe area (leaves left side for menu button) */
+    CGFloat stripTop = safe.top + 10.0;
+    CGFloat statusW = MIN(220.0, w - padX * 2.0 - 52.0);
+    _statusStrip.frame = CGRectMake(w - padX - statusW, stripTop, statusW, 24.0);
+    CGFloat sx = statusW;
+    CGSize pctSz = [_batteryPercentLabel sizeThatFits:CGSizeMake(44.0, 20.0)];
+    if (pctSz.width > 1.0) {
+        sx -= ceil(pctSz.width);
+        _batteryPercentLabel.frame = CGRectMake(sx, 2.0, ceil(pctSz.width), 20.0);
+        sx -= 4.0;
+    } else {
+        _batteryPercentLabel.frame = CGRectZero;
+    }
+    sx -= 26.0;
+    _batteryIconView.frame = CGRectMake(sx, 5.5, 26.0, 13.0);
+    sx -= 8.0;
+    if (!_btIndicator.hidden) {
+        sx -= 20.0;
+        _btIndicator.frame = CGRectMake(sx, 2.0, 20.0, 20.0);
+        sx -= 6.0;
+    } else {
+        _btIndicator.frame = CGRectZero;
+    }
+    CGSize wifiSz = [_wifiIndicator sizeThatFits:CGSizeMake(44.0, 20.0)];
+    if (wifiSz.width > 1.0) {
+        sx -= ceil(wifiSz.width);
+        _wifiIndicator.frame = CGRectMake(sx, 2.0, ceil(wifiSz.width), 20.0);
+        sx -= 8.0;
+    } else {
+        _wifiIndicator.frame = CGRectZero;
+    }
+    CGSize clkSz = [_clockLabel sizeThatFits:CGSizeMake(56.0, 20.0)];
+    sx -= ceil(clkSz.width);
+    _clockLabel.frame = CGRectMake(MAX(0.0, sx), 2.0, ceil(clkSz.width), 20.0);
+
+    CGFloat topY = safe.top + 48.0;
     CGFloat bottomY = h - MAX(14.0, safe.bottom + 10.0);
     CGFloat usableW = MAX(200.0, w - padX * 2.0);
     CGFloat usableH = MAX(180.0, bottomY - topY);
@@ -245,13 +559,13 @@ static double BTNowNum(id val) {
     CGFloat contentH = MAX(120.0, usableH - stripH - 12.0);
 
     if (landscape) {
-        /* Side-by-side compact layout (works cleanly on iPhone 6 landscape 667x375) */
-        CGFloat artSide = floor(MIN(contentH - 8.0, usableW * 0.36));
-        artSide = MAX(120.0, MIN(artSide, 260.0));
+        /* Refined side-by-side landscape layout: ~18% smaller preview footprint, improved breathing room */
+        CGFloat artSide = floor(MIN(contentH * 0.82, usableW * 0.29));
+        artSide = MAX(108.0, MIN(artSide, 212.0));
         CGFloat artY = topY + floor((contentH - artSide) * 0.5);
         _artShadowContainer.frame = CGRectMake(padX, artY, artSide, artSide);
 
-        CGFloat rightX = padX + artSide + 24.0;
+        CGFloat rightX = padX + artSide + 22.0;
         CGFloat rightW = MAX(180.0, padX + usableW - rightX);
 
         CGFloat curY = topY + 4.0;
@@ -454,6 +768,7 @@ static double BTNowNum(id val) {
 
     NSString *artB64 = [session[@"artworkBase64"] isKindOfClass:NSString.class] ? session[@"artworkBase64"] : nil;
     [self updateArtworkBase64:artB64];
+    [self refreshStatusStrip];
     [self setNeedsLayout];
 }
 
@@ -471,22 +786,27 @@ static double BTNowNum(id val) {
             _artworkKey = nil;
             _artworkView.image = nil;
             _placeholderGlyph.hidden = NO;
+            [self applyAmbientColors:BTDefaultAmbientColors()];
         }
         return;
     }
     if ([_artworkKey isEqualToString:b64]) return;
     _artworkKey = [b64 copy];
 
+    NSArray<UIColor *> *cachedPalette = [_paletteCache objectForKey:b64];
     __weak typeof(self) weakSelf = self;
     NSString *token = _artworkKey;
     dispatch_async(_artQueue, ^{
         NSData *data = [[NSData alloc] initWithBase64EncodedString:token options:NSDataBase64DecodingIgnoreUnknownCharacters];
         UIImage *img = data.length ? [UIImage imageWithData:data] : nil;
+        NSArray<UIColor *> *palette = cachedPalette ?: BTExtractThreeColorPalette(img);
         dispatch_async(dispatch_get_main_queue(), ^{
             BTNowPlayingView *strong = weakSelf;
             if (!strong || ![strong->_artworkKey isEqualToString:token]) return;
+            if (palette) [strong->_paletteCache setObject:palette forKey:token];
             strong->_artworkView.image = img;
             strong->_placeholderGlyph.hidden = (img != nil);
+            [strong applyAmbientColors:palette];
         });
     });
 }
@@ -495,6 +815,8 @@ static double BTNowNum(id val) {
     _artworkKey = nil;
     _artworkView.image = nil;
     _placeholderGlyph.hidden = NO;
+    [_paletteCache removeAllObjects];
+    [self applyAmbientColors:BTDefaultAmbientColors()];
 }
 
 - (NSString *)cleanSourceName:(NSString *)raw {
