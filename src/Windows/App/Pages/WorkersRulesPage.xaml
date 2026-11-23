@@ -1,26 +1,19 @@
 <Page
     x:Class="BackThread.App.Pages.WorkersRulesPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <ScrollViewer
-        HorizontalScrollMode="Disabled"
-        HorizontalScrollBarVisibility="Disabled"
-        VerticalScrollBarVisibility="Auto">
-        <StackPanel MaxWidth="880" HorizontalAlignment="Stretch" Padding="24,18,24,28" Spacing="8">
-            <Grid ColumnSpacing="12" Margin="0,0,0,6">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <StackPanel Spacing="2">
-                    <TextBlock Text="Workers &amp; Rules" Style="{StaticResource SettingsPageTitleStyle}" TextWrapping="Wrap" />
-                    <TextBlock Text="Power profile, compute offload guards, automation rules, and opt-in GPU/dev monitors." Style="{StaticResource SettingsDescriptionStyle}" />
-                </StackPanel>
-                <Button Grid.Column="1" VerticalAlignment="Top" Content="Refresh" Click="OnRefreshClick" />
-            </Grid>
-
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ds="using:NativeShellKit.DesignSystem.Controls">
+    <ds:SettingsPageLayout
+        Title="Workers &amp; Rules"
+        Subtitle="Power profile, compute offload guards, automation rules, and opt-in GPU/dev monitors.">
+        <ds:SettingsPageLayout.HeaderAction>
+            <Button Content="Refresh" Click="OnRefreshClick" />
+        </ds:SettingsPageLayout.HeaderAction>
+        <ds:SettingsPageLayout.BannerContent>
             <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="True" Severity="Informational" />
+        </ds:SettingsPageLayout.BannerContent>
 
+        <StackPanel Spacing="8">
             <TextBlock Text="Power &amp; compute offload" Style="{StaticResource SettingsSectionHeaderStyle}" />
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
@@ -112,5 +105,5 @@
                 </StackPanel>
             </Expander>
         </StackPanel>
-    </ScrollViewer>
+    </ds:SettingsPageLayout>
 </Page>

@@ -32,7 +32,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <NativeShellKitModule Include="Abstractions;Hosting;Windows;WinUI;DesignSystem;Notifications;Communication;Security;Diagnostics" />
+    <NativeShellKitModule Include="Abstractions;Hosting;Windows;WinUI;DesignSystem;Notifications;Communication;Security;Diagnostics;Updating" />
   </ItemGroup>
   <Import Project="../BackThread.NativeShellKit.targets" />
 

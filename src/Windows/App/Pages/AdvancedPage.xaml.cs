@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using NativeShellKit.Abstractions.Navigation;
 using NativeShellKit.Abstractions.Settings;
+using NativeShellKit.Updating;
 using NativeShellKit.Windows.Startup;
 
 namespace BackThread.App.Pages;
@@ -14,6 +15,7 @@ public sealed partial class AdvancedPage : Page
     private readonly DaemonClient daemon;
     private readonly WindowsStartupService startup;
     private readonly IDiagnosticsService diagnostics;
+    private readonly UpdateManager updater;
     private readonly Func<AppThemeMode> getTheme;
     private readonly Action<AppThemeMode> setTheme;
     private readonly Action closeApp;
@@ -23,6 +25,7 @@ public sealed partial class AdvancedPage : Page
         DaemonClient daemon,
         WindowsStartupService startup,
         IDiagnosticsService diagnostics,
+        UpdateManager updater,
         Func<AppThemeMode> getTheme,
         Action<AppThemeMode> setTheme,
         Action closeApp)
@@ -30,10 +33,19 @@ public sealed partial class AdvancedPage : Page
         this.daemon = daemon;
         this.startup = startup;
         this.diagnostics = diagnostics;
+        this.updater = updater;
         this.getTheme = getTheme;
         this.setTheme = setTheme;
         this.closeApp = closeApp;
         InitializeComponent();
+
+        UpdatesCard.Attach(updater);
+        UpdatesCard.OnBeforeInstallExitAsync = async ct =>
+        {
+            try { await daemon.CallAsync(DaemonOperations.DaemonShutdown, ct: ct); } catch { }
+            DispatcherQueue.TryEnqueue(() => closeApp());
+            await Task.Delay(250, ct);
+        };
 
         initializing = true;
         StartupToggle.IsOn = startup.IsEnabled();

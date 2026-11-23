@@ -1,26 +1,19 @@
 <Page
     x:Class="BackThread.App.Pages.NotificationsIntegrationsPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <ScrollViewer
-        HorizontalScrollMode="Disabled"
-        HorizontalScrollBarVisibility="Disabled"
-        VerticalScrollBarVisibility="Auto">
-        <StackPanel MaxWidth="880" HorizontalAlignment="Stretch" Padding="24,18,24,28" Spacing="8">
-            <Grid ColumnSpacing="12" Margin="0,0,0,6">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <StackPanel Spacing="2">
-                    <TextBlock Text="Notifications" Style="{StaticResource SettingsPageTitleStyle}" TextWrapping="Wrap" />
-                    <TextBlock Text="Windows notification listener status and in-app notification preferences." Style="{StaticResource SettingsDescriptionStyle}" />
-                </StackPanel>
-                <Button Grid.Column="1" VerticalAlignment="Top" Content="Refresh" Click="OnRefreshClick" />
-            </Grid>
-
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ds="using:NativeShellKit.DesignSystem.Controls">
+    <ds:SettingsPageLayout
+        Title="Notifications"
+        Subtitle="Windows notification listener status and in-app notification preferences.">
+        <ds:SettingsPageLayout.HeaderAction>
+            <Button Content="Refresh" Click="OnRefreshClick" />
+        </ds:SettingsPageLayout.HeaderAction>
+        <ds:SettingsPageLayout.BannerContent>
             <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="True" Severity="Informational" />
+        </ds:SettingsPageLayout.BannerContent>
 
+        <StackPanel Spacing="8">
             <TextBlock Text="Forwarding listener" Style="{StaticResource SettingsSectionHeaderStyle}" />
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
@@ -67,5 +60,5 @@
                 </Grid>
             </Border>
         </StackPanel>
-    </ScrollViewer>
+    </ds:SettingsPageLayout>
 </Page>

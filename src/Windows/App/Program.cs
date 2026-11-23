@@ -9,6 +9,7 @@ using NativeShellKit.Diagnostics;
 using NativeShellKit.Hosting.Hosting;
 using NativeShellKit.Notifications;
 using NativeShellKit.Security;
+using NativeShellKit.Updating;
 using NativeShellKit.Windows;
 using NativeShellKit.Windows.SingleInstance;
 using NativeShellKit.Windows.Startup;
@@ -52,6 +53,17 @@ public static class Program
                     services.AddSingleton(sp => new DaemonClient(
                         sp.GetRequiredService<AppIdentity>(),
                         sp.GetRequiredService<IpcAuthManager>()));
+                    services.AddSingleton(_ => new UpdateManager(new UpdateOptions
+                    {
+                        RepositoryOwner = "trungduc22",
+                        RepositoryName = "BackThread",
+                        CurrentVersion = "0.2.0",
+                        Channel = UpdateChannel.Preview,
+                        Architecture = "x64",
+                        AssetNamePattern = "BackThread-Setup-x64.exe",
+                        InstallerKind = UpdateInstallerKind.InnoSetup,
+                        RequireChecksum = true
+                    }));
                 })
                 .Build();
 

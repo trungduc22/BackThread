@@ -2,89 +2,19 @@
     x:Class="BackThread.App.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:shell="using:NativeShellKit.WinUI.Shell"
     Title="BackThread Settings">
-    <Grid x:Name="RootGrid" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
-        <!-- Native WinUI 3 NavigationView under the standard OS-managed title bar -->
-        <NavigationView
-            x:Name="NavView"
-            PaneDisplayMode="Auto"
-            CompactModeThresholdWidth="640"
-            ExpandedModeThresholdWidth="960"
-            OpenPaneLength="220"
-            IsSettingsVisible="False"
-            IsBackButtonVisible="Collapsed"
-            IsPaneToggleButtonVisible="True"
-            SelectionChanged="OnNavSelectionChanged">
-
-            <NavigationView.MenuItems>
-                <NavigationViewItem Content="Overview" Tag="overview">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE80F;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem Content="Devices" Tag="devices">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE8EA;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem Content="Connection" Tag="connection">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE701;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem Content="Audio" Tag="audio">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE767;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem Content="Media &amp; PiP" Tag="media">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE768;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem Content="Notifications" Tag="notifications">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xEA8F;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem Content="Workers &amp; Rules" Tag="workers">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE90F;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-            </NavigationView.MenuItems>
-
-            <NavigationView.FooterMenuItems>
-                <NavigationViewItem Content="Advanced" Tag="advanced">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE713;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-            </NavigationView.FooterMenuItems>
-
-            <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
-
-                <!-- In-app notification InfoBar -->
-                <InfoBar
-                    x:Name="AppNotificationBar"
-                    Grid.Row="0"
-                    Margin="16,12,16,0"
-                    IsOpen="False"
-                    IsClosable="True" />
-
-                <!-- Active Settings Page -->
-                <ContentPresenter
-                    x:Name="PageHost"
-                    Grid.Row="1"
-                    HorizontalAlignment="Stretch"
-                    VerticalAlignment="Stretch"
-                    HorizontalContentAlignment="Stretch"
-                    VerticalContentAlignment="Stretch" />
-            </Grid>
-        </NavigationView>
+    <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <shell:NativeShellFrame
+            x:Name="ShellFrame"
+            AppTitle="BackThread Settings"
+            AppIconGlyph="&#xE713;"
+            Mode="Dashboard"
+            TitleBarMode="Auto"
+            UsePageOwnedPadding="True"
+            ShowBackButton="False"
+            ShowThemeToggle="True"
+            CompactBreakpointWidth="640"
+            WideBreakpointWidth="960" />
     </Grid>
 </Window>

@@ -1,209 +1,129 @@
-using System.Runtime.InteropServices;
 using BackThread.App.Pages;
 using BackThread.App.Services;
-using Microsoft.UI;
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
 using NativeShellKit.Abstractions.DependencyInjection;
 using NativeShellKit.Abstractions.Lifecycle;
 using NativeShellKit.Abstractions.Navigation;
 using NativeShellKit.Abstractions.Notifications;
 using NativeShellKit.Abstractions.Settings;
+using NativeShellKit.Updating;
 using NativeShellKit.Windows.SingleInstance;
 using NativeShellKit.Windows.Startup;
-using Windows.Graphics;
+using NativeShellKit.WinUI.Shell;
 
 namespace BackThread.App;
 
 public sealed partial class MainWindow : Window
 {
-    private const int DwmwaUseImmersiveDarkMode = 20;
-
+    private readonly INavigationService navigation;
     private readonly IThemeService theme;
     private readonly INotificationService notifications;
+    private readonly IShellWindowService windowService;
     private readonly DaemonClient daemon;
     private readonly WindowsStartupService startup;
     private readonly IDiagnosticsService diagnostics;
     private readonly SingleInstanceCoordinator coordinator;
+    private readonly UpdateManager updater;
+    private readonly IDisposable shellAttachment;
 
-    private readonly Dictionary<string, Func<Page>> routeFactories = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> routeAliases = new(StringComparer.OrdinalIgnoreCase)
     {
         ["settings"] = "advanced",
         ["diagnostics"] = "advanced",
+        ["updates"] = "advanced",
         ["offload"] = "workers",
         ["deck"] = "workers",
         ["rules"] = "workers"
     };
 
-    private string currentRoute = "overview";
     private AppThemeMode currentThemeMode = AppThemeMode.System;
-    private bool updatingSelection;
 
     public MainWindow(IAppHost host, string? initialPage = null)
     {
         InitializeComponent();
 
+        navigation = host.Services.GetRequiredService<INavigationService>();
         theme = host.Services.GetRequiredService<IThemeService>();
         notifications = host.Services.GetRequiredService<INotificationService>();
+        windowService = host.Services.GetRequiredService<IShellWindowService>();
         daemon = host.Services.GetRequiredService<DaemonClient>();
         startup = host.Services.GetRequiredService<WindowsStartupService>();
         diagnostics = host.Services.GetRequiredService<IDiagnosticsService>();
         coordinator = host.Services.GetRequiredService<SingleInstanceCoordinator>();
+        updater = host.Services.GetRequiredService<UpdateManager>();
 
-        ConfigureWindowChrome();
         RegisterRoutes();
 
-        RootGrid.ActualThemeChanged += (_, _) => UpdateNativeTitleBarTheme();
-        notifications.InAppNotificationRaised += OnInAppNotification;
-        coordinator.ActivationCommandReceived += OnActivationCommand;
+        shellAttachment = ShellFrame.AttachServices(
+            navigation,
+            theme,
+            notifications,
+            windowService,
+            window: this,
+            appTitle: "BackThread Settings");
 
+        if (windowService is ShellWindowService sws)
+            sws.ResizeLogical(1060, 720);
+
+        coordinator.ActivationCommandReceived += OnActivationCommand;
         Closed += (_, _) =>
         {
-            notifications.InAppNotificationRaised -= OnInAppNotification;
             coordinator.ActivationCommandReceived -= OnActivationCommand;
+            shellAttachment.Dispose();
         };
 
-        string startRoute = NormalizeRoute(initialPage);
-        NavigateTo(startRoute);
+        NavigateTo(initialPage ?? "overview");
+        _ = CheckForUpdatesOnStartupAsync();
     }
-
-    public AppThemeMode CurrentThemeMode => currentThemeMode;
 
     public void SetThemeMode(AppThemeMode mode)
     {
         currentThemeMode = mode;
-        RootGrid.RequestedTheme = mode switch
-        {
-            AppThemeMode.Light => ElementTheme.Light,
-            AppThemeMode.Dark => ElementTheme.Dark,
-            _ => ElementTheme.Default
-        };
-        try { theme.ApplyTheme(mode); } catch { }
-        UpdateNativeTitleBarTheme();
-    }
-
-    private void ConfigureWindowChrome()
-    {
-        // Use the standard OS-managed title bar (ExtendsContentIntoTitleBar = false) for zero-lag
-        // native Win32 dragging, native Snap, and zero DWM top-border seam on Windows 10 & 11.
-        Title = "BackThread Settings";
-        ExtendsContentIntoTitleBar = false;
-
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        if (hwnd != nint.Zero)
-        {
-            uint dpi = GetDpiForWindow(hwnd);
-            double scale = dpi > 0 ? dpi / 96.0 : 1.0;
-            int width = (int)Math.Round(1060 * scale);
-            int height = (int)Math.Round(720 * scale);
-
-            var windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
-            var appWindow = AppWindow.GetFromWindowId(windowId);
-            var displayArea = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary);
-            if (displayArea is not null)
-            {
-                width = Math.Min(width, Math.Max(700, displayArea.WorkArea.Width - 60));
-                height = Math.Min(height, Math.Max(500, displayArea.WorkArea.Height - 60));
-            }
-            appWindow.Resize(new SizeInt32(width, height));
-        }
-
-        UpdateNativeTitleBarTheme();
-    }
-
-    private void UpdateNativeTitleBarTheme()
-    {
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        if (hwnd == nint.Zero)
-            return;
-
-        int useDark = RootGrid.ActualTheme == ElementTheme.Dark ? 1 : 0;
-        _ = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref useDark, sizeof(int));
+        theme.ApplyTheme(mode);
     }
 
     private void RegisterRoutes()
     {
-        routeFactories["overview"] = () => new OverviewPage(daemon, NavigateTo);
-        routeFactories["devices"] = () => new DevicesPairingPage(daemon);
-        routeFactories["connection"] = () => new ConnectionPage(daemon, NavigateTo);
-        routeFactories["audio"] = () => new AudioPage(daemon);
-        routeFactories["media"] = () => new MediaPipPage(daemon);
-        routeFactories["notifications"] = () => new NotificationsIntegrationsPage(daemon, notifications);
-        routeFactories["workers"] = () => new WorkersRulesPage(daemon);
-        routeFactories["advanced"] = () => new AdvancedPage(daemon, startup, diagnostics, () => currentThemeMode, SetThemeMode, Close);
-    }
-
-    private string NormalizeRoute(string? raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw))
-            return "overview";
-        string key = raw.Trim();
-        if (routeAliases.TryGetValue(key, out string? mapped))
-            key = mapped;
-        return routeFactories.ContainsKey(key) ? key : "overview";
+        navigation.RegisterRoute(new NavigationRouteDescriptor("overview", "Overview", "\uE80F", () => new OverviewPage(daemon, NavigateTo)));
+        navigation.RegisterRoute(new NavigationRouteDescriptor("devices", "Devices", "\uE8EA", () => new DevicesPairingPage(daemon)));
+        navigation.RegisterRoute(new NavigationRouteDescriptor("connection", "Connection", "\uE701", () => new ConnectionPage(daemon, NavigateTo)));
+        navigation.RegisterRoute(new NavigationRouteDescriptor("audio", "Audio", "\uE767", () => new AudioPage(daemon)));
+        navigation.RegisterRoute(new NavigationRouteDescriptor("media", "Media & PiP", "\uE768", () => new MediaPipPage(daemon)));
+        navigation.RegisterRoute(new NavigationRouteDescriptor("notifications", "Notifications", "\uEA8F", () => new NotificationsIntegrationsPage(daemon, notifications)));
+        navigation.RegisterRoute(new NavigationRouteDescriptor("workers", "Workers & Rules", "\uE90F", () => new WorkersRulesPage(daemon)));
+        navigation.RegisterRoute(new NavigationRouteDescriptor("advanced", "Advanced", "\uE713",
+            () => new AdvancedPage(daemon, startup, diagnostics, updater, () => currentThemeMode, SetThemeMode, Close),
+            IsFooterItem: true));
     }
 
     public void NavigateTo(string route)
     {
-        string normalized = NormalizeRoute(route);
-        if (!routeFactories.TryGetValue(normalized, out var factory))
-            return;
-
-        currentRoute = normalized;
-        PageHost.Content = factory();
-        SelectNavItem(normalized);
+        string key = string.IsNullOrWhiteSpace(route) ? "overview" : route.Trim();
+        if (routeAliases.TryGetValue(key, out string? mapped))
+            key = mapped;
+        if (!navigation.Navigate(key))
+            navigation.Navigate("overview");
     }
 
-    private void SelectNavItem(string route)
+    private async Task CheckForUpdatesOnStartupAsync()
     {
-        updatingSelection = true;
         try
         {
-            foreach (object item in NavView.MenuItems.Concat(NavView.FooterMenuItems))
+            await Task.Delay(1500).ConfigureAwait(false);
+            var result = await updater.CheckForUpdatesAsync().ConfigureAwait(false);
+            if (result.IsUpdateAvailable && result.LatestRelease is not null)
             {
-                if (item is NavigationViewItem navItem &&
-                    navItem.Tag is string tag &&
-                    string.Equals(tag, route, StringComparison.OrdinalIgnoreCase))
-                {
-                    NavView.SelectedItem = navItem;
-                    return;
-                }
+                await notifications.PublishAsync(new AppNotificationRequest(
+                    "Update available",
+                    $"BackThread v{result.LatestRelease.Version} is available. Open Advanced to download and install.",
+                    NotificationSeverity.Info,
+                    DeduplicationKey: "startup-update-" + result.LatestRelease.TagName)).ConfigureAwait(false);
             }
         }
-        finally
+        catch
         {
-            updatingSelection = false;
+            // Startup update check is strictly non-blocking and silent on offline errors.
         }
-    }
-
-    private void OnNavSelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
-    {
-        if (updatingSelection)
-            return;
-        if (args.SelectedItem is NavigationViewItem { Tag: string route } &&
-            !string.Equals(route, currentRoute, StringComparison.OrdinalIgnoreCase))
-        {
-            NavigateTo(route);
-        }
-    }
-
-    private void OnInAppNotification(object? sender, NotificationRecord record)
-    {
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            AppNotificationBar.Title = record.Title;
-            AppNotificationBar.Message = record.Body;
-            AppNotificationBar.Severity = record.Severity switch
-            {
-                NotificationSeverity.Success => InfoBarSeverity.Success,
-                NotificationSeverity.Warning => InfoBarSeverity.Warning,
-                NotificationSeverity.Error => InfoBarSeverity.Error,
-                _ => InfoBarSeverity.Informational
-            };
-            AppNotificationBar.IsOpen = true;
-        });
     }
 
     private void OnActivationCommand(string command)
@@ -219,10 +139,4 @@ public sealed partial class MainWindow : Window
             }
         });
     }
-
-    [DllImport("dwmapi.dll", PreserveSig = true)]
-    private static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int attrValue, int attrSize);
-
-    [DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(nint hwnd);
 }
