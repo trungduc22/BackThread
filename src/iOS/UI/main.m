@@ -75,15 +75,36 @@ static void BTStartupException(NSException *exception) { BTStartup(@"uncaught-ex
         [strong.agent start];
     };
 
-    if (key.length == 32) {
-        BTStartup(@"key-valid", nil);
+    BOOL hasUsbKey = (key.length == 32);
+    BOOL hasPairedWifi = (self.agent.wifiClient.pairedPCs.count > 0);
+    if (hasUsbKey || hasPairedWifi) {
+        BTStartup(hasUsbKey ? @"key-valid" : @"wifi-paired-valid", nil);
         [self.agent start];
+        if (!hasUsbKey && hasPairedWifi) {
+            [vc receive:@"connection" body:@{@"state": @"Reconnecting to paired PC over Wi-Fi…", @"route": @"Disconnected"}];
+        }
         BTStartup(@"listener-dispatched", nil);
     } else {
         [vc receive:@"connection" body:@{@"state": @"Scan QR or tap Setup to pair with PC"}];
         BTStartup(@"key-required", nil);
     }
     return YES;
+}
+
+- (void)applicationWillEnterForeground:(UIApplication *)application {
+    (void)application;
+    if (self.agent && self.agent.wifiClient.pairedPCs.count > 0) {
+        [self.agent start];
+        [self.agent triggerWifiReconnect];
+    }
+}
+
+- (void)applicationDidBecomeActive:(UIApplication *)application {
+    (void)application;
+    if (self.agent && self.agent.wifiClient.pairedPCs.count > 0) {
+        [self.agent start];
+        [self.agent triggerWifiReconnect];
+    }
 }
 
 - (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey, id> *)options {

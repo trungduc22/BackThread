@@ -23,6 +23,7 @@ public sealed class HostRuntime : IDisposable
     private readonly EventRouter events = new();
     private readonly NotificationCollector collector = new();
     private readonly IMultimediaAudioController endpointAudio;
+    private readonly VolumeSyncCoordinator volumeSync = new();
     private readonly ISystemTelemetryProvider telemetryProvider;
     private readonly IPerAppAudioMixer audioMixer;
     private readonly IGpuMonitor gpuMonitor;
@@ -126,6 +127,47 @@ public sealed class HostRuntime : IDisposable
             }
         };
         media.Changed += SignalMediaChanged;
+        var initialEp = endpointAudio.GetState();
+        volumeSync.SeedStartup(initialEp.Available ? initialEp.VolumeScalar : config.AudioGain, initialEp.Muted);
+        endpointAudio.EndpointVolumeChanged += OnWindowsEndpointVolumeChanged;
+        endpointAudio.StartObserving();
+    }
+
+    private void OnWindowsEndpointVolumeChanged(object? sender, EndpointVolumeSnapshot snap)
+    {
+        AudioOutputMode mode;
+        lock (stateGate) mode = audioOutputMode;
+        bool effectiveMuted = mode == AudioOutputMode.PhoneOnly ? false : snap.Muted;
+        var decision = volumeSync.ProcessUpdate(VolumeUpdateOrigin.Windows, snap.VolumeScalar, effectiveMuted);
+        if (!decision.Accepted)
+            return;
+
+        AudioControlChanged?.Invoke(CurrentAudioControlState());
+        if (!decision.ShouldPropagateToPeer || mode == AudioOutputMode.PcOnly)
+            return;
+
+        var conn = connection;
+        if (conn is null)
+            return;
+
+        float targetGain = decision.Muted ? 0f : decision.VolumeScalar;
+        lock (stateGate) phoneAppGain = targetGain;
+
+        DispatchBounded(async () =>
+        {
+            try
+            {
+                await conn.RequestAsync(LogicalChannel.Control, "audio.volume", new
+                {
+                    value = targetGain,
+                    muted = decision.Muted,
+                    revision = decision.Revision,
+                    origin = "pc"
+                }, CancellationToken.None).ConfigureAwait(false);
+                await PushAudioControlStateAsync(conn, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch { }
+        });
     }
 
     public event Action<string>? Log;
@@ -372,7 +414,8 @@ public sealed class HostRuntime : IDisposable
         foreach (string source in config.BlockedSources) events.BlockedSources.Add(source);
         try { await media.InitializeAsync(); } catch (Exception ex) { Log?.Invoke("Media unavailable: " + ex.Message); }
 
-        if (config.Lan.Enabled || config.Transport == "wifi")
+        bool hasTrustedDevices = Devices.List().Any(d => !d.Revoked);
+        if (config.Lan.Enabled || config.Transport is "wifi" or "auto" || hasTrustedDevices)
         {
             try { EnsureLanServerStarted(); }
             catch (Exception ex) { Log?.Invoke("Wi-Fi TLS listener unavailable: " + ex.Message); }
@@ -1202,6 +1245,9 @@ public sealed class HostRuntime : IDisposable
         {
             float val = m.Body.TryGetProperty("value", out var vEl) && vEl.ValueKind == JsonValueKind.Number ? (float)vEl.GetDouble() : float.NaN;
             string? layer = m.Body.TryGetProperty("layer", out var lEl) ? lEl.GetString() : null;
+            bool? muted = m.Body.TryGetProperty("muted", out var mEl) && (mEl.ValueKind == JsonValueKind.True || mEl.ValueKind == JsonValueKind.False) ? mEl.GetBoolean() : null;
+            long? revision = m.Body.TryGetProperty("revision", out var rEl) && rEl.ValueKind == JsonValueKind.Number ? rEl.GetInt64() : null;
+            string? origin = m.Body.TryGetProperty("origin", out var oEl) ? oEl.GetString() : null;
             var conn = connection;
             DispatchBounded(async () =>
             {
@@ -1212,6 +1258,23 @@ public sealed class HostRuntime : IDisposable
                         if (conn != null && !string.IsNullOrEmpty(m.Id))
                             await conn.SendAsync(f.Channel, Message.Create("error", new { error = "Volume must be between 0 and 1" }, replyTo: m.Id), ct);
                         return;
+                    }
+                    if (string.Equals(origin, "phone", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var decision = volumeSync.ProcessUpdate(VolumeUpdateOrigin.Phone, val, muted ?? volumeSync.Muted, revision);
+                        if (!decision.Accepted)
+                        {
+                            if (conn != null && !string.IsNullOrEmpty(m.Id))
+                                await conn.SendAsync(f.Channel, Message.Create("ok", CurrentAudioControlState(), replyTo: m.Id), ct);
+                            return;
+                        }
+                        if (muted.HasValue)
+                        {
+                            AudioOutputMode curMode;
+                            lock (stateGate) curMode = audioOutputMode;
+                            if (curMode != AudioOutputMode.PhoneOnly)
+                                endpointAudio.SetMuted(muted.Value);
+                        }
                     }
                     var ac = await SetVolumeAsync(val, layer, ct);
                     if (conn != null && !string.IsNullOrEmpty(m.Id))

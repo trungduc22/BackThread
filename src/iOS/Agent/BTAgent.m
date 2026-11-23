@@ -3,8 +3,10 @@
 #import "../Transport/BTWifiClient.h"
 #import "../Worker/BTWorkerEngine.h"
 #import "../../Shared/Protocol/bt_wire.h"
+#import <AVFoundation/AVFoundation.h>
 #import <CommonCrypto/CommonHMAC.h>
 #import <CommonCrypto/CommonDigest.h>
+#import <Network/Network.h>
 #import <Security/Security.h>
 #import <sys/socket.h>
 #import <netinet/in.h>
@@ -92,6 +94,8 @@ static BOOL jsonDepth(id value, unsigned depth) {
     uint64_t _audioPackets, _audioBytes, _audioGaps;
     dispatch_queue_t _network, _wifiNetwork, _worker, _commands, _fileIO, _bufferedIO;
     dispatch_semaphore_t _commandSlots, _fileSlots, _wifiWakeSem;
+    nw_path_monitor_t _pathMonitor;
+    dispatch_queue_t _pathQueue;
     NSMutableSet *_committing;
     NSString *_activeBufferedStreamId;
     NSMutableDictionary *_jobs, *_jobSpecs;
@@ -102,6 +106,11 @@ static BOOL jsonDepth(id value, unsigned depth) {
     NSUInteger _eventsInWindow;
     int _lastBatteryLevel;
     BOOL _lastBatteryCharging;
+    BOOL _observingOutputVolume;
+    int64_t _volumeRevision;
+    float _lastObservedVolume;
+    NSTimeInterval _lastPcVolumeTimestamp;
+    NSTimeInterval _lastPhoneVolumeSentTimestamp;
 }
 
 - (instancetype)initWithKey:(NSData *)key storage:(NSString *)storage {
@@ -301,9 +310,92 @@ static BOOL jsonDepth(id value, unsigned depth) {
     _stopping = NO;
     [_tx unlock];
 
+    [self startPathMonitor];
+    [self startOutputVolumeObserver];
     [_wifiClient startDiscovery];
     [self startUsbLoop];
     [self startWifiLoop];
+}
+
+static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
+
+- (void)startOutputVolumeObserver {
+    if (_observingOutputVolume) return;
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    _lastObservedVolume = session.outputVolume;
+    @try {
+        [session addObserver:self forKeyPath:@"outputVolume" options:NSKeyValueObservingOptionNew context:BTOutputVolumeKvoContext];
+        _observingOutputVolume = YES;
+    } @catch (NSException *ignored) {
+        (void)ignored;
+    }
+}
+
+- (void)stopOutputVolumeObserver {
+    if (!_observingOutputVolume) return;
+    @try {
+        [[AVAudioSession sharedInstance] removeObserver:self forKeyPath:@"outputVolume" context:BTOutputVolumeKvoContext];
+    } @catch (NSException *ignored) {
+        (void)ignored;
+    }
+    _observingOutputVolume = NO;
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary<NSKeyValueChangeKey,id> *)change context:(void *)context {
+    if (context != BTOutputVolumeKvoContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    if (![keyPath isEqualToString:@"outputVolume"]) return;
+    NSNumber *num = change[NSKeyValueChangeNewKey];
+    if (![num isKindOfClass:NSNumber.class]) return;
+    float vol = fmaxf(0.0f, fminf(1.0f, num.floatValue));
+    NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
+
+    // Deduplicate and suppress echoes from PC-originated volume updates or rapid bursts (<40ms).
+    if (fabsf(vol - _lastObservedVolume) < 0.005f) return;
+    if ((now - _lastPcVolumeTimestamp) < 0.25) return;
+    if ((now - _lastPhoneVolumeSentTimestamp) < 0.04) return;
+
+    // Respect independent iPhone media playback when BackThread audio is not active.
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    [_audioControlLock lock];
+    BOOL btAudioActive = _audioOn;
+    [_audioControlLock unlock];
+    if (session.otherAudioPlaying && !btAudioActive) return;
+
+    _lastObservedVolume = vol;
+    _lastPhoneVolumeSentTimestamp = now;
+    _volumeRevision++;
+    [self sendControlMessage:@"audio.volume.set" body:@{
+        @"value": @(vol),
+        @"muted": @(vol <= 0.001f),
+        @"layer": @"pc",
+        @"origin": @"phone",
+        @"revision": @(_volumeRevision)
+    } channel:1];
+}
+
+- (void)dealloc {
+    [self stopOutputVolumeObserver];
+}
+
+- (void)startPathMonitor {
+    if (_pathMonitor) return;
+    _pathQueue = dispatch_queue_create("app.backthread.wifi.path", DISPATCH_QUEUE_SERIAL);
+    nw_path_monitor_t monitor = nw_path_monitor_create();
+    if (!monitor) return;
+    _pathMonitor = monitor;
+    __weak typeof(self) weakSelf = self;
+    nw_path_monitor_set_queue(monitor, _pathQueue);
+    nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
+        BTAgent *strong = weakSelf;
+        if (!strong || strong->_stopping) return;
+        if (nw_path_get_status(path) == nw_path_status_satisfied) {
+            [strong triggerWifiReconnect];
+        }
+    });
+    nw_path_monitor_start(monitor);
 }
 
 - (void)startUsbLoop {
@@ -317,8 +409,7 @@ static BOOL jsonDepth(id value, unsigned depth) {
             if (fd < 0) {
                 int code = errno;
                 [self networkPhase:@"socket-failed" error:code];
-                [self->_tx lock]; self->_started = NO; [self->_tx unlock];
-                [self notify:@"connection" body:@{@"state": [NSString stringWithFormat:@"USB socket failed (%d)", code], @"route": @"Disconnected"}];
+                [self notify:@"connection" body:@{@"state": [NSString stringWithFormat:@"USB socket failed (%d); Wi-Fi remains active", code], @"route": @"Disconnected"}];
                 return;
             }
             [self->_tx lock]; self->_listener = fd; [self->_tx unlock];
@@ -332,8 +423,8 @@ static BOOL jsonDepth(id value, unsigned depth) {
             if (bind(fd, (struct sockaddr *)&address, sizeof(address)) || listen(fd, 2)) {
                 int code = errno;
                 [self networkPhase:@"listen-failed" error:code];
-                [self->_tx lock]; self->_listener = -1; self->_started = NO; close(fd); [self->_tx unlock];
-                [self notify:@"connection" body:@{@"state": [NSString stringWithFormat:@"Cannot listen on USB port 23451 (%d)", code], @"route": @"Disconnected"}];
+                [self->_tx lock]; self->_listener = -1; close(fd); [self->_tx unlock];
+                [self notify:@"connection" body:@{@"state": [NSString stringWithFormat:@"USB port 23451 busy (%d); Wi-Fi remains active", code], @"route": @"Disconnected"}];
                 return;
             }
             [self networkPhase:@"listening" error:0];
@@ -457,6 +548,7 @@ static BOOL jsonDepth(id value, unsigned depth) {
                     memset(self->_sequences, 0, sizeof(self->_sequences));
                     [self->_tx unlock];
 
+                    BOOL authRejected = NO;
                     @try {
                         if ([self authenticateFd:-1 wifiStream:stream key:pcKey]) {
                             established = YES;
@@ -464,6 +556,8 @@ static BOOL jsonDepth(id value, unsigned depth) {
                             NSString *stateText = [NSString stringWithFormat:@"Connected by Wi-Fi (%@)", pc.pcName ?: stream.remoteHost];
                             [self notify:@"connection" body:@{@"state": stateText, @"route": @"Wi-Fi", @"host": stream.remoteHost ?: @"", @"pcName": pc.pcName ?: @""}];
                             [self sessionWithFd:-1 wifiStream:stream route:@"Wi-Fi"];
+                        } else {
+                            authRejected = YES;
                         }
                     } @catch (NSException *exception) {
                         [self notify:@"error" body:@{@"error": exception.reason ?: @"Wi-Fi protocol error"}];
@@ -482,7 +576,9 @@ static BOOL jsonDepth(id value, unsigned depth) {
                     }
                     [self->_tx unlock];
 
-                    if (notifyDrop) {
+                    if (authRejected && !established) {
+                        [self notify:@"connection" body:@{@"state": @"Wi-Fi authentication rejected — re-pair with PC", @"route": @"Disconnected"}];
+                    } else if (notifyDrop) {
                         [self->_audioControlLock lock]; self->_audioOn = NO; [self->_audioControlLock unlock];
                         [self->_audio stop];
                         [self notify:@"connection" body:@{@"state": @"Disconnected — reconnecting Wi-Fi", @"route": @"Disconnected"}];
@@ -493,7 +589,9 @@ static BOOL jsonDepth(id value, unsigned depth) {
                 if (!self->_stopping) {
                     int delay = established ? 2 : backoffSec;
                     if (!established && backoffSec < 15) backoffSec = MIN(15, backoffSec * 2);
-                    dispatch_semaphore_wait(self->_wifiWakeSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)));
+                    uint32_t jitterMs = arc4random_uniform(750);
+                    int64_t waitNs = (int64_t)delay * NSEC_PER_SEC + (int64_t)jitterMs * NSEC_PER_MSEC;
+                    dispatch_semaphore_wait(self->_wifiWakeSem, dispatch_time(DISPATCH_TIME_NOW, waitNs));
                 }
             }
         }
@@ -502,6 +600,11 @@ static BOOL jsonDepth(id value, unsigned depth) {
 
 - (void)stop {
     _stopping = YES;
+    [self stopOutputVolumeObserver];
+    if (_pathMonitor) {
+        nw_path_monitor_cancel(_pathMonitor);
+        _pathMonitor = nil;
+    }
     [_wifiClient stopDiscovery];
     BTTlsStream *wifi = nil;
     [_tx lock];
@@ -811,8 +914,20 @@ static BOOL jsonDepth(id value, unsigned depth) {
             }
             else if ([type isEqual:@"audio.volume"]) {
                 NSError *error = nil;
-                if (![b[@"value"] isKindOfClass:NSNumber.class] || ![_audio setVolume:[b[@"value"] floatValue] error:&error]) [self fail:error.localizedDescription ?: @"Invalid audio volume" message:m channel:h.channel];
-                else [self send:@"ok" body:@{@"value": b[@"value"]} reply:rid channel:h.channel];
+                BOOL muted = [b[@"muted"] isKindOfClass:NSNumber.class] && [b[@"muted"] boolValue];
+                if ([b[@"revision"] isKindOfClass:NSNumber.class]) {
+                    int64_t rev = [b[@"revision"] longLongValue];
+                    if (rev > _volumeRevision) _volumeRevision = rev;
+                }
+                _lastPcVolumeTimestamp = [NSProcessInfo processInfo].systemUptime;
+                float requested = [b[@"value"] isKindOfClass:NSNumber.class] ? [b[@"value"] floatValue] : -1.0f;
+                float effectiveGain = muted ? 0.0f : requested;
+                if (requested < 0.0f || ![_audio setVolume:effectiveGain error:&error]) {
+                    [self fail:error.localizedDescription ?: @"Invalid audio volume" message:m channel:h.channel];
+                } else {
+                    [self send:@"ok" body:@{@"value": @(effectiveGain), @"muted": @(muted), @"scope": @"app-gain"} reply:rid channel:h.channel];
+                    [self notify:@"audio.volume" body:@{@"value": @(effectiveGain), @"muted": @(muted), @"scope": @"app-gain"}];
+                }
             }
             else if ([type isEqual:@"audio.control.state"]) {
                 NSString *mode = [b[@"mode"] isKindOfClass:NSString.class] ? b[@"mode"] : @"Both";

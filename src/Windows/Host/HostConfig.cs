@@ -9,7 +9,7 @@ public sealed record AuthorizedAction(string Id, string Title, string Kind, stri
 
 public sealed record LanConfig
 {
-    public bool Enabled { get; init; }
+    public bool Enabled { get; init; } = true;
     public int Port { get; init; } = 23453;
     public string BindAddress { get; init; } = "0.0.0.0";
     public string? CertificatePath { get; init; }
@@ -22,7 +22,7 @@ public sealed record HostConfig
 {
     public string KeyFile { get; init; } = "config/session.key";
     /// <summary>auto | usb | wifi | localhost</summary>
-    public string Transport { get; init; } = "usb";
+    public string Transport { get; init; } = "auto";
     public int DevicePort { get; init; } = 23451;
     public string? DeviceSerial { get; init; }
     public int ApiPort { get; init; } = 23452;
