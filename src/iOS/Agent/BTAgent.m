@@ -74,6 +74,67 @@ static BOOL jsonDepth(id value, unsigned depth) {
     return YES;
 }
 
+@interface BTPeerLink : NSObject {
+@public
+    int fd;
+    unsigned slot;
+    uint32_t sequences[8], previousAudio;
+    uint64_t localGeneration, generation, audioPackets, audioBytes, audioGaps;
+    BOOL ready, multi, audioOn, muted, volumeMuted;
+    NSUInteger packetBytes;
+    float gain, volume;
+}
+@property(nonatomic, strong) BTTlsStream *stream;
+@property(nonatomic, strong) NSLock *writeLock;
+@property(nonatomic, strong) dispatch_queue_t reader;
+@property(nonatomic, strong) dispatch_queue_t statusQueue;
+@property(nonatomic, strong) dispatch_semaphore_t statusSlot;
+@property(nonatomic, copy) NSData *sessionKey;
+@property(nonatomic, copy) NSString *route;
+@property(nonatomic, copy) NSString *pairedId;
+@property(nonatomic, copy) NSString *pcId;
+@property(nonatomic, copy) NSString *peerId;
+@property(nonatomic, copy) NSString *outputMode;
+@property(atomic) BOOL closed;
+@end
+
+@implementation BTPeerLink
+- (instancetype)init {
+    if ((self = [super init])) {
+        fd = -1;
+        _writeLock = [NSLock new];
+        _reader = dispatch_queue_create("app.backthread.peer.reader", DISPATCH_QUEUE_SERIAL);
+        _statusQueue = dispatch_queue_create("app.backthread.peer.status", DISPATCH_QUEUE_SERIAL);
+        _statusSlot = dispatch_semaphore_create(1);
+        _outputMode = @"Both";
+        gain = volume = 1.0f;
+    }
+    return self;
+}
+@end
+
+static BOOL BTNumber(id value) {
+    return [value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID();
+}
+
+static BOOL BTBoolean(id value) {
+    return [value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID();
+}
+
+static BOOL BTIdentifier(id value) {
+    return [value isKindOfClass:NSString.class] && [value length] > 0 && [value length] <= 160;
+}
+
+static BOOL BTGeneration(id value, uint64_t *generation) {
+    if (!BTNumber(value)) return NO;
+    const char *type = [value objCType];
+    if (type == NULL || strchr("fd", type[0]) != NULL) return NO;
+    int64_t signedValue = [value longLongValue];
+    if (signedValue <= 0) return NO;
+    *generation = (uint64_t)signedValue;
+    return YES;
+}
+
 @implementation BTAgent {
     NSData *_key;
     NSString *_root;
@@ -81,18 +142,13 @@ static BOOL jsonDepth(id value, unsigned depth) {
     NSString *_deviceId;
     BTAudioReceiver *_audio;
     BTWifiClient *_wifiClient;
-    int _listener, _client;
-    BTTlsStream *_wifiStream;
-    BOOL _usbActive;
-    NSString *_activeRoute;
+    int _listener;
+    NSMutableArray *_links;
+    dispatch_group_t _networkGroup;
     atomic_bool _stopping;
-    BOOL _audioOn, _nativePlaybackActive, _authenticated, _started;
-    NSString *_audioOutputMode;
-    uint64_t _generation;
-    NSLock *_tx;
-    NSLock *_audioControlLock;
-    uint32_t _sequences[8], _previousAudio;
-    uint64_t _audioPackets, _audioBytes, _audioGaps;
+    BOOL _nativePlaybackActive, _started;
+    uint64_t _nextLink;
+    NSLock *_tx, *_audioControlLock;
     dispatch_queue_t _network, _wifiNetwork, _worker, _commands, _fileIO, _bufferedIO;
     dispatch_semaphore_t _commandSlots, _fileSlots, _wifiWakeSem;
     nw_path_monitor_t _pathMonitor;
@@ -125,15 +181,15 @@ static BOOL jsonDepth(id value, unsigned depth) {
             _configDir = _root;
         }
         _listener = -1;
-        _client = -1;
-        _activeRoute = @"Disconnected";
+        _links = [NSMutableArray arrayWithCapacity:BT_MAX_PEERS];
+        for (unsigned i = 0; i < BT_MAX_PEERS; ++i) [_links addObject:NSNull.null];
+        _networkGroup = dispatch_group_create();
         _lastBatteryLevel = -1;
         _lastBatteryCharging = NO;
         self.deviceName = [NSProcessInfo processInfo].hostName ?: @"iPhone";
         atomic_init(&_stopping, NO);
         _tx = [NSLock new];
         _audioControlLock = [NSLock new];
-        _audioOutputMode = @"Both";
         _audio = [BTAudioReceiver new];
         _wifiClient = [[BTWifiClient alloc] initWithStorageDirectory:_configDir];
         _wifiWakeSem = dispatch_semaphore_create(0);
@@ -181,24 +237,46 @@ static BOOL jsonDepth(id value, unsigned depth) {
 
 - (BTAudioReceiver *)audio { return _audio; }
 - (BTWifiClient *)wifiClient { return _wifiClient; }
-- (NSString *)activeRoute {
+- (NSArray<BTPeerLink *> *)readyPeersLocked {
+    NSMutableArray<BTPeerLink *> *readyPeers = [NSMutableArray new];
+    for (id candidate in _links) {
+        if (candidate == NSNull.null) continue;
+        BTPeerLink *link = candidate;
+        if (link->ready && !link.closed) [readyPeers addObject:link];
+    }
+    return readyPeers;
+}
+
+- (BTPeerLink *)selectedPeer {
     [_tx lock];
-    NSString *r = [_activeRoute copy];
+    BTPeerLink *selected = nil;
+    for (BTPeerLink *link in [self readyPeersLocked])
+        if (!selected || link->localGeneration < selected->localGeneration) selected = link;
     [_tx unlock];
-    return r ?: @"Disconnected";
+    return selected;
+}
+
+- (NSString *)activeRoute {
+    return [self selectedPeer].route ?: @"Disconnected";
+}
+
+- (void)interruptPeer:(BTPeerLink *)link {
+    @synchronized(link) {
+        if (link.closed) return;
+        link.closed = YES;
+        if (link->fd >= 0) shutdown(link->fd, SHUT_RDWR);
+        [link.stream close];
+    }
 }
 
 - (void)updateKey:(NSData *)key {
     if (key.length != 32) return;
-    BTTlsStream *oldWifi = nil;
-    int oldClient = -1;
     [_tx lock];
     _key = [key copy];
-    oldClient = _client;
-    oldWifi = _wifiStream;
+    NSArray *links = [_links copy];
     [_tx unlock];
-    if (oldClient >= 0) shutdown(oldClient, SHUT_RDWR);
-    if (oldWifi) [oldWifi close];
+    for (id candidate in links)
+        if (candidate != NSNull.null && [[candidate route] isEqual:@"USB"]) [self interruptPeer:candidate];
     [self triggerWifiReconnect];
 }
 
@@ -207,12 +285,10 @@ static BOOL jsonDepth(id value, unsigned depth) {
 }
 
 - (void)setNativePlaybackActive:(BOOL)active {
-    BOOL shouldStop = NO;
     [_audioControlLock lock];
     _nativePlaybackActive = active;
-    if (active && _audioOn) { _audioOn = NO; shouldStop = YES; }
+    [_audio setSuspended:active];
     [_audioControlLock unlock];
-    if (shouldStop) [_audio stop];
 }
 
 - (void)networkPhase:(NSString *)phase error:(int)code {
@@ -228,40 +304,35 @@ static BOOL jsonDepth(id value, unsigned depth) {
     if (callback) dispatch_async(dispatch_get_main_queue(), ^{ callback(type, body); });
 }
 
-- (BOOL)writeRawLocked:(const void *)bytes length:(size_t)length {
-    if (_client >= 0) return exact(_client, (void *)bytes, length, YES);
-    if (_wifiStream != nil && !_wifiStream.closed) return [_wifiStream writeBytes:bytes length:length timeout:4.0];
-    return NO;
+- (BOOL)writeFrame:(NSData *)data channel:(uint16_t)channel peer:(BTPeerLink *)peer {
+    if (!peer || channel >= 8) return NO;
+    [peer.writeLock lock];
+    BOOL ok = NO;
+    if (!peer.closed && !_stopping) {
+        uint8_t header[BT_HEADER_SIZE];
+        BTHeader h = {(uint32_t)data.length, channel, ++peer->sequences[channel], 0};
+        if (bt_header_encode(header, &h) == 0) {
+            if (peer->fd >= 0) {
+                ok = exact(peer->fd, header, sizeof(header), YES) &&
+                     exact(peer->fd, (void *)data.bytes, data.length, YES);
+            } else {
+                ok = [peer.stream writeBytes:header length:sizeof(header) timeout:4.0] &&
+                     [peer.stream writeBytes:data.bytes length:data.length timeout:4.0];
+            }
+        }
+        if (!ok) [self interruptPeer:peer];
+    }
+    [peer.writeLock unlock];
+    return ok;
 }
 
-- (void)abortActiveLinkLocked {
-    if (_client >= 0) shutdown(_client, SHUT_RDWR);
-    if (_wifiStream != nil) [_wifiStream close];
-}
-
-- (BOOL)send:(NSString *)type body:(NSDictionary *)body reply:(id)reply channel:(uint16_t)channel {
-    return [self send:type body:body reply:reply channel:channel generation:0];
-}
-
-- (BOOL)send:(NSString *)type body:(NSDictionary *)body reply:(id)reply channel:(uint16_t)channel generation:(uint64_t)generation {
+- (BOOL)send:(NSString *)type body:(NSDictionary *)body reply:(id)reply channel:(uint16_t)channel peer:(BTPeerLink *)peer {
     NSMutableDictionary *m = [@{@"type": type, @"body": body ?: @{}} mutableCopy];
     if ([reply isKindOfClass:NSString.class]) m[@"replyTo"] = reply;
-    if ([type isEqual:@"media.command"] || [type isEqual:@"action.invoke"] || [type isEqual:@"deck.invoke"] || [type isEqual:@"deck.profile.set"] || [type isEqual:@"deck.snapshot.get"] || [type isEqual:@"job.cancel"] || [type isEqual:@"audio.output.set"] || [type isEqual:@"audio.volume.set"] || [type isEqual:@"audio.control.get"]) {
+    if ([type isEqual:@"media.command"] || [type isEqual:@"action.invoke"] || [type isEqual:@"deck.invoke"] || [type isEqual:@"deck.profile.set"] || [type isEqual:@"deck.snapshot.get"] || [type isEqual:@"job.cancel"] || [type isEqual:@"audio.output.set"] || [type isEqual:@"audio.volume.set"] || [type isEqual:@"audio.control.get"])
         m[@"id"] = [[[NSUUID UUID] UUIDString] lowercaseString];
-    }
     NSData *data = [NSJSONSerialization dataWithJSONObject:m options:0 error:nil];
-    if (!data || data.length > 65536) return NO;
-    [_tx lock];
-    if ((generation && generation != _generation) || (!_authenticated && ![type hasPrefix:@"auth."])) {
-        [_tx unlock];
-        return NO;
-    }
-    uint8_t header[BT_HEADER_SIZE];
-    BTHeader h = {(uint32_t)data.length, channel, ++_sequences[channel], 0};
-    BOOL ok = bt_header_encode(header, &h) == 0 && [self writeRawLocked:header length:sizeof(header)] && [self writeRawLocked:data.bytes length:data.length];
-    if (!ok) [self abortActiveLinkLocked];
-    [_tx unlock];
-    return ok;
+    return data && data.length <= 65536 && [self writeFrame:data channel:channel peer:peer];
 }
 
 - (NSDictionary *)readFromFd:(int)fd wifiStream:(BTTlsStream *)wifiStream header:(BTHeader *)h payload:(NSData **)payload timeout:(NSTimeInterval)timeout {
@@ -281,7 +352,8 @@ static BOOL jsonDepth(id value, unsigned depth) {
     return m;
 }
 
-- (BOOL)authenticateFd:(int)fd wifiStream:(BTTlsStream *)wifiStream key:(NSData *)activeKey {
+- (BOOL)authenticatePeer:(BTPeerLink *)peer {
+    NSData *activeKey = peer.sessionKey;
     if (activeKey.length != 32) return NO;
     uint8_t random[32];
     if (SecRandomCopyBytes(kSecRandomDefault, sizeof(random), random) != errSecSuccess) return NO;
@@ -291,17 +363,14 @@ static BOOL jsonDepth(id value, unsigned depth) {
         @"deviceId": _deviceId ?: @"iphone",
         @"deviceName": self.deviceName ?: @"iPhone"
     };
-    if (![self send:@"auth.challenge" body:challengeBody reply:nil channel:1]) return NO;
+    if (![self send:@"auth.challenge" body:challengeBody reply:nil channel:1 peer:peer]) return NO;
     BTHeader h;
-    NSDictionary *m = [self readFromFd:fd wifiStream:wifiStream header:&h payload:nil timeout:8.0];
+    NSDictionary *m = [self readFromFd:peer->fd wifiStream:peer.stream header:&h payload:NULL timeout:8.0];
     if (!m) return NO;
     NSDictionary *b = m[@"body"];
     if (h.channel != 1 || ![m[@"type"] isEqual:@"auth.response"] || !hexString(b[@"clientNonce"], 64) || !constantEqual(b[@"proof"], proof(activeKey, @"host", server, b[@"clientNonce"]))) return NO;
-    BOOL ok = [self send:@"auth.ok" body:@{@"proof": proof(activeKey, @"agent", server, b[@"clientNonce"]), @"protocol": @1} reply:nil channel:1];
-    [_tx lock];
-    _authenticated = ok;
-    [_tx unlock];
-    return ok;
+    return [self send:@"auth.ok" body:@{@"proof": proof(activeKey, @"agent", server, b[@"clientNonce"]),
+        @"protocol": @1} reply:nil channel:1 peer:peer];
 }
 
 - (void)start {
@@ -314,8 +383,13 @@ static BOOL jsonDepth(id value, unsigned depth) {
     [self startPathMonitor];
     [self startOutputVolumeObserver];
     [_wifiClient startDiscovery];
-    [self startUsbLoop];
-    [self startWifiLoop];
+    dispatch_group_async(_networkGroup, _network, ^{ [self runUsbLoop]; });
+    dispatch_group_async(_networkGroup, _wifiNetwork, ^{ [self runWifiLoop]; });
+    dispatch_group_notify(_networkGroup, _network, ^{
+        [self->_tx lock];
+        self->_started = NO;
+        [self->_tx unlock];
+    });
 }
 
 static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
@@ -323,7 +397,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
 - (void)startOutputVolumeObserver {
     if (_observingOutputVolume) return;
     AVAudioSession *session = [AVAudioSession sharedInstance];
-    _lastObservedVolume = session.outputVolume;
+    @synchronized(self) { _lastObservedVolume = session.outputVolume; }
     @try {
         [session addObserver:self forKeyPath:@"outputVolume" options:NSKeyValueObservingOptionNew context:BTOutputVolumeKvoContext];
         _observingOutputVolume = YES;
@@ -354,26 +428,21 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
     NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
 
     // Deduplicate and suppress echoes from PC-originated volume updates or rapid bursts (<40ms).
-    if (fabsf(vol - _lastObservedVolume) < 0.005f) return;
-    if ((now - _lastPcVolumeTimestamp) < 0.25) return;
-    if ((now - _lastPhoneVolumeSentTimestamp) < 0.04) return;
-
-    // Respect independent iPhone media playback when BackThread audio is not active.
-    AVAudioSession *session = [AVAudioSession sharedInstance];
-    [_audioControlLock lock];
-    BOOL btAudioActive = _audioOn;
-    [_audioControlLock unlock];
-    if (session.otherAudioPlaying && !btAudioActive) return;
-
-    _lastObservedVolume = vol;
-    _lastPhoneVolumeSentTimestamp = now;
-    _volumeRevision++;
+    int64_t revision;
+    @synchronized(self) {
+        if (fabsf(vol - _lastObservedVolume) < 0.005f ||
+            (now - _lastPcVolumeTimestamp) < 0.25 || (now - _lastPhoneVolumeSentTimestamp) < 0.04) return;
+        if ([AVAudioSession sharedInstance].otherAudioPlaying && !_audio.running) return;
+        _lastObservedVolume = vol;
+        _lastPhoneVolumeSentTimestamp = now;
+        revision = ++_volumeRevision;
+    }
     [self sendControlMessage:@"audio.volume.set" body:@{
         @"value": @(vol),
         @"muted": @(vol <= 0.001f),
         @"layer": @"pc",
         @"origin": @"phone",
-        @"revision": @(_volumeRevision)
+        @"revision": @(revision)
     } channel:1];
 }
 
@@ -399,224 +468,191 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
     nw_path_monitor_start(monitor);
 }
 
-- (void)startUsbLoop {
-    dispatch_async(_network, ^{
-        @autoreleasepool {
-            if (self->_stopping) {
-                [self->_tx lock]; self->_started = NO; [self->_tx unlock];
-                return;
-            }
-            int fd = socket(AF_INET, SOCK_STREAM, 0);
-            if (fd < 0) {
-                int code = errno;
-                [self networkPhase:@"socket-failed" error:code];
-                [self notify:@"connection" body:@{@"state": [NSString stringWithFormat:@"USB socket failed (%d); Wi-Fi remains active", code], @"route": @"Disconnected"}];
-                return;
-            }
-            [self->_tx lock]; self->_listener = fd; [self->_tx unlock];
-            int yes = 1;
-            setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-            struct sockaddr_in address = {0};
-            address.sin_len = sizeof(address);
-            address.sin_family = AF_INET;
-            address.sin_port = htons(23451);
-            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            if (bind(fd, (struct sockaddr *)&address, sizeof(address)) || listen(fd, 2)) {
-                int code = errno;
-                [self networkPhase:@"listen-failed" error:code];
-                [self->_tx lock]; self->_listener = -1; close(fd); [self->_tx unlock];
-                [self notify:@"connection" body:@{@"state": [NSString stringWithFormat:@"USB port 23451 busy (%d); Wi-Fi remains active", code], @"route": @"Disconnected"}];
-                return;
-            }
-            [self networkPhase:@"listening" error:0];
-            [self notify:@"connection" body:@{@"state": @"Waiting for USB or Wi-Fi host", @"route": @"Disconnected"}];
-
-            while (!self->_stopping) {
-                int client = accept(fd, NULL, NULL);
-                if (client < 0) {
-                    int code = errno;
-                    if (code == EINTR) continue;
-                    if (!self->_stopping) {
-                        [self networkPhase:@"accept-failed" error:code];
-                        [self notify:@"connection" body:@{@"state": [NSString stringWithFormat:@"USB listener stopped (%d); reopen BackThread", code], @"route": @"Disconnected"}];
-                    }
-                    break;
-                }
-                struct timeval timeout = {5, 0}, sendTimeout = {3, 0};
-                setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-                setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, sizeof(sendTimeout));
-                setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
-                setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
-
-                // USB ALWAYS wins: immediately preempt any active Wi-Fi TLS session.
-                BTTlsStream *preemptedWifi = nil;
-                NSData *activeKey = nil;
-                [self->_tx lock];
-                self->_usbActive = YES;
-                preemptedWifi = self->_wifiStream;
-                self->_wifiStream = nil;
-                self->_client = client;
-                self->_authenticated = NO;
-                self->_generation++;
-                self->_activeRoute = @"USB";
-                activeKey = [self->_key copy];
-                memset(self->_sequences, 0, sizeof(self->_sequences));
-                [self->_tx unlock];
-                if (preemptedWifi) [preemptedWifi close];
-
-                @try {
-                    if ([self authenticateFd:client wifiStream:nil key:activeKey]) {
-                        timeout.tv_sec = 12;
-                        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-                        [self notify:@"connection" body:@{@"state": @"Connected by USB", @"route": @"USB"}];
-                        [self sessionWithFd:client wifiStream:nil route:@"USB"];
-                    }
-                } @catch (NSException *exception) {
-                    [self notify:@"error" body:@{@"error": exception.reason ?: @"Protocol error"}];
-                }
-
-                [self->_tx lock];
-                if (self->_client == client) {
-                    self->_client = -1;
-                    self->_authenticated = NO;
-                    self->_activeRoute = @"Disconnected";
-                }
-                self->_usbActive = NO;
-                shutdown(client, SHUT_RDWR);
-                close(client);
-                [self->_tx unlock];
-
-                [self->_audioControlLock lock]; self->_audioOn = NO; [self->_audioControlLock unlock];
-                [self->_audio stop];
-                [self notify:@"connection" body:@{@"state": @"Disconnected — waiting for host", @"route": @"Disconnected"}];
-                // Wake Wi-Fi failover immediately when USB unplugs!
-                [self triggerWifiReconnect];
-            }
-            [self->_tx lock];
-            if (self->_listener == fd) { close(fd); self->_listener = -1; }
-            self->_started = NO;
-            [self->_tx unlock];
+- (BTPeerLink *)reservePeerWithRoute:(NSString *)route pairedId:(NSString *)pairedId key:(NSData *)key socket:(int)fd {
+    if (key.length != 32) return nil;
+    [_tx lock];
+    @try {
+        if (_stopping) return nil;
+        for (id candidate in _links) {
+            if (candidate != NSNull.null && pairedId && [[candidate pairedId] isEqual:pairedId]) return nil;
         }
-    });
+        NSUInteger index = [_links indexOfObject:NSNull.null];
+        if (index == NSNotFound) return nil;
+        BTPeerLink *peer = [BTPeerLink new];
+        peer->slot = (unsigned)index;
+        peer->localGeneration = ++_nextLink;
+        peer->fd = fd;
+        peer.route = route;
+        peer.pairedId = pairedId;
+        peer.sessionKey = key;
+        _links[index] = peer;
+        dispatch_group_enter(_networkGroup);
+        return peer;
+    } @finally { [_tx unlock]; }
 }
 
-- (void)startWifiLoop {
-    dispatch_async(_wifiNetwork, ^{
-        int backoffSec = 2;
-        while (!self->_stopping) {
-            @autoreleasepool {
-                [self->_tx lock];
-                BOOL usbBusy = self->_usbActive || self->_client >= 0;
-                [self->_tx unlock];
+- (NSArray *)describePeers:(NSArray<BTPeerLink *> *)peers {
+    NSMutableArray *names = [NSMutableArray arrayWithCapacity:peers.count];
+    for (BTPeerLink *peer in peers) {
+        [names addObject:@{@"pcId": peer.pcId ?: peer.pairedId ?: @"legacy",
+            @"peerId": peer.peerId ?: [NSString stringWithFormat:@"legacy-%llu", (unsigned long long)peer->localGeneration],
+            @"route": peer.route}];
+    }
+    return names;
+}
 
-                NSArray<BTPairedPC *> *pcs = [self->_wifiClient pairedPCs];
-                if (usbBusy || pcs.count == 0) {
-                    dispatch_semaphore_wait(self->_wifiWakeSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)));
-                    backoffSec = 2;
-                    continue;
+- (void)broadcastPeerStatus {
+    [_tx lock];
+    NSArray<BTPeerLink *> *ready = [self readyPeersLocked];
+    NSArray *names = [self describePeers:ready];
+    [_audio setConnectedPeerCount:(unsigned)ready.count];
+    [_tx unlock];
+    [self notify:@"connection" body:@{@"state": ready.count ? @"Connected" : @"Waiting for host",
+        @"route": self.activeRoute, @"multiPeerActive": @(ready.count >= 2), @"peers": names}];
+    for (BTPeerLink *peer in ready) {
+        if (!peer->multi || dispatch_semaphore_wait(peer.statusSlot, DISPATCH_TIME_NOW) != 0) continue;
+        dispatch_async(peer.statusQueue, ^{
+            @try { [self sendPeerStatus:peer]; }
+            @finally { dispatch_semaphore_signal(peer.statusSlot); }
+        });
+    }
+}
+
+- (void)sendPeerStatus:(BTPeerLink *)peer {
+    [_tx lock];
+    NSArray<BTPeerLink *> *peers = [self readyPeersLocked];
+    BOOL ready = peer->ready && peer->multi;
+    uint64_t generation = peer->generation;
+    NSArray *names = ready ? [self describePeers:peers] : @[];
+    [_tx unlock];
+    if (ready && peers.count)
+        [self send:@"peers.status" body:@{@"generation": @(generation), @"peerCount": @(peers.count),
+            @"multiPeerActive": @(peers.count >= 2), @"peers": names} reply:nil channel:1 peer:peer];
+}
+
+- (void)runPeer:(BTPeerLink *)peer pairedPC:(BTPairedPC *)pc {
+    @autoreleasepool {
+        @try {
+            if (pc) {
+                BTTlsStream *stream = [_wifiClient connectToPairedPC:pc timeout:4.0 error:NULL];
+                @synchronized(peer) {
+                    if (peer.closed) [stream close];
+                    else peer.stream = stream;
                 }
-
-                BOOL established = NO;
-                for (BTPairedPC *pc in pcs) {
-                    if (self->_stopping) break;
-                    [self->_tx lock];
-                    BOOL preempted = self->_usbActive || self->_client >= 0;
-                    [self->_tx unlock];
-                    if (preempted) break;
-
-                    NSData *pcKey = dataFromHex(pc.sessionKeyHex);
-                    if (pcKey.length != 32) {
-                        [self->_tx lock];
-                        pcKey = [self->_key copy];
-                        [self->_tx unlock];
-                    }
-                    if (pcKey.length != 32) continue;
-
-                    NSError *err = nil;
-                    BTTlsStream *stream = [self->_wifiClient connectToPairedPC:pc timeout:4.0 error:&err];
-                    if (!stream) continue;
-
-                    [self->_tx lock];
-                    if (self->_usbActive || self->_client >= 0 || self->_stopping) {
-                        [self->_tx unlock];
-                        [stream close];
-                        break;
-                    }
-                    self->_wifiStream = stream;
-                    self->_authenticated = NO;
-                    self->_generation++;
-                    self->_activeRoute = @"Wi-Fi";
-                    memset(self->_sequences, 0, sizeof(self->_sequences));
-                    [self->_tx unlock];
-
-                    BOOL authRejected = NO;
-                    @try {
-                        if ([self authenticateFd:-1 wifiStream:stream key:pcKey]) {
-                            established = YES;
-                            backoffSec = 2;
-                            NSString *stateText = [NSString stringWithFormat:@"Connected by Wi-Fi (%@)", pc.pcName ?: stream.remoteHost];
-                            [self notify:@"connection" body:@{@"state": stateText, @"route": @"Wi-Fi", @"host": stream.remoteHost ?: @"", @"pcName": pc.pcName ?: @""}];
-                            [self sessionWithFd:-1 wifiStream:stream route:@"Wi-Fi"];
-                        } else {
-                            authRejected = YES;
-                        }
-                    } @catch (NSException *exception) {
-                        [self notify:@"error" body:@{@"error": exception.reason ?: @"Wi-Fi protocol error"}];
-                    }
-
-                    [stream close];
-                    BOOL notifyDrop = NO;
-                    [self->_tx lock];
-                    if (self->_wifiStream == stream) {
-                        self->_wifiStream = nil;
-                        self->_authenticated = NO;
-                        if (!self->_usbActive && self->_client < 0) {
-                            self->_activeRoute = @"Disconnected";
-                            notifyDrop = YES;
-                        }
-                    }
-                    [self->_tx unlock];
-
-                    if (authRejected && !established) {
-                        [self notify:@"connection" body:@{@"state": @"Wi-Fi authentication rejected — re-pair with PC", @"route": @"Disconnected"}];
-                    } else if (notifyDrop) {
-                        [self->_audioControlLock lock]; self->_audioOn = NO; [self->_audioControlLock unlock];
-                        [self->_audio stop];
-                        [self notify:@"connection" body:@{@"state": @"Disconnected — reconnecting Wi-Fi", @"route": @"Disconnected"}];
-                    }
-                    if (established) break;
-                }
-
-                if (!self->_stopping) {
-                    int delay = established ? 2 : backoffSec;
-                    if (!established && backoffSec < 15) backoffSec = MIN(15, backoffSec * 2);
-                    uint32_t jitterMs = arc4random_uniform(750);
-                    int64_t waitNs = (int64_t)delay * NSEC_PER_SEC + (int64_t)jitterMs * NSEC_PER_MSEC;
-                    dispatch_semaphore_wait(self->_wifiWakeSem, dispatch_time(DISPATCH_TIME_NOW, waitNs));
-                }
+                if (!stream) return;
             }
+            if (peer.closed || ![self authenticatePeer:peer]) return;
+            if (peer->fd >= 0) {
+                struct timeval timeout = {12, 0};
+                setsockopt(peer->fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+            }
+            [self sessionWithPeer:peer];
+        } @catch (NSException *exception) {
+            [self notify:@"error" body:@{@"error": exception.reason ?: @"Peer protocol error"}];
+        } @finally {
+            [self interruptPeer:peer];
+            [peer.writeLock lock];
+            if (peer->fd >= 0) close(peer->fd);
+            [peer.writeLock unlock];
+            [_audio stopPeer:peer->slot];
+            [_audio setSyncAdditionalDelayMs:0 enabled:NO peer:peer->slot];
+            [_tx lock];
+            BOOL hadHello = peer->ready;
+            peer->ready = NO;
+            _links[peer->slot] = NSNull.null;
+            unsigned count = (unsigned)[self readyPeersLocked].count;
+            [_audio setConnectedPeerCount:count];
+            [_tx unlock];
+            if (count == 0) [_audio stopIfDisconnected];
+            if (hadHello) [self broadcastPeerStatus];
+            dispatch_group_leave(_networkGroup);
         }
-    });
+    }
+}
+
+- (void)runUsbLoop {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) { [self networkPhase:@"socket-failed" error:errno]; return; }
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    struct sockaddr_in address = {0};
+    address.sin_len = sizeof(address);
+    address.sin_family = AF_INET;
+    address.sin_port = htons(23451);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(fd, (struct sockaddr *)&address, sizeof(address)) || listen(fd, BT_MAX_PEERS)) {
+        [self networkPhase:@"listen-failed" error:errno];
+        close(fd);
+        return;
+    }
+    [_tx lock];
+    _listener = fd;
+    [_tx unlock];
+    [self networkPhase:@"listening" error:0];
+    while (!_stopping) {
+        int client = accept(fd, NULL, NULL);
+        if (client < 0) {
+            if (errno == EINTR) continue;
+            if (!_stopping) [self networkPhase:@"accept-failed" error:errno];
+            break;
+        }
+        struct timeval timeout = {5, 0}, sendTimeout = {3, 0};
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, sizeof(sendTimeout));
+        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+        setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
+        [_tx lock];
+        NSData *key = _key;
+        [_tx unlock];
+        BTPeerLink *link = [self reservePeerWithRoute:@"USB" pairedId:nil key:key socket:client];
+        if (link) dispatch_async(link.reader, ^{ [self runPeer:link pairedPC:nil]; });
+        else close(client);
+    }
+    [_tx lock];
+    _listener = -1;
+    close(fd);
+    [_tx unlock];
+}
+
+- (void)runWifiLoop {
+    while (!_stopping) {
+        @autoreleasepool {
+            NSArray<BTPairedPC *> *pcs = [_wifiClient pairedPCs];
+            NSMutableSet *pairedIds = [NSMutableSet new];
+            for (BTPairedPC *pc in pcs) if (pc.pcId) [pairedIds addObject:pc.pcId];
+            [_tx lock];
+            NSArray *links = [_links copy];
+            NSData *legacyKey = _key;
+            [_tx unlock];
+            for (id candidate in links) {
+                if (candidate != NSNull.null && [candidate pairedId] && ![pairedIds containsObject:[candidate pairedId]])
+                    [self interruptPeer:candidate];
+            }
+            for (BTPairedPC *pc in pcs) {
+                NSData *key = dataFromHex(pc.sessionKeyHex) ?: legacyKey;
+                BTPeerLink *link = [self reservePeerWithRoute:@"Wi-Fi" pairedId:pc.pcId key:key socket:-1];
+                if (link) dispatch_async(link.reader, ^{ [self runPeer:link pairedPC:pc]; });
+            }
+            dispatch_semaphore_wait(_wifiWakeSem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+        }
+    }
 }
 
 - (void)stop {
+    [_tx lock];
     _stopping = YES;
+    if (_listener >= 0) shutdown(_listener, SHUT_RDWR);
+    NSArray *links = [_links copy];
+    [_tx unlock];
     [self stopOutputVolumeObserver];
     if (_pathMonitor) {
         nw_path_monitor_cancel(_pathMonitor);
         _pathMonitor = nil;
     }
     [_wifiClient stopDiscovery];
-    BTTlsStream *wifi = nil;
-    [_tx lock];
-    if (_listener >= 0) shutdown(_listener, SHUT_RDWR);
-    if (_client >= 0) shutdown(_client, SHUT_RDWR);
-    wifi = _wifiStream;
-    _wifiStream = nil;
-    [_tx unlock];
-    if (wifi) [wifi close];
-    dispatch_semaphore_signal(_wifiWakeSem);
-    [_audioControlLock lock]; _audioOn = NO; [_audioControlLock unlock];
+    for (id candidate in links)
+        if (candidate != NSNull.null) [self interruptPeer:candidate];
+    [self triggerWifiReconnect];
     [_audio stop];
 }
 
@@ -628,28 +664,32 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
         }
         return;
     }
-    if (dispatch_semaphore_wait(_commandSlots, DISPATCH_TIME_NOW) != 0) return;
-    [_tx lock]; uint64_t generation = _generation; BOOL connected = _authenticated; [_tx unlock];
-    if (!connected) { dispatch_semaphore_signal(_commandSlots); return; }
-    dispatch_async(_commands, ^{ @autoreleasepool { [self send:type body:body reply:nil channel:3 generation:generation]; dispatch_semaphore_signal(self->_commandSlots); } });
+    [self sendControlMessage:type body:body channel:3];
 }
 
 - (void)sendMediaMessage:(NSString *)type body:(NSDictionary *)body {
-    if (dispatch_semaphore_wait(_commandSlots, DISPATCH_TIME_NOW) != 0) return;
-    [_tx lock]; uint64_t generation = _generation; BOOL connected = _authenticated; [_tx unlock];
-    if (!connected) { dispatch_semaphore_signal(_commandSlots); return; }
-    NSDictionary *payloadBody = body ? [body copy] : @{};
-    NSString *msgType = [type copy];
-    dispatch_async(_commands, ^{ @autoreleasepool { [self send:msgType body:payloadBody reply:nil channel:3 generation:generation]; dispatch_semaphore_signal(self->_commandSlots); } });
+    [self sendControlMessage:type body:body channel:3];
 }
 
 - (void)sendControlMessage:(NSString *)type body:(NSDictionary *)body channel:(uint16_t)channel {
     if (dispatch_semaphore_wait(_commandSlots, DISPATCH_TIME_NOW) != 0) return;
-    [_tx lock]; uint64_t generation = _generation; BOOL connected = _authenticated; [_tx unlock];
-    if (!connected) { dispatch_semaphore_signal(_commandSlots); return; }
-    NSDictionary *payloadBody = body ? [body copy] : @{};
-    NSString *msgType = [type copy];
-    dispatch_async(_commands, ^{ @autoreleasepool { [self send:msgType body:payloadBody reply:nil channel:channel generation:generation]; dispatch_semaphore_signal(self->_commandSlots); } });
+    NSArray<BTPeerLink *> *targets;
+    if ([type isEqual:@"client.viewport"] || [type isEqual:@"phone.health"]) {
+        [_tx lock];
+        targets = [self readyPeersLocked];
+        [_tx unlock];
+    } else {
+        BTPeerLink *peer = [self selectedPeer];
+        targets = peer ? @[peer] : @[];
+    }
+    dispatch_async(_commands, ^{
+        @autoreleasepool {
+            @try {
+                for (BTPeerLink *peer in targets)
+                    [self send:type body:body reply:nil channel:channel peer:peer];
+            } @finally { dispatch_semaphore_signal(self->_commandSlots); }
+        }
+    });
 }
 
 - (void)sendViewportTab:(NSString *)tab awake:(BOOL)awake dimmed:(BOOL)dimmed {
@@ -661,8 +701,10 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
 }
 
 - (void)sendPhoneHealthWithBatteryLevel:(int)batteryLevel charging:(BOOL)charging {
-    _lastBatteryLevel = batteryLevel;
-    _lastBatteryCharging = charging;
+    @synchronized(self) {
+        _lastBatteryLevel = batteryLevel;
+        _lastBatteryCharging = charging;
+    }
     [self sendControlMessage:@"phone.health" body:@{
         @"batteryLevel": @(batteryLevel),
         @"batteryCharging": @(charging),
@@ -723,8 +765,8 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
     return hexString(tid, 32) ? [_root stringByAppendingPathComponent:[NSString stringWithFormat:@".%@.part", tid.lowercaseString]] : nil;
 }
 
-- (void)fail:(NSString *)error message:(NSDictionary *)m channel:(uint16_t)channel {
-    [self send:@"error" body:@{@"error": error ?: @"Operation failed"} reply:m[@"id"] channel:channel];
+- (void)fail:(NSString *)error message:(NSDictionary *)m channel:(uint16_t)channel peer:(BTPeerLink *)peer {
+    [self send:@"error" body:@{@"error": error ?: @"Operation failed"} reply:m[@"id"] channel:channel peer:peer];
 }
 
 - (NSDictionary *)buildHelloCapabilities {
@@ -751,45 +793,92 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
             @"pcm", @"jobs", @"files", @"events", @"UIKit", @"direct-handoff",
             @"hybrid-media", @"buffered-media", @"top-bar-notifications",
             @"telemetry", @"audio-modes", @"sync",
-            @"wifi-tls", @"adaptive-audio", @"offload-v2", @"rules"
+            @"wifi-tls", @"adaptive-audio", @"offload-v2", @"rules", @"multi-pc-v1", @"peer-mixer-v1"
         ]
     } mutableCopy];
-    if (_lastBatteryLevel >= 0) {
-        body[@"batteryLevel"] = @(_lastBatteryLevel);
-        body[@"batteryCharging"] = @(_lastBatteryCharging);
+    @synchronized(self) {
+        if (_lastBatteryLevel >= 0) {
+            body[@"batteryLevel"] = @(_lastBatteryLevel);
+            body[@"batteryCharging"] = @(_lastBatteryCharging);
+        }
     }
+    [_tx lock];
+    body[@"peerCount"] = @([self readyPeersLocked].count);
+    [_tx unlock];
     return body;
 }
 
-- (void)sessionWithFd:(int)fd wifiStream:(BTTlsStream *)wifiStream route:(NSString *)route {
-    for (;;) {
+- (BOOL)acceptHello:(NSDictionary *)body peer:(BTPeerLink *)peer {
+    id offered = body[@"capabilities"];
+    BOOL multi = [offered isKindOfClass:NSArray.class] && [offered containsObject:@"multi-pc-v1"];
+    uint64_t generation = 0;
+    NSString *pcId = body[@"pcId"], *peerId = body[@"peerId"];
+    if (multi && (![offered containsObject:@"peer-mixer-v1"] || ![body[@"protocol"] isEqual:@2] ||
+        !BTIdentifier(pcId) || !BTIdentifier(peerId) || !BTGeneration(body[@"generation"], &generation) ||
+        (peer.pairedId && ![peer.pairedId isEqualToString:pcId]))) return NO;
+
+    [_tx lock];
+    @try {
+        if (peer.closed || _stopping) return NO;
+        // A link keeps its negotiated identity and fencing token for its full lifetime.
+        if (peer->ready)
+            return peer->multi == multi && (!multi ||
+                ([peer.pcId isEqualToString:pcId] && [peer.peerId isEqualToString:peerId] && peer->generation == generation));
+        if (multi) {
+            for (BTPeerLink *other in [self readyPeersLocked])
+                if ([other.pcId isEqualToString:pcId] && [other.peerId isEqualToString:peerId]) return NO;
+            peer.pcId = pcId;
+            peer.peerId = peerId;
+            peer->generation = generation;
+        }
+        peer->multi = multi;
+        peer->ready = YES;
+        [_audio setConnectedPeerCount:(unsigned)[self readyPeersLocked].count];
+        return YES;
+    } @finally { [_tx unlock]; }
+}
+
+- (BOOL)readMixer:(NSDictionary *)body peer:(BTPeerLink *)peer gain:(float *)gain muted:(BOOL *)muted {
+    uint64_t generation = 0;
+    id level = body[@"gain"], mute = body[@"muted"];
+    if (!peer->multi || ![peer.pcId isEqual:body[@"pcId"]] || ![peer.peerId isEqual:body[@"peerId"]] ||
+        !BTGeneration(body[@"generation"], &generation) || generation != peer->generation ||
+        !BTNumber(level) || !BTBoolean(mute)) return NO;
+    double value = [level doubleValue];
+    if (!isfinite(value) || value < 0.0 || value > 1.5) return NO;
+    *gain = (float)value;
+    *muted = [mute boolValue];
+    return YES;
+}
+
+- (void)applyMixerToPeer:(BTPeerLink *)peer {
+    [_audio setGain:peer->gain * peer->volume muted:peer->muted || peer->volumeMuted peer:peer->slot];
+}
+
+- (void)sessionWithPeer:(BTPeerLink *)peer {
+    while (!peer.closed && !_stopping) {
         @autoreleasepool {
             BTHeader h;
             NSData *payload;
-            NSDictionary *m = [self readFromFd:fd wifiStream:wifiStream header:&h payload:&payload timeout:15.0];
+            NSDictionary *m = [self readFromFd:peer->fd wifiStream:peer.stream header:&h payload:&payload timeout:15.0];
             if (!m) break;
 
             if (h.channel == 2) {
-                if (payload.length % 4) break;
-                [_audioControlLock lock];
-                BOOL accepting = _audioOn && !_nativePlaybackActive && ![_audioOutputMode isEqual:@"PcOnly"];
-                if (accepting) {
-                    if (_previousAudio && h.sequence != _previousAudio + 1) _audioGaps++;
-                    _previousAudio = h.sequence;
-                    _audioPackets++;
-                    _audioBytes += payload.length;
-                }
-                [_audioControlLock unlock];
-                if (!accepting) continue;
+                if (!peer->audioOn) continue;
+                if (payload.length != peer->packetBytes) break;
+                if (peer->previousAudio && h.sequence != peer->previousAudio + 1) peer->audioGaps++;
+                peer->previousAudio = h.sequence;
+                peer->audioPackets++;
+                peer->audioBytes += payload.length;
                 if (![_audio running]) {
-                    [_audioControlLock lock]; _audioOn = NO; [_audioControlLock unlock];
+                    peer->audioOn = NO;
                     NSDictionary *stats = [_audio statistics];
-                    [_audio stop];
-                    [self send:@"audio.error" body:@{@"error": @"AudioQueue stopped; request audio.start to retry", @"lastOSStatus": stats[@"lastOSStatus"] ?: @0} reply:nil channel:7];
-                    [self notify:@"error" body:@{@"error": @"Audio playback stopped; control channel remains connected"}];
+                    [_audio stopPeer:peer->slot];
+                    [self send:@"audio.error" body:@{@"error": @"AudioQueue stopped; request audio.start to retry",
+                        @"lastOSStatus": stats[@"lastOSStatus"] ?: @0} reply:nil channel:7 peer:peer];
                     continue;
                 }
-                [_audio receive:payload];
+                [_audio receive:payload peer:peer->slot];
                 continue;
             }
 
@@ -798,7 +887,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                     NSString *prefix = [[NSString alloc] initWithBytes:payload.bytes length:32 encoding:NSASCIIStringEncoding];
                     NSString *activeBuf = nil;
                     @synchronized(self) { activeBuf = _activeBufferedStreamId; }
-                    if (activeBuf && prefix && [[prefix lowercaseString] isEqual:activeBuf]) {
+                    if (peer == [self selectedPeer] && activeBuf && prefix && [[prefix lowercaseString] isEqual:activeBuf]) {
                         uint64_t chunkOffset = bt_u64((const uint8_t *)payload.bytes + 32);
                         NSData *chunkBytes = [payload subdataWithRange:NSMakeRange(40, payload.length - 40)];
                         void (^chunkCb)(NSString *, uint64_t, NSData *) = self.bufferedChunkReceived;
@@ -809,20 +898,15 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                     }
                 }
                 if (dispatch_semaphore_wait(_fileSlots, DISPATCH_TIME_NOW) != 0) break;
-                [_tx lock]; uint64_t generation = _generation; [_tx unlock];
                 dispatch_async(_fileIO, ^{
                     @autoreleasepool {
                         @try {
-                            if (![self append:payload generation:generation]) {
-                                [self->_tx lock];
-                                if (self->_generation == generation) [self abortActiveLinkLocked];
-                                [self->_tx unlock];
+                            if (![self append:payload peer:peer]) {
+                                [self interruptPeer:peer];
                             }
                         } @catch (NSException *e) {
                             (void)e;
-                            [self->_tx lock];
-                            if (self->_generation == generation) [self abortActiveLinkLocked];
-                            [self->_tx unlock];
+                            [self interruptPeer:peer];
                         } @finally {
                             dispatch_semaphore_signal(self->_fileSlots);
                         }
@@ -835,15 +919,33 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
             NSDictionary *b = m[@"body"];
             id rid = m[@"id"];
 
-            if ([type isEqual:@"ping"]) { [self send:@"pong" body:@{} reply:rid channel:1]; }
-            else if ([type isEqual:@"hello"]) { [self send:@"ok" body:[self buildHelloCapabilities] reply:rid channel:h.channel]; }
-            else if ([type isEqual:@"transport.wifi.provision"]) {
+            if ([type isEqual:@"ping"]) {
+                [self send:@"pong" body:@{} reply:rid channel:1 peer:peer];
+                if (peer->multi) [self sendPeerStatus:peer];
+                continue;
+            }
+            if ([type isEqual:@"hello"]) {
+                if (![self acceptHello:b peer:peer]) {
+                    [self fail:@"Invalid hello identity or generation" message:m channel:h.channel peer:peer];
+                    break;
+                }
+                [self send:@"ok" body:[self buildHelloCapabilities] reply:rid channel:h.channel peer:peer];
+                [self broadcastPeerStatus];
+                continue;
+            }
+            if (!peer->ready) {
+                [self fail:@"Hello is required before peer commands" message:m channel:h.channel peer:peer];
+                break;
+            }
+            if ([type isEqual:@"transport.wifi.provision"]) {
+                if (![peer.route isEqual:@"USB"]) {
+                    [self fail:@"Wi-Fi provisioning requires authenticated USB" message:m channel:h.channel peer:peer];
+                    continue;
+                }
                 NSString *fp = [b[@"fingerprint"] isKindOfClass:NSString.class] ? [b[@"fingerprint"] lowercaseString] : nil;
                 NSString *keyHex = [b[@"sessionKeyHex"] isKindOfClass:NSString.class] ? [b[@"sessionKeyHex"] lowercaseString] : nil;
                 if (!hexString(keyHex, 64)) {
-                    [_tx lock];
-                    keyHex = _key.length == 32 ? hex(_key.bytes, 32) : nil;
-                    [_tx unlock];
+                    keyHex = hex(peer.sessionKey.bytes, peer.sessionKey.length);
                 }
                 if (hexString(fp, 64) && hexString(keyHex, 64)) {
                     BTPairedPC *pc = [BTPairedPC new];
@@ -858,76 +960,99 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                     [_wifiClient savePairedPC:pc];
                     [self notify:@"transport.wifi.provision" body:@{@"pcName": pc.pcName, @"checkCode": pc.checkCode, @"hosts": pc.hosts}];
                 }
-                if (rid) [self send:@"ok" body:@{@"provisioned": @YES} reply:rid channel:h.channel];
+                if (rid) [self send:@"ok" body:@{@"provisioned": @YES} reply:rid channel:h.channel peer:peer];
             }
             else if ([type isEqual:@"audio.start"]) {
+                if (![b[@"sampleRate"] isEqual:@48000] || ![b[@"channels"] isEqual:@2] || ![b[@"bits"] isEqual:@16]) {
+                    [self fail:@"Only 48 kHz stereo PCM16 supported" message:m channel:h.channel peer:peer];
+                    continue;
+                }
+                int packetMs = BTNumber(b[@"packetMs"]) ? [b[@"packetMs"] intValue] : 0;
+                float gain = peer->gain;
+                BOOL muted = peer->muted;
+                if (peer->multi && ((![b[@"packetMs"] isEqual:@10] && ![b[@"packetMs"] isEqual:@20]) ||
+                    ![self readMixer:b peer:peer gain:&gain muted:&muted])) {
+                    [self fail:@"Invalid PCM format, peer identity or generation" message:m channel:h.channel peer:peer];
+                    continue;
+                }
+                if (packetMs != 10 && packetMs != 20) packetMs = [peer.route isEqual:@"Wi-Fi"] ? 20 : 10;
+                int primeMs = BTNumber(b[@"primeMs"]) ? [b[@"primeMs"] intValue] : 0;
+                int ringMs = BTNumber(b[@"ringCapacityMs"]) ? [b[@"ringCapacityMs"] intValue] : 0;
+                if (primeMs < 10 || primeMs > 180) primeMs = packetMs == 20 ? 70 : 30;
+                if (ringMs < 100 || ringMs > 850) ringMs = packetMs == 20 ? 200 : 100;
                 NSError *error = nil;
-                if ([b[@"sampleRate"] intValue] != 48000 || [b[@"channels"] intValue] != 2 || [b[@"bits"] intValue] != 16) {
-                    [self fail:@"Only 48 kHz stereo PCM16 supported" message:m channel:h.channel];
-                    continue;
-                }
-                BOOL isWifi = [route isEqualToString:@"Wi-Fi"];
-                int packetMs = [b[@"packetMs"] intValue];
-                if (packetMs != 10 && packetMs != 20) packetMs = isWifi ? 20 : 10;
-                int primeMs = [b[@"primeMs"] intValue];
-                if (primeMs <= 0) primeMs = (packetMs == 20) ? 70 : 30;
-                int ringMs = [b[@"ringCapacityMs"] intValue];
-                if (ringMs <= 0) ringMs = (packetMs == 20) ? 200 : 100;
-                [_audio configureForPacketMs:packetMs primeMs:primeMs ringCapacityMs:ringMs];
-
                 [_audioControlLock lock];
-                BOOL preempted = _nativePlaybackActive || [_audioOutputMode isEqual:@"PcOnly"];
-                _audioOn = NO;
-                [_audioControlLock unlock];
-                if (preempted) {
-                    [self fail:@"PCM stream paused while independent playback or PC-Only output is active" message:m channel:h.channel];
-                    continue;
-                }
-                if ([_audio start:&error]) {
-                    BOOL abortedAfterStart = NO;
-                    [_audioControlLock lock];
-                    if (_nativePlaybackActive || [_audioOutputMode isEqual:@"PcOnly"]) { _audioOn = NO; abortedAfterStart = YES; }
-                    else { _audioOn = YES; _audioPackets = _audioBytes = _audioGaps = 0; _previousAudio = 0; }
-                    [_audioControlLock unlock];
-                    if (abortedAfterStart) {
-                        [_audio stop];
-                        [self fail:@"Independent playback or PC-Only output preempted PCM stream" message:m channel:h.channel];
-                    } else {
-                        [self send:@"ok" body:@{@"ready": @YES, @"packetMs": @(packetMs), @"primeMs": @(primeMs), @"ringCapacityMs": @(ringMs)} reply:rid channel:h.channel];
+                BOOL allowed = !_nativePlaybackActive && ![peer.outputMode isEqual:@"PcOnly"] && !peer.closed;
+                BOOL started = NO;
+                if (allowed) {
+                    peer->gain = gain;
+                    peer->muted = muted;
+                    [self applyMixerToPeer:peer];
+                    started = [_audio startPeer:peer->slot packetMs:packetMs primeMs:primeMs ringMs:ringMs error:&error];
+                    if (started) {
+                        peer->packetBytes = (NSUInteger)packetMs * 192u;
+                        peer->audioOn = YES;
+                        peer->audioPackets = peer->audioBytes = peer->audioGaps = peer->previousAudio = 0;
                     }
-                } else {
-                    [self fail:error.localizedDescription message:m channel:h.channel];
                 }
-            }
-            else if ([type isEqual:@"audio.stop"]) { [_audioControlLock lock]; _audioOn = NO; [_audioControlLock unlock]; [_audio stop]; [self send:@"ok" body:@{@"stopped": @YES} reply:rid channel:h.channel]; }
-            else if ([type isEqual:@"audio.stats"]) {
-                NSMutableDictionary *s = [[_audio statistics] mutableCopy];
-                [_audioControlLock lock];
-                s[@"packets"] = @(_audioPackets);
-                s[@"bytes"] = @(_audioBytes);
-                s[@"gaps"] = @(_audioGaps);
-                s[@"acceptingPCM"] = @(_audioOn);
-                s[@"nativePlaybackActive"] = @(_nativePlaybackActive);
-                s[@"audioOutputMode"] = _audioOutputMode ?: @"Both";
-                s[@"route"] = route ?: @"USB";
                 [_audioControlLock unlock];
-                [self send:@"ok" body:s reply:rid channel:h.channel];
+                if (started)
+                    [self send:@"ok" body:@{@"ready": @YES, @"packetMs": @(packetMs), @"primeMs": @(primeMs),
+                        @"ringCapacityMs": @(ringMs)} reply:rid channel:h.channel peer:peer];
+                else
+                    [self fail:error.localizedDescription ?: @"PCM is unavailable during independent playback or PC-Only output"
+                        message:m channel:h.channel peer:peer];
+            }
+            else if ([type isEqual:@"peer.audio.state"]) {
+                float gain;
+                BOOL muted;
+                if (![self readMixer:b peer:peer gain:&gain muted:&muted]) {
+                    [self fail:@"Invalid mixer state, peer identity or generation" message:m channel:h.channel peer:peer];
+                    continue;
+                }
+                peer->gain = gain;
+                peer->muted = muted;
+                [self applyMixerToPeer:peer];
+                [self send:@"ok" body:@{@"gain": @(gain), @"muted": @(muted)} reply:rid channel:h.channel peer:peer];
+            }
+            else if ([type isEqual:@"audio.stop"]) {
+                peer->audioOn = NO;
+                [_audio stopPeer:peer->slot];
+                [self send:@"ok" body:@{@"stopped": @YES} reply:rid channel:h.channel peer:peer];
+            }
+            else if ([type isEqual:@"audio.stats"]) {
+                NSMutableDictionary *stats = [[_audio statistics] mutableCopy];
+                stats[@"packets"] = @(peer->audioPackets);
+                stats[@"bytes"] = @(peer->audioBytes);
+                stats[@"gaps"] = @(peer->audioGaps);
+                stats[@"acceptingPCM"] = @(peer->audioOn);
+                [_audioControlLock lock];
+                stats[@"nativePlaybackActive"] = @(_nativePlaybackActive);
+                [_audioControlLock unlock];
+                stats[@"audioOutputMode"] = peer.outputMode;
+                stats[@"route"] = peer.route;
+                stats[@"queueGain"] = @(peer->volumeMuted ? 0.0f : peer->volume);
+                [self send:@"ok" body:stats reply:rid channel:h.channel peer:peer];
             }
             else if ([type isEqual:@"audio.volume"]) {
-                NSError *error = nil;
-                BOOL muted = [b[@"muted"] isKindOfClass:NSNumber.class] && [b[@"muted"] boolValue];
-                if ([b[@"revision"] isKindOfClass:NSNumber.class]) {
-                    int64_t rev = [b[@"revision"] longLongValue];
-                    if (rev > _volumeRevision) _volumeRevision = rev;
+                BOOL muted = BTBoolean(b[@"muted"]) && [b[@"muted"] boolValue];
+                float value = BTNumber(b[@"value"]) ? [b[@"value"] floatValue] : -1.0f;
+                if (!isfinite(value) || value < 0.0f || value > 1.0f) {
+                    [self fail:@"Invalid audio volume" message:m channel:h.channel peer:peer];
+                    continue;
                 }
-                _lastPcVolumeTimestamp = [NSProcessInfo processInfo].systemUptime;
-                float requested = [b[@"value"] isKindOfClass:NSNumber.class] ? [b[@"value"] floatValue] : -1.0f;
-                float effectiveGain = muted ? 0.0f : requested;
-                if (requested < 0.0f || ![_audio setVolume:effectiveGain error:&error]) {
-                    [self fail:error.localizedDescription ?: @"Invalid audio volume" message:m channel:h.channel];
-                } else {
-                    [self send:@"ok" body:@{@"value": @(effectiveGain), @"muted": @(muted), @"scope": @"app-gain"} reply:rid channel:h.channel];
-                    [self notify:@"audio.volume" body:@{@"value": @(effectiveGain), @"muted": @(muted), @"scope": @"app-gain"}];
+                peer->volume = value;
+                peer->volumeMuted = muted;
+                [self applyMixerToPeer:peer];
+                NSDictionary *state = @{@"value": @(muted ? 0.0f : value), @"muted": @(muted), @"scope": @"app-gain"};
+                [self send:@"ok" body:state reply:rid channel:h.channel peer:peer];
+                if (peer == [self selectedPeer]) {
+                    @synchronized(self) {
+                        int64_t revision = BTNumber(b[@"revision"]) ? [b[@"revision"] longLongValue] : 0;
+                        if (revision > _volumeRevision) _volumeRevision = revision;
+                        _lastPcVolumeTimestamp = [NSProcessInfo processInfo].systemUptime;
+                    }
+                    [self notify:@"audio.volume" body:state];
                 }
             }
             else if ([type isEqual:@"audio.sync.ping"]) {
@@ -941,69 +1066,95 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                     @"t3DeviceSendUs": @(t3Us),
                     @"clockGeneration": b[@"clockGeneration"] ?: @1,
                     @"hardwareOutputLatencyMs": @(hwLatMs)
-                } reply:rid channel:h.channel];
+                } reply:rid channel:h.channel peer:peer];
             }
             else if ([type isEqual:@"audio.sync.config"]) {
                 BOOL syncEn = [b[@"enabled"] isKindOfClass:NSNumber.class] && [b[@"enabled"] boolValue];
                 int delayMs = [b[@"additionalDelayMs"] isKindOfClass:NSNumber.class] ? [b[@"additionalDelayMs"] intValue] : 0;
-                [_audio setSyncAdditionalDelayMs:delayMs enabled:syncEn];
-                [self send:@"ok" body:@{@"enabled": @(syncEn), @"additionalDelayMs": @(delayMs)} reply:rid channel:h.channel];
+                [_audio setSyncAdditionalDelayMs:delayMs enabled:syncEn peer:peer->slot];
+                [self send:@"ok" body:@{@"enabled": @(syncEn), @"additionalDelayMs": @(delayMs)} reply:rid channel:h.channel peer:peer];
             }
             else if ([type isEqual:@"audio.control.state"]) {
                 NSString *mode = [b[@"mode"] isKindOfClass:NSString.class] ? b[@"mode"] : @"Both";
-                BOOL stopPcm = NO;
-                [_audioControlLock lock];
-                _audioOutputMode = [mode copy];
-                if ([_audioOutputMode isEqual:@"PcOnly"] && _audioOn) { _audioOn = NO; stopPcm = YES; }
-                [_audioControlLock unlock];
-                if (stopPcm) [_audio stop];
+                peer.outputMode = mode;
+                if ([mode isEqual:@"PcOnly"] && peer->audioOn) {
+                    peer->audioOn = NO;
+                    [_audio stopPeer:peer->slot];
+                }
                 [self notify:type body:b];
             }
             else if ([type isEqual:@"system.telemetry"] || [type isEqual:@"rule.action"] || [type isEqual:@"offload.pip.suggest"]) {
                 [self notify:type body:b];
-                if (rid) [self send:@"ok" body:@{@"received": @YES} reply:rid channel:h.channel];
+                if (rid) [self send:@"ok" body:@{@"received": @YES} reply:rid channel:h.channel peer:peer];
             }
-            else if ([type isEqual:@"media.volume.set"]) { [self notify:type body:b]; [self send:@"ok" body:@{@"value": b[@"value"] ?: @1.0} reply:rid channel:h.channel]; }
+            else if ([type isEqual:@"media.volume.set"]) { [self notify:type body:b]; [self send:@"ok" body:@{@"value": b[@"value"] ?: @1.0} reply:rid channel:h.channel peer:peer]; }
             else if ([type isEqual:@"media.buffered.start"]) {
+                if (peer != [self selectedPeer]) {
+                    [self fail:@"Media handoff requires the selected PC" message:m channel:h.channel peer:peer];
+                    continue;
+                }
                 NSString *sid = b[@"streamId"];
                 if ([sid isKindOfClass:NSString.class]) [self registerBufferedStreamId:sid];
                 [self notify:type body:b];
-                [self send:@"ok" body:@{@"accepted": @YES} reply:rid channel:h.channel];
+                [self send:@"ok" body:@{@"accepted": @YES} reply:rid channel:h.channel peer:peer];
             }
-            else if ([type isEqual:@"media.buffered.eof"]) { [self notify:type body:b]; [self send:@"ok" body:@{@"acknowledged": @YES} reply:rid channel:h.channel]; }
+            else if ([type isEqual:@"media.buffered.eof"]) {
+                if (peer == [self selectedPeer]) {
+                    [self notify:type body:b];
+                    [self send:@"ok" body:@{@"acknowledged": @YES} reply:rid channel:h.channel peer:peer];
+                } else {
+                    [self fail:@"Media handoff requires the selected PC" message:m channel:h.channel peer:peer];
+                }
+            }
             else if ([type isEqual:@"media.sync"]) {
                 NSDictionary * (^provider)(NSDictionary *) = self.mediaSyncProvider;
                 NSDictionary *replyBody = provider ? (provider(b) ?: @{}) : @{@"independentActive": @NO};
-                [self send:@"ok" body:replyBody reply:rid channel:h.channel];
+                [self send:@"ok" body:replyBody reply:rid channel:h.channel peer:peer];
             }
             else if ([type isEqual:@"media.handoff"] || [type isEqual:@"media.handoff.cancel"] || [type isEqual:@"media.return_to_windows"] || [type isEqual:@"media.focus.set"] || [type isEqual:@"media.mode.select"] || [type isEqual:@"media.command"]) {
+                if (peer != [self selectedPeer]) {
+                    [self fail:@"Media handoff requires the selected PC" message:m channel:h.channel peer:peer];
+                    continue;
+                }
                 [self notify:type body:b];
-                [self send:@"ok" body:@{@"received": @YES, @"accepted": @YES} reply:rid channel:h.channel];
+                [self send:@"ok" body:@{@"received": @YES, @"accepted": @YES} reply:rid channel:h.channel peer:peer];
             }
             else if ([type isEqual:@"media.state"] || [type isEqual:@"action.registry"] || [type isEqual:@"deck.snapshot"]) {
-                [self notify:type body:b];
-                [self send:@"ok" body:@{@"received": @YES} reply:rid channel:h.channel];
+                if (peer == [self selectedPeer]) [self notify:type body:b];
+                [self send:@"ok" body:@{@"received": @YES} reply:rid channel:h.channel peer:peer];
             }
             else if ([type isEqual:@"error"]) { [self notify:@"error" body:b]; }
             else if ([type isEqual:@"ok"] && [m[@"replyTo"] isKindOfClass:NSString.class]) {
                 if ([b[@"success"] isEqual:@NO]) [self notify:@"error" body:@{@"error": @"Windows could not perform the requested action"}];
                 else if (b[@"mode"] && b[@"pcVolumeScalar"]) [self notify:@"audio.control.state" body:b];
             }
-            else if ([type isEqual:@"event.publish"]) { BOOL accepted = [self event:b]; [self send:@"ok" body:@{@"accepted": @(accepted)} reply:rid channel:h.channel]; }
-            else if ([type isEqual:@"event.history"]) { [self send:@"ok" body:@{@"events": [_events copy]} reply:rid channel:h.channel]; }
-            else if ([type isEqual:@"job.submit"]) { [self submit:b message:m channel:h.channel]; }
-            else if ([type isEqual:@"job.query"]) { NSDictionary *s; @synchronized(self) { s = _jobs[b[@"jobId"]]; } if (s) [self send:@"ok" body:s reply:rid channel:h.channel]; else [self fail:@"Unknown job" message:m channel:h.channel]; }
-            else if ([type isEqual:@"job.cancel"]) { BOOL found; @synchronized(self) { found = [@[@"queued", @"running"] containsObject:_jobs[b[@"jobId"]][@"state"]]; if (found) [_cancelled addObject:b[@"jobId"]]; } [self send:@"ok" body:@{@"cancelled": @(found)} reply:rid channel:h.channel]; }
-            else if ([type isEqual:@"file.begin"]) { [self begin:b message:m channel:h.channel]; }
-            else if ([type isEqual:@"file.commit"]) { [self commit:b message:m channel:h.channel client:fd]; }
-            else if ([type isEqual:@"file.read"]) {
-                if (dispatch_semaphore_wait(_fileSlots, DISPATCH_TIME_NOW) != 0) { [self fail:@"File I/O queue is busy" message:m channel:h.channel]; continue; }
-                [_tx lock]; uint64_t generation = _generation; [_tx unlock];
+            else if ([type isEqual:@"event.publish"]) { BOOL accepted = [self event:b]; [self send:@"ok" body:@{@"accepted": @(accepted)} reply:rid channel:h.channel peer:peer]; }
+            else if ([type isEqual:@"event.history"]) { NSArray *history; @synchronized(self) { history = [_events copy]; } [self send:@"ok" body:@{@"events": history} reply:rid channel:h.channel peer:peer]; }
+            else if ([type isEqual:@"job.submit"]) { [self submit:b message:m channel:h.channel peer:peer]; }
+            else if ([type isEqual:@"job.query"]) { NSDictionary *s; @synchronized(self) { s = _jobs[b[@"jobId"]]; } if (s) [self send:@"ok" body:s reply:rid channel:h.channel peer:peer]; else [self fail:@"Unknown job" message:m channel:h.channel peer:peer]; }
+            else if ([type isEqual:@"job.cancel"]) { BOOL found; @synchronized(self) { found = [@[@"queued", @"running"] containsObject:_jobs[b[@"jobId"]][@"state"]]; if (found) [_cancelled addObject:b[@"jobId"]]; } [self send:@"ok" body:@{@"cancelled": @(found)} reply:rid channel:h.channel peer:peer]; }
+            else if ([type isEqual:@"file.begin"]) {
+                if (dispatch_semaphore_wait(_fileSlots, DISPATCH_TIME_NOW) != 0) {
+                    [self fail:@"File I/O queue is busy" message:m channel:h.channel peer:peer];
+                    continue;
+                }
                 uint16_t channel = h.channel;
                 dispatch_async(_fileIO, ^{
                     @autoreleasepool {
-                        @try { [self download:b message:m channel:channel generation:generation]; }
-                        @catch (NSException *e) { [self send:@"error" body:@{@"error": e.reason ?: @"Artifact read failed"} reply:m[@"id"] channel:channel generation:generation]; }
+                        @try { if (!peer.closed) [self begin:b message:m channel:channel peer:peer]; }
+                        @catch (NSException *e) { [self fail:e.reason message:m channel:channel peer:peer]; }
+                        @finally { dispatch_semaphore_signal(self->_fileSlots); }
+                    }
+                });
+            }
+            else if ([type isEqual:@"file.commit"]) { [self commit:b message:m channel:h.channel peer:peer]; }
+            else if ([type isEqual:@"file.read"]) {
+                if (dispatch_semaphore_wait(_fileSlots, DISPATCH_TIME_NOW) != 0) { [self fail:@"File I/O queue is busy" message:m channel:h.channel peer:peer]; continue; }
+                uint16_t channel = h.channel;
+                dispatch_async(_fileIO, ^{
+                    @autoreleasepool {
+                        @try { [self download:b message:m channel:channel peer:peer]; }
+                        @catch (NSException *e) { [self send:@"error" body:@{@"error": e.reason ?: @"Artifact read failed"} reply:m[@"id"] channel:channel peer:peer]; }
                         @finally { dispatch_semaphore_signal(self->_fileSlots); }
                     }
                 });
@@ -1016,10 +1167,10 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                         if (a) [files addObject:@{@"name": name, @"size": a[NSFileSize]}];
                     }
                 }
-                [self send:@"ok" body:@{@"files": files} reply:rid channel:h.channel];
+                [self send:@"ok" body:@{@"files": files} reply:rid channel:h.channel peer:peer];
             }
             else if (![m[@"replyTo"] isKindOfClass:NSString.class]) {
-                [self fail:@"Unsupported operation" message:m channel:h.channel];
+                [self fail:@"Unsupported operation" message:m channel:h.channel peer:peer];
             }
         }
     }
@@ -1036,25 +1187,27 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
     NSDate *expiry = [formatter dateFromString:b[@"expiresUtc"] ?: @""];
     if (!expiry) { formatter.formatOptions = NSISO8601DateFormatWithInternetDateTime; expiry = [formatter dateFromString:b[@"expiresUtc"] ?: @""]; }
     if (!expiry || [expiry timeIntervalSinceNow] <= 0 || [expiry timeIntervalSinceNow] > 86400 || [b[@"priority"] intValue] < 0 || [b[@"priority"] intValue] > 3) return NO;
-    if (!_eventWindow || -[_eventWindow timeIntervalSinceNow] >= 1) { _eventWindow = [NSDate date]; _eventsInWindow = 0; }
-    if (++_eventsInWindow > 10) return NO;
-    for (NSDictionary *e in _events) if ([e[@"id"] isEqual:eid]) return NO;
-    [_events addObject:[b copy]];
-    while (_events.count > 64) [_events removeObjectAtIndex:0];
+    @synchronized(self) {
+        if (!_eventWindow || -[_eventWindow timeIntervalSinceNow] >= 1) { _eventWindow = [NSDate date]; _eventsInWindow = 0; }
+        if (++_eventsInWindow > 10) return NO;
+        for (NSDictionary *e in _events) if ([e[@"id"] isEqual:eid]) return NO;
+        [_events addObject:[b copy]];
+        while (_events.count > 64) [_events removeObjectAtIndex:0];
+    }
     [self notify:@"event.publish" body:b];
     return YES;
 }
 
-- (void)begin:(NSDictionary *)b message:(NSDictionary *)m channel:(uint16_t)c {
+- (void)begin:(NSDictionary *)b message:(NSDictionary *)m channel:(uint16_t)c peer:(BTPeerLink *)peer {
     NSString *part = [self part:b[@"transferId"]], *name = [self path:b[@"name"]];
     long long size = [b[@"size"] longLongValue];
-    if (!part || !name || size < 0 || size > 2147483648LL || !hexString(b[@"sha256"], 64)) { [self fail:@"Invalid transfer" message:m channel:c]; return; }
-    @synchronized(self) { if ([_committing containsObject:[b[@"transferId"] lowercaseString]]) { [self fail:@"Transfer commit is still active" message:m channel:c]; return; } }
+    if (!part || !name || size < 0 || size > 2147483648LL || !hexString(b[@"sha256"], 64)) { [self fail:@"Invalid transfer" message:m channel:c peer:peer]; return; }
+    @synchronized(self) { if ([_committing containsObject:[b[@"transferId"] lowercaseString]]) { [self fail:@"Transfer commit is still active" message:m channel:c peer:peer]; return; } }
     NSString *meta = [part stringByAppendingString:@".json"];
     NSData *old = [NSData dataWithContentsOfFile:meta];
     if (old) {
         NSDictionary *previous = [NSJSONSerialization JSONObjectWithData:old options:0 error:nil];
-        if (![previous isEqual:b]) { [self fail:@"Transfer identifier conflict" message:m channel:c]; return; }
+        if (![previous isEqual:b]) { [self fail:@"Transfer identifier conflict" message:m channel:c peer:peer]; return; }
     } else {
         NSUInteger count = 0, completed = 0;
         unsigned long long reserved = 0;
@@ -1063,31 +1216,30 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
             if ([file hasSuffix:@".part.json"]) {
                 count++;
                 NSDictionary *spec = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:path] ?: [NSData data] options:0 error:nil];
-                if (!spec) { [self fail:@"Invalid transfer journal" message:m channel:c]; return; }
+                if (!spec) { [self fail:@"Invalid transfer journal" message:m channel:c peer:peer]; return; }
                 reserved += [spec[@"size"] unsignedLongLongValue];
             } else if (![file hasPrefix:@"."]) {
                 completed++;
                 reserved += [[[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil][NSFileSize] unsignedLongLongValue];
             }
         }
-        if (count >= 16) { [self fail:@"Too many unfinished transfers" message:m channel:c]; return; }
-        if (reserved > 2147483648ULL - (unsigned long long)size) { [self fail:@"Application storage quota exceeded (2 GiB), including reserved partial transfers" message:m channel:c]; return; }
-        if (completed >= 256 && ![[NSFileManager defaultManager] fileExistsAtPath:name]) { [self fail:@"Stored file count limit reached" message:m channel:c]; return; }
+        if (count >= 16) { [self fail:@"Too many unfinished transfers" message:m channel:c peer:peer]; return; }
+        if (reserved > 2147483648ULL - (unsigned long long)size) { [self fail:@"Application storage quota exceeded (2 GiB), including reserved partial transfers" message:m channel:c peer:peer]; return; }
+        if (completed >= 256 && ![[NSFileManager defaultManager] fileExistsAtPath:name]) { [self fail:@"Stored file count limit reached" message:m channel:c peer:peer]; return; }
         unsigned long long free = [[[NSFileManager defaultManager] attributesOfFileSystemForPath:_root error:nil][NSFileSystemFreeSize] unsignedLongLongValue];
-        if (free < (unsigned long long)size + 64ULL * 1024 * 1024) { [self fail:@"Insufficient storage: preserve at least 64 MiB free" message:m channel:c]; return; }
+        if (free < (unsigned long long)size + 64ULL * 1024 * 1024) { [self fail:@"Insufficient storage: preserve at least 64 MiB free" message:m channel:c peer:peer]; return; }
         NSError *error = nil;
         NSData *data = [NSJSONSerialization dataWithJSONObject:b options:0 error:&error];
-        if (![data writeToFile:meta options:NSDataWritingAtomic error:&error]) { [self fail:error.localizedDescription message:m channel:c]; return; }
+        if (![data writeToFile:meta options:NSDataWritingAtomic error:&error]) { [self fail:error.localizedDescription message:m channel:c peer:peer]; return; }
     }
     if (![[NSFileManager defaultManager] fileExistsAtPath:part]) [[NSFileManager defaultManager] createFileAtPath:part contents:nil attributes:nil];
     unsigned long long offset = [[[NSFileManager defaultManager] attributesOfItemAtPath:part error:nil][NSFileSize] unsignedLongLongValue];
-    if (offset > (unsigned long long)size) { [self fail:@"Partial file exceeds declared size" message:m channel:c]; return; }
-    [self send:@"ok" body:@{@"offset": @(offset)} reply:m[@"id"] channel:c];
+    if (offset > (unsigned long long)size) { [self fail:@"Partial file exceeds declared size" message:m channel:c peer:peer]; return; }
+    [self send:@"ok" body:@{@"offset": @(offset)} reply:m[@"id"] channel:c peer:peer];
 }
 
-- (BOOL)append:(NSData *)data generation:(uint64_t)generation {
-    [_tx lock]; BOOL current = _authenticated && _generation == generation && !_stopping; [_tx unlock];
-    if (!current) return NO;
+- (BOOL)append:(NSData *)data peer:(BTPeerLink *)peer {
+    if (peer.closed || _stopping) return NO;
     if (data.length < 40 || data.length > 32808) return NO;
     NSString *tid = [[NSString alloc] initWithBytes:data.bytes length:32 encoding:NSASCIIStringEncoding];
     NSString *part = [self part:tid];
@@ -1102,18 +1254,16 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
     if (offset > length || offset + data.length - 40 > [spec[@"size"] unsignedLongLongValue] || (offset < length && offset + data.length - 40 > length)) { [file closeFile]; return NO; }
     if (offset == length) { [file writeData:[data subdataWithRange:NSMakeRange(40, data.length - 40)]]; [file synchronizeFile]; length = [file offsetInFile]; }
     [file closeFile];
-    return [self send:@"file.ack" body:@{@"transferId": tid, @"offset": @(length)} reply:nil channel:5 generation:generation];
+    return [self send:@"file.ack" body:@{@"transferId": tid, @"offset": @(length)} reply:nil channel:5 peer:peer];
 }
 
-- (void)commit:(NSDictionary *)b message:(NSDictionary *)m channel:(uint16_t)c client:(int)client {
-    (void)client;
-    if (!hexString(b[@"transferId"], 32)) { [self fail:@"Invalid transfer" message:m channel:c]; return; }
-    [_tx lock]; uint64_t generation = _generation; [_tx unlock];
+- (void)commit:(NSDictionary *)b message:(NSDictionary *)m channel:(uint16_t)c peer:(BTPeerLink *)peer {
+    if (!hexString(b[@"transferId"], 32)) { [self fail:@"Invalid transfer" message:m channel:c peer:peer]; return; }
     NSString *tid = [b[@"transferId"] lowercaseString];
     NSString *part = [self part:tid];
-    if (!part) { [self fail:@"Invalid transfer" message:m channel:c]; return; }
+    if (!part) { [self fail:@"Invalid transfer" message:m channel:c peer:peer]; return; }
     @synchronized(self) {
-        if (_queuedJobs >= 8 || [_committing containsObject:tid]) { [self fail:@"Worker queue full or transfer commit already active" message:m channel:c]; return; }
+        if (_queuedJobs >= 8 || [_committing containsObject:tid]) { [self fail:@"Worker queue full or transfer commit already active" message:m channel:c peer:peer]; return; }
         _queuedJobs++;
         [_committing addObject:tid];
     }
@@ -1124,18 +1274,18 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                 NSDictionary *spec = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:meta] ?: [NSData data] options:0 error:nil];
                 NSString *destination = [self path:spec[@"name"]];
                 NSError *error = nil;
-                NSString *sha = [self hash:part job:nil error:&error];
+                NSString *sha = [self hash:part job:nil error:&error peer:peer];
                 unsigned long long length = [[[NSFileManager defaultManager] attributesOfItemAtPath:part error:nil][NSFileSize] unsignedLongLongValue];
                 if (!destination || !sha || length != [spec[@"size"] unsignedLongLongValue] || ![sha isEqual:[spec[@"sha256"] lowercaseString]]) {
-                    [self send:@"error" body:@{@"error": error.localizedDescription ?: @"Incomplete transfer or checksum mismatch"} reply:m[@"id"] channel:c generation:generation];
+                    [self send:@"error" body:@{@"error": error.localizedDescription ?: @"Incomplete transfer or checksum mismatch"} reply:m[@"id"] channel:c peer:peer];
                 } else if (rename(part.fileSystemRepresentation, destination.fileSystemRepresentation)) {
-                    [self send:@"error" body:@{@"error": @"Atomic archive rename failed"} reply:m[@"id"] channel:c generation:generation];
+                    [self send:@"error" body:@{@"error": @"Atomic archive rename failed"} reply:m[@"id"] channel:c peer:peer];
                 } else {
                     [[NSFileManager defaultManager] removeItemAtPath:meta error:nil];
-                    [self send:@"ok" body:@{@"name": spec[@"name"], @"size": @(length), @"sha256": sha} reply:m[@"id"] channel:c generation:generation];
+                    [self send:@"ok" body:@{@"name": spec[@"name"], @"size": @(length), @"sha256": sha} reply:m[@"id"] channel:c peer:peer];
                 }
             } @catch (NSException *e) {
-                [self send:@"error" body:@{@"error": e.reason ?: @"Commit failed"} reply:m[@"id"] channel:c generation:generation];
+                [self send:@"error" body:@{@"error": e.reason ?: @"Commit failed"} reply:m[@"id"] channel:c peer:peer];
             } @finally {
                 @synchronized(self) { self->_queuedJobs--; [self->_committing removeObject:tid]; }
             }
@@ -1143,35 +1293,27 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
     });
 }
 
-- (void)download:(NSDictionary *)b message:(NSDictionary *)m channel:(uint16_t)c generation:(uint64_t)generation {
-    [_tx lock]; BOOL current = _authenticated && _generation == generation && !_stopping; [_tx unlock];
-    if (!current) return;
+- (void)download:(NSDictionary *)b message:(NSDictionary *)m channel:(uint16_t)c peer:(BTPeerLink *)peer {
+    if (peer.closed || _stopping) return;
     NSString *path = [self path:b[@"name"]], *tid = b[@"transferId"];
     long long offset = [b[@"offset"] longLongValue];
     int count = [b[@"count"] intValue];
     if (!path || !hexString(tid, 32) || offset < 0 || count < 1 || count > 32768) {
-        [self send:@"error" body:@{@"error": @"Invalid artifact range"} reply:m[@"id"] channel:c generation:generation];
+        [self send:@"error" body:@{@"error": @"Invalid artifact range"} reply:m[@"id"] channel:c peer:peer];
         return;
     }
     NSFileHandle *file = [NSFileHandle fileHandleForReadingAtPath:path];
-    if (!file) { [self send:@"error" body:@{@"error": @"Artifact not found"} reply:m[@"id"] channel:c generation:generation]; return; }
+    if (!file) { [self send:@"error" body:@{@"error": @"Artifact not found"} reply:m[@"id"] channel:c peer:peer]; return; }
     @try {
         unsigned long long size = [file seekToEndOfFile];
-        if ((unsigned long long)offset > size) { [self send:@"error" body:@{@"error": @"Read beyond file"} reply:m[@"id"] channel:c generation:generation]; return; }
+        if ((unsigned long long)offset > size) { [self send:@"error" body:@{@"error": @"Read beyond file"} reply:m[@"id"] channel:c peer:peer]; return; }
         [file seekToFileOffset:(unsigned long long)offset];
         NSData *chunk = [file readDataOfLength:(NSUInteger)count];
         NSMutableData *payload = [NSMutableData dataWithLength:40];
         memcpy(payload.mutableBytes, [tid dataUsingEncoding:NSASCIIStringEncoding].bytes, 32);
         bt_put64((uint8_t *)payload.mutableBytes + 32, (uint64_t)offset);
         [payload appendData:chunk];
-        uint8_t header[BT_HEADER_SIZE];
-        [_tx lock];
-        BTHeader h = {(uint32_t)payload.length, 6, ++_sequences[6], 0};
-        bt_header_encode(header, &h);
-        BOOL ok = _authenticated && _generation == generation && [self writeRawLocked:header length:sizeof(header)] && [self writeRawLocked:payload.mutableBytes length:payload.length];
-        if (!ok && _generation == generation) [self abortActiveLinkLocked];
-        [_tx unlock];
-        if (ok) [self send:@"ok" body:@{@"length": @(chunk.length)} reply:m[@"id"] channel:c generation:generation];
+        if ([self writeFrame:payload channel:6 peer:peer]) [self send:@"ok" body:@{@"length": @(chunk.length)} reply:m[@"id"] channel:c peer:peer];
     } @finally {
         [file closeFile];
     }
@@ -1182,21 +1324,21 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
     [data writeToFile:[_root stringByAppendingPathComponent:@".jobs.json"] atomically:YES];
 }
 
-- (void)update:(NSDictionary *)state {
+- (void)update:(NSDictionary *)state peer:(BTPeerLink *)peer {
     @synchronized(self) {
         NSString *previous = _jobs[state[@"jobId"]][@"state"];
         _jobs[state[@"jobId"]] = state;
         if (![previous isEqual:state[@"state"]]) [self persist];
     }
     [self notify:@"job.progress" body:state];
-    [self send:@"job.progress" body:state reply:nil channel:5];
+    [self send:@"job.progress" body:state reply:nil channel:5 peer:peer];
 }
 
 - (BOOL)cancelled:(NSString *)jid {
     @synchronized(self) { return _stopping || (jid && [_cancelled containsObject:jid]); }
 }
 
-- (NSString *)hash:(NSString *)path job:(NSString *)jid error:(NSError **)error {
+- (NSString *)hash:(NSString *)path job:(NSString *)jid error:(NSError **)error peer:(BTPeerLink *)peer {
     FILE *file = fopen(path.fileSystemRepresentation, "rb");
     if (!file) { if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil]; return nil; }
     struct stat st;
@@ -1214,7 +1356,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
         CC_SHA256_Update(&hash, buffer, (CC_LONG)n);
         done += n;
         double progress = st.st_size ? ((double)done / (double)st.st_size) : 1;
-        if (jid && progress - last >= .1) { [self update:@{@"jobId": jid, @"state": @"running", @"progress": @(progress)}]; last = progress; }
+        if (jid && progress - last >= .1) { [self update:@{@"jobId": jid, @"state": @"running", @"progress": @(progress)} peer:peer]; last = progress; }
     }
     if (ferror(file)) failed = YES;
     fclose(file);
@@ -1224,24 +1366,24 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
     return hex(digest, sizeof(digest));
 }
 
-- (void)submit:(NSDictionary *)b message:(NSDictionary *)m channel:(uint16_t)c {
+- (void)submit:(NSDictionary *)b message:(NSDictionary *)m channel:(uint16_t)c peer:(BTPeerLink *)peer {
     NSString *jid = b[@"jobId"], *kind = b[@"kind"], *name = b[@"name"];
     NSArray<NSString *> *allowedKinds = [BTWorkerEngine supportedJobKinds];
     if (![jid isKindOfClass:NSString.class] || jid.length == 0 || jid.length > 64 || ![allowedKinds containsObject:kind] || ![name isKindOfClass:NSString.class]) {
-        [self fail:@"Invalid or unsupported job" message:m channel:c];
+        [self fail:@"Invalid or unsupported job" message:m channel:c peer:peer];
         return;
     }
     @synchronized(self) {
         if (_jobs[jid]) {
-            if (_jobSpecs[jid] && ![_jobSpecs[jid] isEqual:b]) [self fail:@"Job ID conflict" message:m channel:c];
-            else [self send:@"ok" body:_jobs[jid] reply:m[@"id"] channel:c];
+            if (_jobSpecs[jid] && ![_jobSpecs[jid] isEqual:b]) [self fail:@"Job ID conflict" message:m channel:c peer:peer];
+            else [self send:@"ok" body:_jobs[jid] reply:m[@"id"] channel:c peer:peer];
             return;
         }
-        if (_queuedJobs >= 8 || self.memoryPressure) { [self fail:@"Worker busy or paused for memory pressure" message:m channel:c]; return; }
+        if (_queuedJobs >= 8 || self.memoryPressure) { [self fail:@"Worker busy or paused for memory pressure" message:m channel:c peer:peer]; return; }
         if (_jobs.count >= 64) {
             NSString *old = nil;
             for (NSString *key in _jobs) if (![@[@"queued", @"running"] containsObject:_jobs[key][@"state"]]) { old = key; break; }
-            if (!old) { [self fail:@"Job history full" message:m channel:c]; return; }
+            if (!old) { [self fail:@"Job history full" message:m channel:c peer:peer]; return; }
             [_jobs removeObjectForKey:old];
             [_jobSpecs removeObjectForKey:old];
         }
@@ -1249,7 +1391,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
         _jobSpecs[jid] = [b copy];
         _jobs[jid] = @{@"jobId": jid, @"state": @"queued", @"progress": @0};
         [self persist];
-        [self send:@"ok" body:_jobs[jid] reply:m[@"id"] channel:c];
+        [self send:@"ok" body:_jobs[jid] reply:m[@"id"] channel:c peer:peer];
     }
     dispatch_async(_worker, ^{
         @autoreleasepool {
@@ -1257,7 +1399,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
             NSString *error = nil;
             @try {
                 if (![self cancelled:jid]) {
-                    [self update:@{@"jobId": jid, @"state": @"running", @"progress": @0}];
+                    [self update:@{@"jobId": jid, @"state": @"running", @"progress": @0} peer:peer];
                     NSString *path = [self path:name];
                     if ([kind isEqual:@"diagnostic"]) {
                         if ([name isEqual:@"version"]) result = @{@"agent": @"BackThread.Agent", @"version": @"0.3.0", @"protocol": @1};
@@ -1283,7 +1425,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                                                             return [self cancelled:jid];
                                                         }
                                                          onProgress:^(double progress) {
-                                                             [self update:@{@"jobId": jid, @"state": @"running", @"progress": @(progress)}];
+                                                             [self update:@{@"jobId": jid, @"state": @"running", @"progress": @(progress)} peer:peer];
                                                          }
                                                               error:&error];
                         }
@@ -1321,7 +1463,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                         }
                     } else {
                         NSError *e = nil;
-                        NSString *sha = [self hash:path job:jid error:&e];
+                        NSString *sha = [self hash:path job:jid error:&e peer:peer];
                         if (!sha) error = e.localizedDescription ?: @"Hash failed";
                         else if ([kind isEqual:@"verify"] && ![sha isEqual:[b[@"expectedSha256"] lowercaseString]]) error = @"Integrity verification failed";
                         else result = @{@"sha256": sha, @"verified": @([kind isEqual:@"verify"])};
@@ -1335,7 +1477,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
             NSMutableDictionary *s = [@{@"jobId": jid, @"state": state, @"progress": @([state isEqual:@"completed"] ? 1 : 0)} mutableCopy];
             if (result) s[@"result"] = result;
             if (error) s[@"error"] = error;
-            [self update:s];
+            [self update:s peer:peer];
             @synchronized(self) { self->_queuedJobs--; [self->_cancelled removeObject:jid]; }
         }
     });

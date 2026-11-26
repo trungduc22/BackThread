@@ -1,157 +1,274 @@
 #import "BTAudioReceiver.h"
 #import "BTAudioSessionCoordinator.h"
+#import <AudioToolbox/AudioToolbox.h>
 #import <AVFoundation/AVFoundation.h>
 #include <errno.h>
 
-static void BTOutput(void *ctx,AudioQueueRef q,AudioQueueBufferRef b) {
-    BTAudioReceiver *receiver=(__bridge BTAudioReceiver *)ctx;
-    pthread_mutex_lock(&receiver->_mutex);
-    BOOL active=receiver->_running;
-    uint32_t packetBytes=receiver->_packetBytes>=1920?receiver->_packetBytes:1920;
-    size_t basePrime=receiver->_primeBytes>=packetBytes?receiver->_primeBytes:5760;
-    size_t targetPrime=receiver->_syncEnabled?(basePrime+receiver->_syncAdditionalDelayBytes):basePrime;
-    if(receiver->_ring.capacity>packetBytes&&targetPrime>receiver->_ring.capacity-packetBytes)targetPrime=receiver->_ring.capacity-packetBytes;
-    if(active&&!receiver->_primed&&receiver->_ring.count>=targetPrime){receiver->_primed=YES;receiver->_underrunStreak=0;}
-    if(active&&receiver->_primed) {
-        size_t readBytes=bt_pcm_read(&receiver->_ring,b->mAudioData,packetBytes);
-        if(readBytes==0) {
-            if(++receiver->_underrunStreak>=2){receiver->_primed=NO;receiver->_underrunStreak=0;}
-        } else {
-            receiver->_underrunStreak=0;
+typedef struct {
+    BTMixer mixer;
+    atomic_bool running, interrupted;
+    atomic_int error;
+} BTAudioRenderState;
+
+static void BTOutput(void *ctx, AudioQueueRef queue, AudioQueueBufferRef buffer) {
+    BTAudioRenderState *render = ctx;
+    if (!atomic_load_explicit(&render->running, memory_order_acquire)) return;
+    unsigned frames = bt_mixer_quantum(&render->mixer);
+    bt_mixer_render(&render->mixer, buffer->mAudioData, frames);
+    buffer->mAudioDataByteSize = frames * 4u;
+    OSStatus status = AudioQueueEnqueueBuffer(queue, buffer, 0, NULL);
+    if (status != noErr) {
+        atomic_store_explicit(&render->error, status, memory_order_relaxed);
+        atomic_store_explicit(&render->running, false, memory_order_release);
+    }
+}
+
+@implementation BTAudioReceiver {
+    BTAudioRenderState _render;
+    AudioQueueRef _queue;
+    NSRecursiveLock *_lifecycle;
+    BOOL _sessionActive, _requested, _suspended, _lockFree;
+    unsigned _basePrime[BT_MAX_PEERS], _baseCapacity[BT_MAX_PEERS], _delay[BT_MAX_PEERS];
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _lockFree = bt_mixer_init(&_render.mixer) && atomic_is_lock_free(&_render.error);
+        atomic_init(&_render.running, false);
+        atomic_init(&_render.interrupted, false);
+        atomic_init(&_render.error, noErr);
+        _lifecycle = [NSRecursiveLock new];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(interruption:)
+            name:AVAudioSessionInterruptionNotification object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(reset:)
+            name:AVAudioSessionMediaServicesWereResetNotification object:nil];
+    }
+    return self;
+}
+
+- (BOOL)running { return atomic_load_explicit(&_render.running, memory_order_acquire); }
+
+- (void)setConnectedPeerCount:(unsigned)count {
+    atomic_store_explicit(&_render.mixer.connected, count, memory_order_release);
+}
+
+- (void)closeQueue {
+    atomic_store_explicit(&_render.running, false, memory_order_release);
+    if (_queue) {
+        AudioQueueStop(_queue, true);
+        AudioQueueDispose(_queue, true);
+        _queue = NULL;
+    }
+    if (_sessionActive) {
+        [[BTAudioSessionCoordinator sharedCoordinator] deactivatePcmReceiver];
+        _sessionActive = NO;
+    }
+}
+
+- (BOOL)openQueue:(NSError **)error {
+    if (!_lockFree) {
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:ENOTSUP userInfo:nil];
+        return NO;
+    }
+    if (self.running && _queue) return YES;
+    [self closeQueue];
+    if (![[BTAudioSessionCoordinator sharedCoordinator] activateForPcmReceiver:error]) return NO;
+    _sessionActive = YES;
+    AudioStreamBasicDescription format = {0};
+    format.mSampleRate = 48000;
+    format.mFormatID = kAudioFormatLinearPCM;
+    format.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
+    format.mBytesPerPacket = format.mBytesPerFrame = 4;
+    format.mFramesPerPacket = 1;
+    format.mChannelsPerFrame = 2;
+    format.mBitsPerChannel = 16;
+    OSStatus status = AudioQueueNewOutput(&format, BTOutput, &_render, NULL, NULL, 0, &_queue);
+    for (unsigned i = 0; status == noErr && i < 3; ++i) {
+        AudioQueueBufferRef buffer = NULL;
+        status = AudioQueueAllocateBuffer(_queue, BT_MAX_RENDER_FRAMES * 4u, &buffer);
+        if (status == noErr) {
+            buffer->mAudioDataByteSize = bt_mixer_quantum(&_render.mixer) * 4u;
+            memset(buffer->mAudioData, 0, buffer->mAudioDataByteSize);
+            status = AudioQueueEnqueueBuffer(_queue, buffer, 0, NULL);
         }
     }
-    else memset(b->mAudioData,0,packetBytes);
-    const int16_t *samples=b->mAudioData;
-    unsigned sampleCount=packetBytes/2;
-    for(unsigned i=0;i<sampleCount;i++){int32_t value=samples[i];if(value){receiver->_renderNonzero++;if(value<0)value=-value;if(value>receiver->_renderPeak)receiver->_renderPeak=value;}}
-    receiver->_callbacks++;
-    pthread_mutex_unlock(&receiver->_mutex);
-    b->mAudioDataByteSize=packetBytes;
-    if(active) {
-        OSStatus status=AudioQueueEnqueueBuffer(q,b,0,NULL);
-        if(status!=noErr){pthread_mutex_lock(&receiver->_mutex);receiver->_lastStatus=status;receiver->_running=NO;pthread_mutex_unlock(&receiver->_mutex);}
+    if (status == noErr) {
+        atomic_store_explicit(&_render.running, true, memory_order_release);
+        status = AudioQueueStart(_queue, NULL);
     }
+    if (status != noErr) {
+        [self closeQueue];
+        if (error) *error = [NSError errorWithDomain:NSOSStatusErrorDomain code:status userInfo:nil];
+    }
+    atomic_store_explicit(&_render.error, status, memory_order_relaxed);
+    return status == noErr;
 }
-@implementation BTAudioReceiver
-- (instancetype)init {
-    if((self=[super init])) {
-        pthread_mutex_init(&_mutex,NULL);_volume=1;_packetBytes=1920;_primeBytes=5760;_ringCapacityBytes=BT_PCM_CAPACITY;_lifecycle=[NSRecursiveLock new];
-        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(interruption:) name:AVAudioSessionInterruptionNotification object:nil];
-        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(reset:) name:AVAudioSessionMediaServicesWereResetNotification object:nil];
-    } return self;
+
+- (void)configureSlot:(unsigned)slot packet:(unsigned)packet {
+    unsigned target = _basePrime[slot] + _delay[slot];
+    unsigned capacity = MAX(_baseCapacity[slot], target + packet * 2u);
+    bt_mixer_configure(&_render.mixer.peers[slot], packet, target, capacity);
 }
-- (void)configureForPacketMs:(int)packetMs primeMs:(int)primeMs ringCapacityMs:(int)ringMs {
+
+- (BOOL)startPeer:(unsigned)slot packetMs:(int)packetMs primeMs:(int)primeMs ringMs:(int)ringMs error:(NSError **)error {
+    if (slot >= BT_MAX_PEERS) return NO;
     [_lifecycle lock];
-    uint32_t pkt=(packetMs==20)?3840:1920;
-    size_t cap=(ringMs>=100&&ringMs<=850)?(size_t)ringMs*192:(pkt==3840?38400:BT_PCM_CAPACITY);
-    if(cap<BT_PCM_CAPACITY)cap=BT_PCM_CAPACITY;
-    if(cap>BT_PCM_CAPACITY_MAX)cap=BT_PCM_CAPACITY_MAX;
-    cap-=(cap%4);
-    size_t prime=(primeMs>=10&&primeMs<=180)?(size_t)primeMs*192:(pkt==3840?13440:5760);
-    if(prime<pkt)prime=pkt;
-    if(prime>cap-pkt)prime=cap-pkt;
-    pthread_mutex_lock(&_mutex);
-    _packetBytes=pkt;
-    _primeBytes=prime;
-    _ringCapacityBytes=cap;
-    pthread_mutex_unlock(&_mutex);
-    [_lifecycle unlock];
-}
-- (void)setSyncAdditionalDelayMs:(int)additionalDelayMs enabled:(BOOL)enabled {
-    int clamped = additionalDelayMs < 0 ? 0 : (additionalDelayMs > 800 ? 800 : additionalDelayMs);
-    size_t delayBytes = enabled ? (size_t)clamped * 192 : 0;
-    delayBytes -= (delayBytes % 4);
-    pthread_mutex_lock(&_mutex);
-    _syncEnabled = enabled;
-    _syncAdditionalDelayBytes = delayBytes;
-    if (enabled && _ring.capacity < _primeBytes + delayBytes + _packetBytes * 4) {
-        size_t needed = _primeBytes + delayBytes + _packetBytes * 4;
-        if (needed > BT_PCM_CAPACITY_MAX) needed = BT_PCM_CAPACITY_MAX;
-        needed -= (needed % 4);
-        _ringCapacityBytes = needed;
-        _ring.capacity = needed;
-    }
-    /* Never restart AudioQueue; allow smooth re-prime only if newly enabled delay exceeds current fill. */
-    if (enabled && _primed && _ring.count + _packetBytes < _primeBytes + delayBytes) {
-        _primed = NO;
-    }
-    pthread_mutex_unlock(&_mutex);
-}
-- (BOOL)running { pthread_mutex_lock(&_mutex);BOOL v=_running;pthread_mutex_unlock(&_mutex);return v; }
-- (BOOL)failStart:(OSStatus)status error:(NSError **)error {
-    [self stop];pthread_mutex_lock(&_mutex);_lastStatus=status;pthread_mutex_unlock(&_mutex);
-    if(error)*error=[NSError errorWithDomain:NSOSStatusErrorDomain code:status userInfo:nil];return NO;
-}
-- (BOOL)start:(NSError **)error {
-    [_lifecycle lock];@try {
-    [self stop];
-    if(![[BTAudioSessionCoordinator sharedCoordinator] activateForPcmReceiver:error])return NO;
-    _sessionActive=YES;
-    AudioStreamBasicDescription f={0};f.mSampleRate=48000;f.mFormatID=kAudioFormatLinearPCM;f.mFormatFlags=kLinearPCMFormatFlagIsSignedInteger|kLinearPCMFormatFlagIsPacked;f.mBytesPerPacket=4;f.mFramesPerPacket=1;f.mBytesPerFrame=4;f.mChannelsPerFrame=2;f.mBitsPerChannel=16;
-    OSStatus status=AudioQueueNewOutput(&f,BTOutput,(__bridge void *)self,NULL,NULL,0,&_queue);
-    if(status!=noErr)return [self failStart:status error:error];
-    pthread_mutex_lock(&_mutex);
-    uint32_t packetBytes=_packetBytes>=1920?_packetBytes:1920;
-    size_t ringCap=_ringCapacityBytes>=BT_PCM_CAPACITY?_ringCapacityBytes:BT_PCM_CAPACITY;
-    bt_pcm_init(&_ring,ringCap);
-    _primed=NO;_underrunStreak=0;_interrupted=NO;_running=YES;_lastStatus=noErr;_callbacks=0;_inputNonzero=_renderNonzero=0;_inputPeak=_renderPeak=0;
-    pthread_mutex_unlock(&_mutex);
-    for(int i=0;i<3;i++) {
-        status=AudioQueueAllocateBuffer(_queue,packetBytes,&_buffers[i]);
-        if(status!=noErr)return [self failStart:status error:error];
-        memset(_buffers[i]->mAudioData,0,packetBytes);_buffers[i]->mAudioDataByteSize=packetBytes;status=AudioQueueEnqueueBuffer(_queue,_buffers[i],0,NULL);
-        if(status!=noErr)return [self failStart:status error:error];
-    }
-    status=AudioQueueSetParameter(_queue,kAudioQueueParam_Volume,_volume);
-    if(status!=noErr)return [self failStart:status error:error];
-    status=AudioQueueStart(_queue,NULL);
-    if(status!=noErr)return [self failStart:status error:error];
-    _requested=YES;
-    return YES;
+    @try {
+        unsigned packet = packetMs == 20 ? 960u : 480u;
+        _basePrime[slot] = primeMs >= 10 && primeMs <= 180 ? (unsigned)primeMs * 48u : (packetMs == 20 ? 3360u : 1440u);
+        _baseCapacity[slot] = ringMs >= 100 && ringMs <= 850 ? (unsigned)ringMs * 48u : (packetMs == 20 ? 9600u : 4800u);
+        [self configureSlot:slot packet:packet];
+        BTMixPeer *peer = &_render.mixer.peers[slot];
+        atomic_store_explicit(&peer->active, true, memory_order_release);
+        if (![self openQueue:error]) {
+            atomic_store_explicit(&peer->active, false, memory_order_release);
+            return NO;
+        }
+        _requested = YES;
+        return YES;
     } @finally { [_lifecycle unlock]; }
 }
-- (void)receive:(NSData *)data { pthread_mutex_lock(&_mutex);if(_running&&!_interrupted){const uint8_t *bytes=data.bytes;for(NSUInteger i=0;i+1<data.length;i+=2){int32_t value=(int16_t)((uint16_t)bytes[i]|(uint16_t)bytes[i+1]<<8);if(value){_inputNonzero++;if(value<0)value=-value;if(value>_inputPeak)_inputPeak=value;}}bt_pcm_write(&_ring,data.bytes,data.length);}pthread_mutex_unlock(&_mutex); }
+
+- (void)receive:(NSData *)data peer:(unsigned)slot {
+    [_lifecycle lock];
+    if (self.running) bt_mixer_push(&_render.mixer, slot, data.bytes, data.length);
+    [_lifecycle unlock];
+}
+
+- (void)setGain:(float)gain muted:(BOOL)muted peer:(unsigned)slot {
+    if (slot < BT_MAX_PEERS) bt_mixer_gain(&_render.mixer.peers[slot], gain, muted);
+}
+
+- (void)setSyncAdditionalDelayMs:(int)delay enabled:(BOOL)enabled peer:(unsigned)slot {
+    if (slot >= BT_MAX_PEERS) return;
+    [_lifecycle lock];
+    unsigned frames = enabled ? (unsigned)MAX(0, MIN(delay, 800)) * 48u : 0u;
+    if (frames != _delay[slot]) {
+        _delay[slot] = frames;
+        BTMixPeer *peer = &_render.mixer.peers[slot];
+        [self configureSlot:slot packet:atomic_load_explicit(&peer->packet_frames, memory_order_relaxed)];
+    }
+    [_lifecycle unlock];
+}
+
+- (void)stopPeer:(unsigned)slot {
+    if (slot >= BT_MAX_PEERS) return;
+    [_lifecycle lock];
+    BTMixPeer *peer = &_render.mixer.peers[slot];
+    atomic_store_explicit(&peer->active, false, memory_order_release);
+    bt_mixer_flush(peer);
+    [_lifecycle unlock];
+}
+
+- (void)updateSuspension {
+    atomic_store_explicit(&_render.mixer.suspended,
+        _suspended || atomic_load_explicit(&_render.interrupted, memory_order_relaxed), memory_order_release);
+    for (unsigned i = 0; i < BT_MAX_PEERS; ++i) bt_mixer_flush(&_render.mixer.peers[i]);
+}
+
+- (void)setSuspended:(BOOL)suspended {
+    [_lifecycle lock];
+    if (_suspended != suspended) {
+        _suspended = suspended;
+        [self updateSuspension];
+    }
+    [_lifecycle unlock];
+}
+
+- (void)stopIfDisconnected {
+    [_lifecycle lock];
+    if (atomic_load_explicit(&_render.mixer.connected, memory_order_acquire) == 0) [self stop];
+    [_lifecycle unlock];
+}
+
 - (void)stop {
     [_lifecycle lock];
-    _requested=NO;
-    pthread_mutex_lock(&_mutex);_running=NO;_primed=NO;_underrunStreak=0;_interrupted=NO;bt_pcm_clear(&_ring);pthread_mutex_unlock(&_mutex);
-    if(_queue) { AudioQueueStop(_queue,true);AudioQueueDispose(_queue,true);_queue=NULL; }
-    if(_sessionActive){[[BTAudioSessionCoordinator sharedCoordinator] deactivatePcmReceiver];_sessionActive=NO;}
+    _requested = NO;
+    [self closeQueue];
+    for (unsigned i = 0; i < BT_MAX_PEERS; ++i) [self stopPeer:i];
+    atomic_store_explicit(&_render.interrupted, false, memory_order_relaxed);
+    [self updateSuspension];
     [_lifecycle unlock];
 }
-- (BOOL)setVolume:(float)value error:(NSError **)error {
-    [_lifecycle lock];@try {
-        if(!isfinite(value)||value<0||value>1){if(error)*error=[NSError errorWithDomain:NSPOSIXErrorDomain code:EINVAL userInfo:nil];return NO;}
-        OSStatus status=_queue?AudioQueueSetParameter(_queue,kAudioQueueParam_Volume,value):noErr;
-        if(status!=noErr){pthread_mutex_lock(&_mutex);_lastStatus=status;pthread_mutex_unlock(&_mutex);if(error)*error=[NSError errorWithDomain:NSOSStatusErrorDomain code:status userInfo:nil];return NO;}
-        _volume=value;return YES;
-    } @finally{[_lifecycle unlock];}
-}
+
 - (NSDictionary *)statistics {
-    [_lifecycle lock];@try {
-    pthread_mutex_lock(&_mutex);size_t buffered=_ring.count,ringCap=_ringCapacityBytes,primeBytes=_primeBytes;uint32_t packetBytes=_packetBytes;uint64_t dropped=_ring.dropped,silence=_ring.silence,callbacks=_callbacks;OSStatus status=_lastStatus;BOOL running=_running,primed=_primed,interrupted=_interrupted;uint64_t inputNonzero=_inputNonzero,renderNonzero=_renderNonzero;int32_t inputPeak=_inputPeak,renderPeak=_renderPeak;pthread_mutex_unlock(&_mutex);
-    UInt32 queueRunning=0,size=sizeof(queueRunning);AudioQueueParameterValue gain=_volume;OSStatus runningStatus=noErr,gainStatus=noErr;if(_queue){runningStatus=AudioQueueGetProperty(_queue,kAudioQueueProperty_IsRunning,&queueRunning,&size);gainStatus=AudioQueueGetParameter(_queue,kAudioQueueParam_Volume,&gain);}
-    NSMutableArray *routes=[NSMutableArray new];AVAudioSession *session=[AVAudioSession sharedInstance];for(AVAudioSessionPortDescription *port in session.currentRoute.outputs)if(port.portType)[routes addObject:port.portType];
-    return @{@"bufferedBytes":@(buffered),@"droppedBytes":@(dropped),@"silenceBytes":@(silence),@"callbacks":@(callbacks),@"lastOSStatus":@(status),@"running":@(running),@"primed":@(primed),@"interrupted":@(interrupted),@"packetBytes":@(packetBytes),@"primeBytes":@(primeBytes),@"ringCapacityBytes":@(ringCap),@"routeTypes":routes,@"outputVolume":@(session.outputVolume),@"hardwareOutputLatencyMs":@(session.outputLatency*1000.0),@"syncEnabled":@(_syncEnabled),@"syncAdditionalDelayMs":@(_syncAdditionalDelayBytes/192),@"queueRunning":@(queueRunning!=0),@"queueGain":@(gain),@"queueRunningStatus":@(runningStatus),@"queueGainStatus":@(gainStatus),@"queuePresent":@(_queue!=NULL),@"hardwareSampleRate":@(session.sampleRate),@"sessionCategory":session.category?:@"",@"sessionMode":session.mode?:@"",@"otherAudioPlaying":@(session.otherAudioPlaying),@"secondaryAudioSilencedHint":@(session.secondaryAudioShouldBeSilencedHint),@"inputPeak":@(inputPeak),@"renderPeak":@(renderPeak),@"inputNonzeroSamples":@(inputNonzero),@"renderNonzeroSamples":@(renderNonzero)};
-    } @finally{[_lifecycle unlock];}
-}
-- (void)interruption:(NSNotification *)n {
-    [_lifecycle lock];@try {
-    // Delayed resume notifications must never reactivate a session after stop/disconnect.
-    if(!_requested||!_queue||!self.running)return;
-    if([n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue]==AVAudioSessionInterruptionTypeBegan) { OSStatus status=AudioQueuePause(_queue);pthread_mutex_lock(&_mutex);bt_pcm_clear(&_ring);_primed=NO;_underrunStreak=0;_interrupted=YES;_lastStatus=status;if(status!=noErr)_running=NO;pthread_mutex_unlock(&_mutex); }
-    else if([n.userInfo[AVAudioSessionInterruptionOptionKey] unsignedIntegerValue]&AVAudioSessionInterruptionOptionShouldResume) {
-        NSError *error=nil;BOOL activated=[[BTAudioSessionCoordinator sharedCoordinator] reactivateIfNeeded:&error];OSStatus status=activated&&_queue?AudioQueueStart(_queue,NULL):-1;
-        pthread_mutex_lock(&_mutex);bt_pcm_clear(&_ring);_primed=NO;_underrunStreak=0;_interrupted=NO;_lastStatus=status;if(status!=noErr)_running=NO;pthread_mutex_unlock(&_mutex);
-    }
+    [_lifecycle lock];
+    @try {
+        size_t buffered = 0, dropped = 0, silence = 0, prime = 0, cap = 0, delay = 0;
+        for (unsigned i = 0; i < BT_MAX_PEERS; ++i) {
+            BTMixPeer *p = &_render.mixer.peers[i];
+            dropped += atomic_load_explicit(&p->dropped, memory_order_relaxed) * 4u;
+            silence += atomic_load_explicit(&p->silence, memory_order_relaxed) * 4u;
+            if (!atomic_load_explicit(&p->active, memory_order_relaxed)) continue;
+            buffered += bt_mixer_buffered(p) * 4u;
+            prime += atomic_load_explicit(&p->target, memory_order_relaxed) * 4u;
+            cap += atomic_load_explicit(&p->capacity, memory_order_relaxed) * 4u;
+            delay = MAX(delay, _delay[i]);
+        }
+        UInt32 queueRunning = 0, size = sizeof(queueRunning);
+        AudioQueueParameterValue gain = 1.0f;
+        OSStatus runningStatus = noErr, gainStatus = noErr;
+        if (_queue) {
+            runningStatus = AudioQueueGetProperty(_queue, kAudioQueueProperty_IsRunning, &queueRunning, &size);
+            gainStatus = AudioQueueGetParameter(_queue, kAudioQueueParam_Volume, &gain);
+        }
+        AVAudioSession *session = [AVAudioSession sharedInstance];
+        NSMutableArray *routes = [NSMutableArray new];
+        for (AVAudioSessionPortDescription *port in session.currentRoute.outputs)
+            if (port.portType) [routes addObject:port.portType];
+        return @{@"bufferedBytes": @(buffered), @"droppedBytes": @(dropped), @"silenceBytes": @(silence),
+            @"callbacks": @(atomic_load_explicit(&_render.mixer.callbacks, memory_order_relaxed)),
+            @"lastOSStatus": @(atomic_load_explicit(&_render.error, memory_order_relaxed)), @"running": @(self.running),
+            @"primed": @(prime > 0 && buffered >= prime), @"packetBytes": @(bt_mixer_quantum(&_render.mixer) * 4u),
+            @"interrupted": @(atomic_load_explicit(&_render.interrupted, memory_order_relaxed)),
+            @"primeBytes": @(prime), @"ringCapacityBytes": @(cap), @"routeTypes": routes, @"outputVolume": @(session.outputVolume),
+            @"hardwareOutputLatencyMs": @(session.outputLatency * 1000.0), @"syncEnabled": @(delay != 0),
+            @"syncAdditionalDelayMs": @(delay / 48u), @"queueRunning": @(queueRunning != 0), @"queueGain": @(gain),
+            @"queueRunningStatus": @(runningStatus), @"queueGainStatus": @(gainStatus), @"queuePresent": @(_queue != NULL),
+            @"hardwareSampleRate": @(session.sampleRate), @"sessionCategory": session.category ?: @"",
+            @"sessionMode": session.mode ?: @"", @"otherAudioPlaying": @(session.otherAudioPlaying),
+            @"secondaryAudioSilencedHint": @(session.secondaryAudioShouldBeSilencedHint),
+            @"inputPeak": @(atomic_load_explicit(&_render.mixer.input_peak, memory_order_relaxed)),
+            @"renderPeak": @(atomic_load_explicit(&_render.mixer.render_peak, memory_order_relaxed)),
+            @"inputNonzeroSamples": @(atomic_load_explicit(&_render.mixer.input_nonzero, memory_order_relaxed)),
+            @"renderNonzeroSamples": @(atomic_load_explicit(&_render.mixer.render_nonzero, memory_order_relaxed))};
     } @finally { [_lifecycle unlock]; }
 }
-- (void)reset:(NSNotification *)n {
-    (void)n;[_lifecycle lock];@try {
-        // Check intent under the same lock as Stop. A failed queue still needs recovery,
-        // while an old reset delivered after Stop must never restart playback.
-        if(_requested){NSError *error=nil;[self start:&error];}
-    } @finally{[_lifecycle unlock];}
+
+- (void)interruption:(NSNotification *)notification {
+    [_lifecycle lock];
+    @try {
+        if (!_requested || !_queue) return;
+        OSStatus status = noErr;
+        if ([notification.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeBegan) {
+            atomic_store_explicit(&_render.interrupted, true, memory_order_relaxed);
+            [self updateSuspension];
+            status = AudioQueuePause(_queue);
+        } else if ([notification.userInfo[AVAudioSessionInterruptionOptionKey] unsignedIntegerValue] & AVAudioSessionInterruptionOptionShouldResume) {
+            status = [[BTAudioSessionCoordinator sharedCoordinator] reactivateIfNeeded:NULL] ? AudioQueueStart(_queue, NULL) : -1;
+            atomic_store_explicit(&_render.interrupted, status != noErr, memory_order_relaxed);
+            [self updateSuspension];
+        }
+        atomic_store_explicit(&_render.error, status, memory_order_relaxed);
+        if (status != noErr) atomic_store_explicit(&_render.running, false, memory_order_release);
+    } @finally { [_lifecycle unlock]; }
 }
-- (void)dealloc { [[NSNotificationCenter defaultCenter] removeObserver:self];[self stop];pthread_mutex_destroy(&_mutex); }
+
+- (void)reset:(NSNotification *)notification {
+    (void)notification;
+    [_lifecycle lock];
+    @try {
+        if (_requested) {
+            [self closeQueue];
+            atomic_store_explicit(&_render.interrupted, false, memory_order_relaxed);
+            [self updateSuspension];
+            [self openQueue:NULL];
+        }
+    } @finally { [_lifecycle unlock]; }
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [self stop];
+}
 @end

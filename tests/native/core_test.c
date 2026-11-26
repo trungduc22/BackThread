@@ -5,7 +5,6 @@
 #include <string.h>
 int main(void) {
     assert(BT_HEADER_SIZE == 24);
-    assert(BT_PCM_CAPACITY == 19200);
 
     uint8_t header[24];
     BTHeader in = {1920, 2, 0x10203040, 0x0102030405060708ULL}, out;
@@ -25,60 +24,19 @@ int main(void) {
     BTHeader ch0 = {16, 0, 1, 0}; assert(bt_header_encode(header, &ch0) != 0);
     BTHeader ch8 = {16, 8, 1, 0}; assert(bt_header_encode(header, &ch8) != 0);
 
-    BTPcmRing r; memset(&r, 0, sizeof(r));
-    uint8_t input[1920], output[1920];
-    for (int i = 0; i < 1920; i++) input[i] = (uint8_t)i;
-    for (int i = 0; i < 15; i++) assert(bt_pcm_write(&r, input, sizeof(input)) == 0);
-    assert(r.count == 19200 && r.dropped == 9600);
-    for (int i = 0; i < 10; i++) {
-        assert(bt_pcm_read(&r, output, sizeof(output)) == 1920);
-        assert(memcmp(input, output, 1920) == 0);
+    static BTMixer mixer;
+    assert(bt_mixer_init(&mixer));
+    bt_mixer_configure(&mixer.peers[0], 480, 480, 4800);
+    atomic_store(&mixer.peers[0].active, true);
+    uint8_t frame[1920];
+    for (size_t i = 0; i < sizeof(frame); i += 2u) {
+        frame[i] = 0x00;
+        frame[i + 1u] = 0x10;
     }
-    assert(bt_pcm_read(&r, output, sizeof(output)) == 0);
-    for (int i = 0; i < 1920; i++) assert(output[i] == 0);
-    assert(r.silence == 1920);
-    assert(bt_pcm_write(&r, input, 3) != 0);
-
-    // Wrap-around preservation test
-    bt_pcm_clear(&r);
-    assert(r.count == 0 && r.head == 0);
-    uint8_t chunk[3840];
-    for (size_t i = 0; i < sizeof(chunk); i++) chunk[i] = (uint8_t)((i * 7 + 3) & 0xFF);
-    for (int i = 0; i < 4; i++) assert(bt_pcm_write(&r, chunk, sizeof(chunk)) == 0); // 15360 written
-    uint8_t drained[7680];
-    assert(bt_pcm_read(&r, drained, sizeof(drained)) == 7680); // head at 7680, count 7680
-    assert(memcmp(drained, chunk, 3840) == 0);
-    assert(memcmp(drained + 3840, chunk, 3840) == 0);
-    for (int i = 0; i < 3; i++) assert(bt_pcm_write(&r, chunk, sizeof(chunk)) == 0); // wraps across 19200, drops 0
-    assert(r.count == 19200);
-    for (int i = 0; i < 5; i++) {
-        assert(bt_pcm_read(&r, drained, 3840) == 3840);
-        assert(memcmp(drained, chunk, 3840) == 0);
-    }
-    assert(r.count == 0);
-
-    // Adaptive 200 ms Wi-Fi ring buffer (38400 bytes, 20 ms = 3840-byte packets)
-    assert(BT_PCM_CAPACITY_MAX == 163200);
-    BTPcmRing wifiRing;
-    bt_pcm_init(&wifiRing, 38400);
-    assert(wifiRing.capacity == 38400 && wifiRing.count == 0 && wifiRing.head == 0);
-    for (int i = 0; i < 12; i++) assert(bt_pcm_write(&wifiRing, chunk, sizeof(chunk)) == 0); // 46080 written -> 7680 dropped
-    assert(wifiRing.count == 38400 && wifiRing.dropped == 7680);
-    for (int i = 0; i < 10; i++) {
-        assert(bt_pcm_read(&wifiRing, drained, 3840) == 3840);
-        assert(memcmp(drained, chunk, 3840) == 0);
-    }
-    assert(wifiRing.count == 0);
-    assert(bt_pcm_read(&wifiRing, drained, 3840) == 0);
-    assert(wifiRing.silence == 3840);
-
-    // Bounded 850 ms Adaptive Audio Sync ring capacity (163200 bytes)
-    BTPcmRing syncRing;
-    bt_pcm_init(&syncRing, BT_PCM_CAPACITY_MAX);
-    assert(syncRing.capacity == 163200 && syncRing.count == 0);
-    for (int i = 0; i < 45; i++) assert(bt_pcm_write(&syncRing, chunk, sizeof(chunk)) == 0); // 172800 -> 9600 dropped
-    assert(syncRing.count == 163200 && syncRing.dropped == 9600);
-
+    assert(bt_mixer_push(&mixer, 0, frame, sizeof(frame)) == 480);
+    int16_t output[960];
+    bt_mixer_render(&mixer, output, 480);
+    for (size_t i = 0; i < 960u; ++i) assert(output[i] == 4096);
     puts("PASS native protocol and PCM ring");
     return 0;
 }
