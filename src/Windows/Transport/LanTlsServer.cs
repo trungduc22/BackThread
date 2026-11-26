@@ -41,12 +41,13 @@ public sealed class LanTlsServer : IAsyncDisposable
     private readonly IPAddress bindAddress;
     private readonly TcpListener listener;
     private readonly SemaphoreSlim handshakeSlots = new(8, 8);
-    private readonly Channel<IncomingTlsSession> accepted = Channel.CreateBounded<IncomingTlsSession>(new BoundedChannelOptions(2)
+    private readonly Channel<IncomingTlsSession> accepted = Channel.CreateBounded<IncomingTlsSession>(new BoundedChannelOptions(8)
     {
-        FullMode = BoundedChannelFullMode.DropOldest
+        FullMode = BoundedChannelFullMode.Wait
     });
     private readonly CancellationTokenSource stop = new();
     private Task? acceptLoop;
+    private readonly List<Task> handshakes = [];
 
     public int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
     public string Fingerprint => fingerprint;
@@ -100,11 +101,8 @@ public sealed class LanTlsServer : IAsyncDisposable
 
                 var captured = tcp;
                 tcp = null;
-                _ = Task.Run(async () =>
-                {
-                    try { await HandleClientAsync(captured, ct); }
-                    finally { handshakeSlots.Release(); }
-                }, CancellationToken.None);
+                handshakes.RemoveAll(task => task.IsCompletedSuccessfully);
+                handshakes.Add(HandleAcceptedClientAsync(captured, ct));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -123,6 +121,13 @@ public sealed class LanTlsServer : IAsyncDisposable
                 try { await Task.Delay(250, ct); } catch { break; }
             }
         }
+    }
+
+    private async Task HandleAcceptedClientAsync(TcpClient tcp, CancellationToken ct)
+    {
+        try { await HandleClientAsync(tcp, ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally { handshakeSlots.Release(); }
     }
 
     private async Task HandleClientAsync(TcpClient tcp, CancellationToken ct)
@@ -275,6 +280,7 @@ public sealed class LanTlsServer : IAsyncDisposable
         {
             try { await acceptLoop; } catch { }
         }
+        await Task.WhenAll(handshakes);
         while (accepted.Reader.TryRead(out var leftover))
             await leftover.DisposeAsync();
         handshakeSlots.Dispose();

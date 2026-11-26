@@ -387,7 +387,7 @@ public sealed class ActiveRouteManager
                 failoverCount++;
             route = newRoute;
             remoteAddress = remote;
-            activeDeviceId = deviceId ?? activeDeviceId;
+            activeDeviceId = newRoute == TransportRouteKind.None ? null : deviceId;
             connectedSince = newRoute == TransportRouteKind.None ? 0 : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (newRoute == TransportRouteKind.None) rttMs = null;
             snap = new ActiveRouteSnapshot(route, remoteAddress, activeDeviceId, rttMs, AdaptiveAudioProfile.ForRoute(route), failoverCount, connectedSince);

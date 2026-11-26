@@ -40,6 +40,7 @@
 
   <ItemGroup>
     <PackageReference Include="NativeShellKit.Core" />
+    <PackageReference Include="LopitanCore.Engine" />
     <PackageReference Include="LopitanCore.Ipc" />
   </ItemGroup>
 </Project>

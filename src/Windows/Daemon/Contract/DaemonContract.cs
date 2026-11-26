@@ -53,6 +53,11 @@ public static class DaemonOperations
     public const string LanDevicesList = "lan.devices.list";
     public const string LanDevicesRevoke = "lan.devices.revoke";
     public const string LanDevicesRemove = "lan.devices.remove";
+    public const string PeersList = "peers.list";
+    public const string PeersSelect = "peers.select";
+    public const string PeersAudioGainSet = "peers.audio.gain.set";
+    public const string PeersAudioMuteSet = "peers.audio.mute.set";
+    public const string PeersLeaseStatus = "peers.lease.status";
     public const string DeckState = "deck.state";
     public const string DeckSave = "deck.save";
     public const string DeckInvoke = "deck.invoke";
@@ -87,6 +92,7 @@ public static class DaemonOperations
     public static readonly IReadOnlyList<string> All =
     (string[])[
         StatusGet, TelemetryGet, LanStatus, LanPairStart, LanDevicesList, LanDevicesRevoke, LanDevicesRemove,
+        PeersList, PeersSelect, PeersAudioGainSet, PeersAudioMuteSet, PeersLeaseStatus,
         DeckState, DeckSave, DeckInvoke, DeckProfileSet, DeckPresetApply,
         AudioState, AudioModeSet, AudioVolumeSet, AudioMixerList, AudioMixerSet,
         AudioSyncStatus, AudioSyncSet, AudioSyncCalibrate,

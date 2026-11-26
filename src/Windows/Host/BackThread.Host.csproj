@@ -14,6 +14,7 @@
   <FrameworkReference Include="Microsoft.AspNetCore.App" Condition="'$(BackThreadDaemonBuild)' != 'true'" />
   <ProjectReference Include="../Transport/BackThread.Transport.csproj" /><ProjectReference Include="../Audio/BackThread.Audio.csproj" />
   <ProjectReference Include="../Media/BackThread.Media.csproj" /><ProjectReference Include="../Events/BackThread.Events.csproj" /><ProjectReference Include="../Worker/BackThread.Worker.csproj" />
+  <PackageReference Include="LopitanCore.Engine" />
   <InternalsVisibleTo Include="BackThread.Tests" />
  </ItemGroup>
 </Project>

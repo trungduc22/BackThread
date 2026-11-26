@@ -23,6 +23,7 @@ public sealed record HostConfig
     public string KeyFile { get; set; } = "config/session.key";
     /// <summary>auto | usb | wifi | localhost</summary>
     public string Transport { get; set; } = "auto";
+    public int MaxPeerSessions { get; set; } = 4;
     public int DevicePort { get; set; } = 23451;
     public string? DeviceSerial { get; set; }
     public int ApiPort { get; set; } = 23452;

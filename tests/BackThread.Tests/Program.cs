@@ -510,6 +510,7 @@ if (OperatingSystem.IsWindows())
 await ReliabilityAndRootedTests.RunAllAsync(Test, ct);
 await AudioSyncTests.RunAllAsync(Test);
 await DeviceRemovalAndDeckTests.RunAllAsync(Test);
+await MultiPeerTests.RunAllAsync(Test, root, key, ct);
 
 string report = Path.GetFullPath(Environment.GetEnvironmentVariable("BACKTHREAD_TEST_REPORT") ?? "artifacts/test-results.json"); Directory.CreateDirectory(Path.GetDirectoryName(report)!); await File.WriteAllTextAsync(report, JsonSerializer.Serialize(new { timestampUtc = DateTimeOffset.UtcNow, simulated = true, results, failed }, new JsonSerializerOptions { WriteIndented = true }), ct);
 Console.WriteLine($"{results.Count - failed}/{results.Count} passed; report: {report}");

@@ -67,6 +67,11 @@ public sealed class Connection : IAsyncDisposable
         // A coalescing wake-up avoids an unbounded semaphore count when audio is dropped.
         if (ready.CurrentCount == 0) { try { ready.Release(); } catch (SemaphoreFullException) { } }
     }
+    public void DiscardPendingAudio()
+    {
+        while (audio.Reader.TryRead(out _)) { }
+    }
+
     public async Task<Message> RequestAsync(LogicalChannel channel, string type, object body, CancellationToken ct, TimeSpan? timeout = null)
     {
         if (pending.Count >= 64) throw new IOException("Too many pending requests");

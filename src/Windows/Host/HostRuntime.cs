@@ -29,32 +29,29 @@ public sealed class HostRuntime : IDisposable
     public AudioSyncCoordinator AudioSync { get; }
     public StreamDeckService StreamDeck { get; }
     public Action<string>? OnOpenDashboardPageRequested { get; set; }
-    private volatile CancellationTokenSource? activeSessionCts;
     private readonly ISystemTelemetryProvider telemetryProvider;
     private readonly IPerAppAudioMixer audioMixer;
     private readonly IGpuMonitor gpuMonitor;
     private readonly ProcessMonitorService processMonitor;
     private readonly SemaphoreSlim actions = new(1, 1);
     private readonly SemaphoreSlim bufferedRequests = new(4, 4);
-    private readonly SemaphoreSlim audioPolicySignal = new(0, 1);
     private readonly SemaphoreSlim audioControlGate = new(1, 1);
     private readonly SemaphoreSlim mediaChangedSignal = new(0, 1);
     private readonly object stateGate = new();
 
-    private Connection? connection;
-    private RemoteWorker? worker;
+    private readonly PeerSessions peers;
+    private readonly Lock routeGate = new();
+    private PeerSession? publishedRoute;
+    private Connection? connection => peers.Selected?.Connection;
+    private LoopbackBridge? audio => peers.Selected?.Bridge;
     private string state = "starting", lastError = "", audioError = "";
-    private LoopbackBridge? audio;
     private bool lastLivePcmDesired = true;
     private AudioOutputMode audioOutputMode;
     private float phoneAppGain;
     private float phonePlayerVolume = 1f;
     private string preferredVolumeLayer = "auto";
     private PowerProfile powerProfile;
-    private ClientViewportState viewport = new();
     private SystemTelemetrySnapshot? latestTelemetry;
-    private readonly CancellationTokenSource? disposedCts = new();
-    private CancellationTokenSource? liveAudioSliceCts;
 
     private X509Certificate2? lanCert;
     private LanTlsServer? lanServer;
@@ -91,6 +88,9 @@ public sealed class HostRuntime : IDisposable
         string? dataDirectory = null)
     {
         this.config = config;
+        if (config.MaxPeerSessions is < 1 or > 4)
+            throw new InvalidDataException("maxPeerSessions must be between 1 and 4.");
+        peers = new PeerSessions(config.MaxPeerSessions, TimeSpan.FromSeconds(20));
         this.endpointAudio = audioController ?? new WindowsEndpointAudio();
         this.telemetryProvider = telemetryProvider ?? new SystemTelemetryProvider();
         this.audioMixer = audioMixer ?? new WindowsPerAppAudioMixer();
@@ -247,7 +247,7 @@ public sealed class HostRuntime : IDisposable
                     ("audioPacketMs", audio?.ActivePacketMs ?? route.AudioProfile.PacketMs),
                     ("audioSilenceSleep", audio?.IsInSilenceSleep ?? false),
                     ("powerProfile", powerProfile.ToString()),
-                    ("viewportTab", viewport.Tab),
+                    ("viewportTab", peers.Selected?.Viewport.Tab ?? "now"),
                     ("lanEnabled", lanServer is not null),
                     ("lanPort", lanServer?.Port ?? config.Lan.Port),
                     ("lanCheckCode", lanServer?.HumanCheckCode),
@@ -293,7 +293,7 @@ public sealed class HostRuntime : IDisposable
         lock (stateGate) { state = value; lastError = error; }
         Log?.Invoke(value + (error.Length == 0 ? "" : ": " + error));
     }
-    public RemoteWorker Worker => worker ?? throw new IOException("Agent is not connected");
+    public RemoteWorker Worker => peers.Selected?.Worker ?? throw new IOException("Agent is not connected");
 
     public PowerProfile SetPowerProfile(PowerProfile profile)
     {
@@ -315,14 +315,14 @@ public sealed class HostRuntime : IDisposable
     public bool RevokeDevice(string deviceId)
     {
         bool ok = Devices.Revoke(deviceId);
-        DisconnectIfActiveDevice(deviceId);
+        DisconnectDevice(deviceId);
         return ok;
     }
 
     public bool RemoveDevice(string deviceId)
     {
         bool ok = Devices.Remove(deviceId, preserveRevocationTombstone: true);
-        DisconnectIfActiveDevice(deviceId);
+        DisconnectDevice(deviceId);
         return ok;
     }
 
@@ -334,29 +334,81 @@ public sealed class HostRuntime : IDisposable
         return Task.FromResult(next);
     }
 
-    private void DisconnectIfActiveDevice(string deviceId)
+    private void DisconnectDevice(string deviceId) => peers.CancelDevice(deviceId);
+
+    public PeerSnapshot[] ListPeers() => peers.ReadyPeers().Select(peers.Snapshot).ToArray();
+
+    public PeerSnapshot SelectPeer(PeerTarget target)
     {
-        if (string.IsNullOrWhiteSpace(deviceId)) return;
-        string? activeId = ActiveRoute.Snapshot.ActiveDeviceId;
-        if (!string.IsNullOrWhiteSpace(activeId) &&
-            string.Equals(activeId, deviceId, StringComparison.OrdinalIgnoreCase))
-        {
-            Log?.Invoke($"Terminating active session for revoked/removed device {deviceId}");
-            try { activeSessionCts?.Cancel(); } catch { }
-        }
+        var peer = peers.Select(target);
+        SyncSelectedRoute();
+        return peers.Snapshot(peer);
     }
 
-    public async Task PushDeckSnapshotToPhoneAsync(CancellationToken ct = default)
+    public PeerLeaseStatus GetPeerLeaseStatus(PeerTarget target) => peers.LeaseStatus(target);
+
+    public async Task<PeerSnapshot> SetPeerMixerAsync(PeerTarget target, float? gain, bool? muted, CancellationToken ct)
     {
-        var conn = connection;
-        if (conn is null) return;
+        if (gain is float value && (!float.IsFinite(value) || value is < 0 or > 1.5f))
+            throw new InvalidDataException("Gain must be between 0 and 1.5.");
+        var peer = peers.Require(target, PeerSessions.Audio);
+        await peer.MixerWrites.WaitAsync(ct);
         try
         {
-            var snap = StreamDeck.BuildRemoteSnapshot(deviceConnected: true);
-            await conn.SendAsync(LogicalChannel.Control, Message.Create("deck.snapshot", snap), ct).ConfigureAwait(false);
+            peers.Require(target, PeerSessions.Audio);
+            var previous = peer.Mixer;
+            var updated = previous with { Gain = gain ?? previous.Gain, Muted = muted ?? previous.Muted };
+            if (peer.SupportsMixer)
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, peer.Token);
+                await peer.Connection.RequestAsync(LogicalChannel.Control, "peer.audio.state", updated, linked.Token);
+            }
+            peers.Require(target, PeerSessions.Audio);
+            peer.Mixer = updated;
+            return peers.Snapshot(peer);
         }
-        catch { /* Older iOS agents without deck.snapshot support ignore cleanly. */ }
+        finally { peer.MixerWrites.Release(); }
     }
+
+    private void SyncSelectedRoute()
+    {
+        lock (routeGate)
+        {
+            var selected = peers.Selected;
+            if (ReferenceEquals(selected, publishedRoute))
+                return;
+            if (publishedRoute != null)
+                Router.OnTransportDisconnected();
+            publishedRoute = selected;
+            if (selected is null)
+            {
+                ActiveRoute.Clear();
+                SafeRestorePcMute();
+                SetState("disconnected");
+            }
+            else
+            {
+                ActiveRoute.SetActive(selected.Route, selected.RemoteAddress, selected.DeviceId);
+                SetState("connected");
+            }
+        }
+        SignalAudioPolicyChange();
+    }
+
+    public Task PushDeckSnapshotToPhoneAsync(CancellationToken ct = default) =>
+        BroadcastAsync(LogicalChannel.Control, Message.Create("deck.snapshot",
+            StreamDeck.BuildRemoteSnapshot(deviceConnected: true)), ct);
+
+    private Task BroadcastAsync(LogicalChannel channel, Message message, CancellationToken ct) =>
+        Task.WhenAll(peers.ReadyPeers().Select(peer => SendIfConnectedAsync(peer, channel, message, ct)));
+
+    private static async Task SendIfConnectedAsync(PeerSession peer, LogicalChannel channel, Message message, CancellationToken ct)
+    {
+        try { await peer.Connection.SendAsync(channel, message, ct); }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or ChannelClosedException)
+        { ct.ThrowIfCancellationRequested(); }
+    }
+
     public IReadOnlyList<PerAppAudioSession> ListPerAppAudio() => audioMixer.ListSessions();
     public PerAppAudioSession? SetPerAppAudio(int processId, float? volumeScalar, bool? muted) => audioMixer.SetSessionVolume(processId, volumeScalar, muted);
     public IReadOnlyList<GpuAdapterSnapshot> SampleGpu() => gpuMonitor.Sample();
@@ -382,9 +434,8 @@ public sealed class HostRuntime : IDisposable
 
     private void SignalAudioPolicyChange()
     {
-        try { Volatile.Read(ref liveAudioSliceCts)?.Cancel(); } catch (ObjectDisposedException) { }
-        if (audioPolicySignal.CurrentCount == 0)
-            try { audioPolicySignal.Release(); } catch (SemaphoreFullException) { }
+        foreach (var peer in peers.ReadyPeers())
+            peer.WakeAudio();
     }
 
     private void SignalMediaChanged()
@@ -410,8 +461,9 @@ public sealed class HostRuntime : IDisposable
             streamActive = connection != null && config.StreamAudio && Router.ShouldStreamLivePcm;
         }
         string activeLayer = ResolveActiveVolumeLayer(layerPref, mode, m.Owner);
-        string capStatus = audio != null
-            ? audio.GetCaptureSignalStatus(config.FixtureAudio, streamActive, ep.Muted)
+        var selectedAudio = audio;
+        string capStatus = selectedAudio != null
+            ? selectedAudio.GetCaptureSignalStatus(config.FixtureAudio, streamActive, ep.Muted)
             : (streamActive ? (config.FixtureAudio ? "fixture" : "unknown") : "stopped");
         string? warning = mode == AudioOutputMode.PhoneOnly && capStatus == "silent-driver-coupled"
             ? "Windows driver silences loopback capture while PC speaker is muted; switch to Both if phone audio is silent."
@@ -473,10 +525,11 @@ public sealed class HostRuntime : IDisposable
         // Bounded 2-worker command queue replaces unbounded Task.Run dispatch on weak PCs.
         var queue = Channel.CreateBounded<Func<Task>>(new BoundedChannelOptions(32) { FullMode = BoundedChannelFullMode.Wait });
         commandQueue = queue;
+        using var running = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var commandWorkers = new[]
         {
-            RunCommandWorkerAsync(queue.Reader, ct),
-            RunCommandWorkerAsync(queue.Reader, ct)
+            RunCommandWorkerAsync(queue.Reader, running.Token),
+            RunCommandWorkerAsync(queue.Reader, running.Token)
         };
 
 #if BACKTHREAD_LEGACY_HTTP
@@ -485,268 +538,233 @@ public sealed class HostRuntime : IDisposable
 #else
         Task apiTask = Task.Delay(Timeout.Infinite, ct);
 #endif
-        int attempt = 0;
-
+        var transportTasks = new List<Task>();
         try
         {
-            while (!ct.IsCancellationRequested)
+            SetState("connecting");
+            if (config.Transport == "localhost")
+                transportTasks.Add(LocalhostLoopAsync(running.Token));
+            else
             {
-                using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                IncomingTlsSession? tlsSession = null;
-                try
-                {
-                    SetState("connecting");
-                    using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    connectTimeout.CancelAfter(TimeSpan.FromSeconds(8));
-
-                    Stream stream;
-                    bool alreadyAuthenticated = false;
-                    TransportRouteKind routeKind;
-                    string remoteAddr;
-                    string deviceId;
-                    string deviceName = "iPhone";
-
-                    if (config.Transport == "localhost")
-                    {
-                        var client = new TcpClient { NoDelay = true };
-                        try
-                        {
-                            await client.ConnectAsync(IPAddress.Loopback, config.DevicePort, connectTimeout.Token);
-                            stream = client.GetStream();
-                        }
-                        catch { client.Dispose(); throw; }
-                        routeKind = TransportRouteKind.Localhost;
-                        remoteAddr = "127.0.0.1";
-                        deviceId = "simulator";
-                        deviceName = "BackThread Simulator";
-                    }
-                    else if (config.Transport == "wifi")
-                    {
-                        EnsureLanServerStarted();
-                        tlsSession = await lanServer!.Sessions.ReadAsync(ct);
-                        stream = tlsSession.Stream;
-                        alreadyAuthenticated = true;
-                        routeKind = tlsSession.RouteKind;
-                        remoteAddr = tlsSession.RemoteAddress;
-                        deviceId = tlsSession.DeviceId ?? ("wifi-" + remoteAddr);
-                        deviceName = tlsSession.DeviceName ?? "iPhone";
-                    }
-                    else if (config.Transport == "auto")
-                    {
-                        var usbAttempt = await TryConnectUsbAsync(TimeSpan.FromSeconds(2.5), ct);
-                        if (usbAttempt is not null)
-                        {
-                            stream = usbAttempt.Value.Stream;
-                            routeKind = TransportRouteKind.Usb;
-                            remoteAddr = usbAttempt.Value.Serial;
-                            deviceId = usbAttempt.Value.Serial;
-                        }
-                        else if (lanServer is not null)
-                        {
-                            using var wifiWait = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                            wifiWait.CancelAfter(TimeSpan.FromSeconds(2.5));
-                            tlsSession = await lanServer.Sessions.ReadAsync(wifiWait.Token);
-                            stream = tlsSession.Stream;
-                            alreadyAuthenticated = true;
-                            routeKind = tlsSession.RouteKind;
-                            remoteAddr = tlsSession.RemoteAddress;
-                            deviceId = tlsSession.DeviceId ?? ("wifi-" + remoteAddr);
-                            deviceName = tlsSession.DeviceName ?? "iPhone";
-                        }
-                        else
-                        {
-                            throw new IOException("No USB iPhone detected (enable lan.enabled for Wi-Fi failover)");
-                        }
-                    }
-                    else
-                    {
-                        var mux = new UsbMux();
-                        var devices = await mux.ListAsync(connectTimeout.Token);
-                        if (config.DeviceSerial is null && devices.Count > 1)
-                            throw new IOException("Multiple USB devices; set deviceSerial explicitly");
-                        var device = devices.FirstOrDefault(d => config.DeviceSerial is null || d.Serial == config.DeviceSerial)
-                            ?? throw new IOException("Configured USB iPhone not detected");
-                        stream = await mux.ConnectAsync(device.Id, config.DevicePort, connectTimeout.Token);
-                        routeKind = TransportRouteKind.Usb;
-                        remoteAddr = device.Serial;
-                        deviceId = device.Serial;
-                    }
-
-                    using (stream)
-                    {
-                        if (!alreadyAuthenticated)
-                            await Authentication.ClientAsync(stream, key, connectTimeout.Token);
-
-                        if (Devices.IsRevoked(deviceId))
-                            throw new UnauthorizedAccessException($"Device '{deviceId}' is revoked; pair again before reconnecting.");
-
-                        activeSessionCts = session;
-                        await using var c = new Connection(stream);
-                        connection = c;
-                        worker = new(c);
-                        ActiveRoute.SetActive(routeKind, remoteAddr, deviceId);
-
-                        var reader = c.RunAsync(ReceiveAsync, session.Token);
-                        Task? heartbeat = null, mediaLoop = null, audioLoop = null, notificationLoop = null, telemetryLoop = null, usbPreempt = null;
-                        try
-                        {
-                            var hello = await c.RequestAsync(LogicalChannel.Control, "hello", global::BackThread.Transport.WireJson.Object(
-                                ("host", "BackThread.Host"),
-                                ("protocol", 2),
-                                ("route", routeKind.ToString()),
-                                ("capabilities", new[]
-                                {
-                                    "hybrid-media", "buffered-media", "top-bar-notifications",
-                                    "telemetry", "audio-modes", "sync",
-                                    "wifi-tls", "adaptive-audio", "per-app-mixer", "gpu-monitor", "offload-v2", "rules"
-                                })), session.Token);
-
-                            Devices.UpdateFromHello(deviceId, deviceName, routeKind, hello.Body);
-
-                            lock (stateGate) audioError = "";
-                            SetState("connected");
-                            Log?.Invoke($"Agent capabilities ({routeKind}): " + hello.Body.GetRawText());
-                            attempt = 0;
-
-                            await c.RequestAsync(LogicalChannel.Control, "action.registry", global::BackThread.Transport.WireJson.Object(("actions", config.Actions.Select(a => global::BackThread.Transport.WireJson.Object(("Id", a.Id), ("Title", a.Title))))), session.Token);
-                            await PushDeckSnapshotToPhoneAsync(session.Token);
-
-                            // 1-tap automatic Wi-Fi credential provisioning over trusted USB so unplugging fails over seamlessly!
-                            if (routeKind == TransportRouteKind.Usb && lanServer is not null && config.Lan.AutoProvisionOverUsb)
-                            {
-                                try
-                                {
-                                    var provision = QrPairingService.BuildUsbProvisionPayload(
-                                        Environment.MachineName,
-                                        lanServer.Fingerprint,
-                                        lanServer.Port,
-                                        LanNetworkDiscovery.GetReachableAddresses(),
-                                        key);
-                                    await c.SendAsync(LogicalChannel.Control, Message.Create("transport.wifi.provision", provision), session.Token);
-                                }
-                                catch { /* Older iOS agents without Wi-Fi support ignore cleanly. */ }
-                            }
-
-                            await ReconcileOnConnectAsync(c, hello.Body, session.Token);
-                            await ApplyConfiguredOutputModeOnConnectAsync(c, session.Token);
-
-                            heartbeat = HeartbeatAsync(c, session.Token);
-                            mediaLoop = MediaLoopAsync(c, session.Token);
-                            telemetryLoop = TelemetryLoopAsync(c, session.Token);
-                            if (config.CollectWindowsNotifications) notificationLoop = NotificationLoopAsync(session.Token);
-                            audioLoop = AudioLoopAsync(c, routeKind, session.Token);
-
-                            // When running over Wi-Fi in "auto" mode, automatically preempt back to USB if plugged in.
-                            if (config.Transport == "auto" && routeKind is TransportRouteKind.WifiLan or TransportRouteKind.Tailscale)
-                                usbPreempt = UsbPreemptMonitorAsync(session);
-
-                            var raced = usbPreempt is not null
-                                ? Task.WhenAny(reader, heartbeat, audioLoop, apiTask, usbPreempt)
-                                : Task.WhenAny(reader, heartbeat, audioLoop, apiTask);
-                            var completed = await raced;
-                            await completed;
-                        }
-                        finally
-                        {
-                            Router.OnTransportDisconnected();
-                            ActiveRoute.Clear();
-                            SafeRestorePcMute();
-                            session.Cancel();
-                            SignalAudioPolicyChange();
-                            worker = null;
-                            connection = null;
-                            foreach (var t in new[] { reader, heartbeat, mediaLoop, telemetryLoop, audioLoop, notificationLoop, usbPreempt })
-                                if (t != null) try { await t; } catch (Exception) when (session.IsCancellationRequested) { }
-                        }
-                    }
-                }
-                catch (Exception ex) when (!ct.IsCancellationRequested)
-                {
-                    SafeRestorePcMute();
-                    SetState("disconnected", ex.Message);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    SafeRestorePcMute();
-                    break;
-                }
-                finally
-                {
-                    if (tlsSession is not null) await tlsSession.DisposeAsync();
-                    worker = null;
-                    connection = null;
-                    ActiveRoute.Clear();
-                    SafeRestorePcMute();
-                }
-
-                int delay = Math.Min(5000, 250 * (1 << Math.Min(attempt++, 4))) + Random.Shared.Next(100);
-                try { await Task.Delay(delay, ct); } catch (OperationCanceledException) { break; }
+                if (config.Transport is "usb" or "auto")
+                    transportTasks.Add(UsbLoopAsync(running.Token));
+                if (config.Transport is "wifi" or "auto" || lanServer is not null)
+                    transportTasks.Add(LanLoopAsync(running.Token));
             }
+            if (config.CollectWindowsNotifications)
+                transportTasks.Add(NotificationLoopAsync(running.Token));
+            var completed = await Task.WhenAny(Task.WhenAll(transportTasks), apiTask);
+            await completed;
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         finally
         {
+            await running.CancelAsync();
+            try { await Task.WhenAll(transportTasks); } catch (OperationCanceledException) when (running.IsCancellationRequested) { }
             queue.Writer.TryComplete();
-            try { await Task.WhenAll(commandWorkers); } catch { }
+            try { await Task.WhenAll(commandWorkers); } catch (OperationCanceledException) when (running.IsCancellationRequested) { }
             commandQueue = null;
             SafeRestorePcMute();
 #if BACKTHREAD_LEGACY_HTTP
             api?.Stop();
 #endif
-            try { await apiTask; } catch (Exception) when (ct.IsCancellationRequested) { }
+            try { await apiTask; } catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             if (mdns is not null) { await mdns.DisposeAsync(); mdns = null; }
             if (lanServer is not null) { await lanServer.DisposeAsync(); lanServer = null; }
             SetState("stopped");
         }
     }
 
-    private async Task<(Stream Stream, string Serial)?> TryConnectUsbAsync(TimeSpan timeout, CancellationToken ct)
+    private async Task LocalhostLoopAsync(CancellationToken ct)
     {
-        try
+        while (!ct.IsCancellationRequested)
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(timeout);
-            var mux = new UsbMux();
-            var devices = await mux.ListAsync(cts.Token);
-            if (devices.Count == 0) return null;
-            if (config.DeviceSerial is null && devices.Count > 1)
-                throw new IOException("Multiple USB devices; set deviceSerial explicitly");
-            var device = devices.FirstOrDefault(d => config.DeviceSerial is null || d.Serial == config.DeviceSerial);
-            if (device is null) return null;
-            var stream = await mux.ConnectAsync(device.Id, config.DevicePort, cts.Token);
-            return (stream, device.Serial);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            return null;
-        }
-        catch (IOException)
-        {
-            return null;
+            try
+            {
+                using var client = new TcpClient { NoDelay = true };
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(8));
+                await client.ConnectAsync(IPAddress.Loopback, config.DevicePort, timeout.Token);
+                await RunPeerAsync(client.GetStream(), TransportRouteKind.Localhost, "127.0.0.1", "simulator",
+                    "BackThread Simulator", false, ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                RecordTransportError(ex);
+            }
+            await Task.Delay(250, ct);
         }
     }
 
-    private async Task UsbPreemptMonitorAsync(CancellationTokenSource sessionCts)
+    private async Task UsbLoopAsync(CancellationToken ct)
     {
         var mux = new UsbMux();
-        while (!sessionCts.IsCancellationRequested)
+        var connections = new Dictionary<string, Task>(StringComparer.OrdinalIgnoreCase);
+        try
         {
-            await Task.Delay(2500, sessionCts.Token);
+            while (!ct.IsCancellationRequested)
+            {
+                foreach (string id in connections.Where(entry => entry.Value.IsCompleted).Select(entry => entry.Key).ToArray())
+                {
+                    await connections[id];
+                    connections.Remove(id);
+                }
+                try
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(2));
+                    var devices = await mux.ListAsync(timeout.Token);
+                    foreach (var device in devices.Where(device => config.DeviceSerial is null ||
+                        string.Equals(config.DeviceSerial, device.Serial, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        if (connections.Count >= config.MaxPeerSessions || peers.Count >= config.MaxPeerSessions)
+                            break;
+                        if (!connections.ContainsKey(device.Serial) && !Devices.IsRevoked(device.Serial))
+                            connections.Add(device.Serial, RunUsbPeerAsync(mux, device, ct));
+                    }
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested) { RecordTransportError(ex); }
+                await Task.Delay(1000, ct);
+            }
+        }
+        finally { await Task.WhenAll(connections.Values); }
+    }
+
+    private async Task RunUsbPeerAsync(UsbMux mux, UsbDevice device, CancellationToken ct)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(4));
+            using var stream = await mux.ConnectAsync(device.Id, config.DevicePort, timeout.Token);
+            await RunPeerAsync(stream, TransportRouteKind.Usb, device.Serial, device.Serial, "iPhone", false, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { RecordTransportError(ex); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
+    private async Task LanLoopAsync(CancellationToken ct)
+    {
+        var connections = new List<Task>();
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                if (lanServer is null)
+                {
+                    try { EnsureLanServerStarted(); }
+                    catch (Exception ex)
+                    {
+                        RecordTransportError(ex);
+                        await Task.Delay(2000, ct);
+                        continue;
+                    }
+                }
+                var incoming = await lanServer!.Sessions.ReadAsync(ct);
+                connections.RemoveAll(task => task.IsCompletedSuccessfully);
+                if (connections.Count >= config.MaxPeerSessions || peers.Count >= config.MaxPeerSessions)
+                    await incoming.DisposeAsync();
+                else
+                    connections.Add(RunLanPeerAsync(incoming, ct));
+            }
+        }
+        finally { await Task.WhenAll(connections); }
+    }
+
+    private async Task RunLanPeerAsync(IncomingTlsSession incoming, CancellationToken ct)
+    {
+        await using (incoming)
+            await RunPeerAsync(incoming.Stream, incoming.RouteKind, incoming.RemoteAddress,
+                incoming.DeviceId ?? "wifi-" + incoming.RemoteAddress, incoming.DeviceName ?? "iPhone", true, ct);
+    }
+
+    private void RecordTransportError(Exception error)
+    {
+        if (peers.Selected is null)
+            SetState("disconnected", error.Message);
+        Log?.Invoke("Peer transport: " + error.Message);
+    }
+
+    internal async Task RunPeerAsync(Stream stream, TransportRouteKind route, string remote,
+        string deviceId, string deviceName, bool authenticated, CancellationToken ct, string? pcId = null)
+    {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
+            if (!authenticated)
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(8));
+                await Authentication.ClientAsync(stream, key, timeout.Token);
+            }
+            if (Devices.IsRevoked(deviceId))
+                return;
+
+            await using var conn = new Connection(stream);
+            using var peer = peers.Admit(deviceId, pcId ?? lanServer?.PcId ?? Environment.MachineName, route, remote, conn, lifetime);
+            if (peer is null)
+                return;
+            var tasks = new List<Task>();
             try
             {
-                using var probe = CancellationTokenSource.CreateLinkedTokenSource(sessionCts.Token);
-                probe.CancelAfter(1000);
-                var devices = await mux.ListAsync(probe.Token);
-                bool matched = devices.Any(d => config.DeviceSerial is null || d.Serial == config.DeviceSerial);
-                if (matched)
-                {
-                    Log?.Invoke("USB iPhone plugged in — switching seamlessly from Wi-Fi back to USB");
-                    sessionCts.Cancel();
+                // Recheck after registration, closing the race with a local unpair or revoke.
+                if (Devices.IsRevoked(deviceId))
                     return;
+                tasks.Add(conn.RunAsync((frame, message, token) => ReceiveAsync(peer, frame, message, token), peer.Token));
+                var hello = await conn.RequestAsync(LogicalChannel.Control, "hello", WireJson.Object(
+                    ("host", "BackThread.Host"), ("protocol", 2), ("route", route.ToString()),
+                    ("peerId", peer.Id), ("pcId", peer.PcId), ("generation", peer.Generation),
+                    ("capabilities", new[] { "hybrid-media", "buffered-media", "top-bar-notifications", "telemetry",
+                        "audio-modes", "sync", "wifi-tls", "adaptive-audio", "per-app-mixer", "gpu-monitor", "offload-v2",
+                        "rules", "multi-pc-v1", "peer-mixer-v1" })), peer.Token, TimeSpan.FromSeconds(8));
+
+                peer.SetCapabilities(hello.Body);
+                if (peer.SupportsMixer && hello.Body.TryGetProperty("peerCount", out var count) && count.TryGetInt32(out var reported))
+                    peer.SetPeerCount(reported);
+                Devices.UpdateFromHello(deviceId, deviceName, route, hello.Body);
+                await conn.RequestAsync(LogicalChannel.Control, "action.registry", WireJson.Object(("actions",
+                    config.Actions.Select(action => WireJson.Object(("Id", action.Id), ("Title", action.Title))))),
+                    peer.Token, TimeSpan.FromSeconds(5));
+
+                if (route == TransportRouteKind.Usb && lanServer is { } server && config.Lan.AutoProvisionOverUsb)
+                {
+                    var provision = QrPairingService.BuildUsbProvisionPayload(Environment.MachineName, server.Fingerprint,
+                        server.Port, LanNetworkDiscovery.GetReachableAddresses(), key);
+                    await conn.SendAsync(LogicalChannel.Control, Message.Create("transport.wifi.provision", provision), peer.Token);
                 }
+
+                if (!peers.Renew(peer))
+                    return;
+                peers.MarkReady(peer);
+                SyncSelectedRoute();
+                SignalAudioPolicyChange();
+                await SendIfConnectedAsync(peer, LogicalChannel.Control,
+                    Message.Create("deck.snapshot", StreamDeck.BuildRemoteSnapshot(deviceConnected: true)), peer.Token);
+                if (ReferenceEquals(peers.Selected, peer))
+                {
+                    lock (stateGate) audioError = "";
+                    await ReconcileOnConnectAsync(conn, hello.Body, peer.Token);
+                    await ApplyConfiguredOutputModeOnConnectAsync(conn, peer.Token);
+                }
+
+                tasks.Add(HeartbeatAsync(peer, peer.Token));
+                tasks.Add(MediaLoopAsync(conn, peer.Token));
+                tasks.Add(TelemetryLoopAsync(peer, peer.Token));
+                tasks.Add(AudioLoopAsync(peer, peer.Token));
+                await await Task.WhenAny(tasks);
             }
-            catch (OperationCanceledException) when (sessionCts.IsCancellationRequested) { return; }
-            catch { }
+            finally
+            {
+                await lifetime.CancelAsync();
+                peers.Remove(peer);
+                SyncSelectedRoute();
+                SignalAudioPolicyChange();
+                try { await Task.WhenAll(tasks); }
+                catch (Exception) when (lifetime.IsCancellationRequested) { }
+            }
         }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { RecordTransportError(ex); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
     private async Task RunCommandWorkerAsync(ChannelReader<Func<Task>> reader, CancellationToken ct)
@@ -816,61 +834,86 @@ public sealed class HostRuntime : IDisposable
         }
     }
 
-    private async Task AudioLoopAsync(Connection c, TransportRouteKind route, CancellationToken ct)
+    private async Task AudioLoopAsync(PeerSession peer, CancellationToken ct)
     {
-        audio = new LoopbackBridge();
-        var profile = AdaptiveAudioProfile.ForRoute(route);
+        var conn = peer.Connection;
         while (!ct.IsCancellationRequested)
         {
             if (!config.StreamAudio || !Router.ShouldStreamLivePcm)
             {
-                await audioPolicySignal.WaitAsync(ct);
+                await peer.AudioChanged.WaitAsync(ct);
                 continue;
             }
+            int packetMs = peers.PacketMs(peer);
+            var profile = AdaptiveAudioProfile.ForRoute(peer.Route) with { PacketMs = packetMs, BytesPerPacket = packetMs * 192 };
             using var slice = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            Volatile.Write(ref liveAudioSliceCts, slice);
+            Task? streaming = null;
             try
             {
-                float currentGain;
-                lock (stateGate) currentGain = phoneAppGain;
-                if (route is TransportRouteKind.Usb or TransportRouteKind.WifiLan or TransportRouteKind.Tailscale)
-                    await c.RequestAsync(LogicalChannel.Control, "audio.volume", global::BackThread.Transport.WireJson.Object(("value", currentGain)), slice.Token);
-                await audio.RunAsync(c, config.FixtureAudio, slice.Token, audioProfile: profile, enableSilenceSleep: !config.FixtureAudio);
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested && !Router.ShouldStreamLivePcm)
-            {
-                try { await c.RequestAsync(LogicalChannel.Control, "audio.stop", global::BackThread.Transport.WireJson.Object(), ct, TimeSpan.FromSeconds(3)); } catch { }
+                float gain;
+                lock (stateGate) gain = phoneAppGain;
+                if (peer.Route is TransportRouteKind.Usb or TransportRouteKind.WifiLan or TransportRouteKind.Tailscale)
+                    await conn.RequestAsync(LogicalChannel.Control, "audio.volume", WireJson.Object(("value", gain)), slice.Token);
+                if (!peers.IsCurrent(peer, PeerSessions.Audio))
+                    return;
+                var mixer = peer.Mixer;
+                var start = peer.SupportsMixer ? new PeerAudioStart(48000, 2, 16, packetMs, profile.PrimeMs,
+                    profile.RingCapacityMs, peer.Id, peer.PcId, peer.Generation, mixer.Gain, mixer.Muted) : null;
+                streaming = peer.Bridge.RunAsync(conn, config.FixtureAudio, slice.Token, audioProfile: profile,
+                    enableSilenceSleep: !config.FixtureAudio, startPayload: start,
+                    localMixer: peer.SupportsMixer ? null : () => (peer.Mixer.Gain, peer.Mixer.Muted));
+                while (!streaming.IsCompleted && Router.ShouldStreamLivePcm && packetMs == peers.PacketMs(peer))
+                {
+                    var changed = peer.AudioChanged.WaitAsync(slice.Token);
+                    if (await Task.WhenAny(changed, streaming) == streaming)
+                        break;
+                    await changed;
+                }
+                if (streaming.IsCompleted)
+                    await streaming;
+                else
+                {
+                    await slice.CancelAsync();
+                    try { await streaming; } catch (OperationCanceledException) when (slice.IsCancellationRequested) { }
+                    conn.DiscardPendingAudio();
+                    await conn.RequestAsync(LogicalChannel.Control, "audio.stop", WireJson.Object(), ct, TimeSpan.FromSeconds(3));
+                }
             }
             catch (Exception ex) when (!ct.IsCancellationRequested && (ex is IOException or OperationCanceledException))
             {
-                lock (stateGate) audioError = ex.Message;
+                if (ReferenceEquals(peers.Selected, peer))
+                    lock (stateGate) audioError = ex.Message;
                 Log?.Invoke("Audio unavailable; control remains connected: " + ex.Message);
-                await Task.Delay(Timeout.Infinite, ct);
+                await peer.AudioChanged.WaitAsync(ct);
             }
             finally
             {
-                Interlocked.CompareExchange(ref liveAudioSliceCts, null, slice);
+                await slice.CancelAsync();
+                if (streaming is not null)
+                    try { await streaming; } catch (Exception) when (slice.IsCancellationRequested) { }
             }
         }
     }
 
-    private async Task HeartbeatAsync(Connection c, CancellationToken ct)
+    private async Task HeartbeatAsync(PeerSession peer, CancellationToken ct)
     {
         while (true)
         {
             await Task.Delay(3000, ct);
             long started = Stopwatch.GetTimestamp();
-            await c.RequestAsync(LogicalChannel.Control, "ping", global::BackThread.Transport.WireJson.Object(), ct, TimeSpan.FromSeconds(5));
-            ActiveRoute.RecordRtt(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            await peer.Connection.RequestAsync(LogicalChannel.Control, "ping", WireJson.Object(), ct, TimeSpan.FromSeconds(5));
+            if (!peers.Renew(peer))
+                throw new IOException("Peer lease expired.");
+            if (ReferenceEquals(peers.Selected, peer))
+                ActiveRoute.RecordRtt(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
     }
 
-    private int GetTelemetryIntervalMs()
+    private int GetTelemetryIntervalMs(PeerSession peer)
     {
         if (config.Transport == "localhost") return 1000;
-        ClientViewportState vp;
-        PowerProfile prof;
-        lock (stateGate) { vp = viewport; prof = powerProfile; }
+        var vp = peer.Viewport;
+        var prof = PowerProfile;
         if (vp.ScreenDimmed || string.Equals(vp.Tab, "ambient", StringComparison.OrdinalIgnoreCase))
             return prof == PowerProfile.Performance ? 5000 : 12_000;
         return prof switch
@@ -881,8 +924,9 @@ public sealed class HostRuntime : IDisposable
         };
     }
 
-    private async Task TelemetryLoopAsync(Connection c, CancellationToken ct)
+    private async Task TelemetryLoopAsync(PeerSession peer, CancellationToken ct)
     {
+        var c = peer.Connection;
         string? lastCapStatus = null;
         bool lastAutoPip = false;
 
@@ -894,6 +938,11 @@ public sealed class HostRuntime : IDisposable
                 lock (stateGate) latestTelemetry = snap;
                 await c.SendAsync(LogicalChannel.Diagnostics, Message.Create("system.telemetry", snap), ct);
 
+                if (!ReferenceEquals(c, connection))
+                {
+                    await Task.Delay(GetTelemetryIntervalMs(peer), ct);
+                    continue;
+                }
                 var ac = CurrentAudioControlState();
                 if (ac.CaptureSignalStatus != lastCapStatus)
                 {
@@ -950,7 +999,7 @@ public sealed class HostRuntime : IDisposable
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex) when (!ct.IsCancellationRequested) { Log?.Invoke("Telemetry sample skipped: " + ex.Message); }
 
-            await Task.Delay(GetTelemetryIntervalMs(), ct);
+            await Task.Delay(GetTelemetryIntervalMs(peer), ct);
         }
     }
 
@@ -984,7 +1033,8 @@ public sealed class HostRuntime : IDisposable
                     }
                     catch { /* Do not interrupt session loop on transient Spotify polling failure. */ }
                 }
-                Router.UpdateWindowsObservation(snap);
+                if (ReferenceEquals(c, connection))
+                    Router.UpdateWindowsObservation(snap);
                 if (!Router.ShouldSuppressWindowsMediaPush)
                 {
                     var current = Router.CurrentState;
@@ -1039,20 +1089,53 @@ public sealed class HostRuntime : IDisposable
         {
             while (!ct.IsCancellationRequested)
             {
-                await collector.CollectAsync(async (e, token) => { await PublishAsync(e, token); }, ct, config);
+                if (peers.Selected is not null)
+                    await collector.CollectAsync(async (e, token) => { await PublishAsync(e, token); }, ct, config);
                 await Task.Delay(5000, ct);
             }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested) { Log?.Invoke("Windows notification collection unavailable: " + ex.Message + "; use the opt-in /v1/events API"); }
     }
 
-    private async ValueTask ReceiveAsync(Frame f, Message? m, CancellationToken ct)
+    private async ValueTask ReceiveAsync(PeerSession peer, Frame f, Message? m, CancellationToken ct)
     {
-        worker?.Receive(f, m); if (m is null) return;
+        if (!peers.IsCurrent(peer, PeerSessions.Offload))
+            return;
+        peer.Worker.Receive(f, m);
+        if (m is null)
+            return;
+
+        if (m.Type == "peers.status" && peer.SupportsMixer)
+        {
+            if (m.Body.TryGetProperty("generation", out var gen) && gen.TryGetInt64(out var generation) &&
+                generation == peer.Generation && m.Body.TryGetProperty("peerCount", out var count) &&
+                count.TryGetInt32(out var reported) && reported is >= 1 and <= 4)
+            {
+                if (peer.ReportedPeerCount != reported)
+                {
+                    peer.SetPeerCount(reported);
+                    peer.WakeAudio();
+                }
+            }
+            return;
+        }
+
+        // Playback, deck actions, and host settings have a single owner. Read-only and peer health
+        // traffic can use any live connection, and all replies go back on the originating connection.
+        if ((!ReferenceEquals(peers.Selected, peer) || !peers.IsCurrent(peer, PeerSessions.Media)) && m.Type is not ("phone.health" or "client.viewport" or "audio.error"
+            or "job.progress" or "audio.mixer.list" or "audio.control.get" or "deck.snapshot.get"))
+        {
+            if (!string.IsNullOrEmpty(m.Id))
+                await peer.Connection.SendAsync(f.Channel, Message.Create("error",
+                    WireJson.Object(("error", "This command requires the selected peer.")), replyTo: m.Id), ct);
+            return;
+        }
         if (m.Type == "audio.error")
         {
             string error = m.Body.TryGetProperty("error", out var value) ? value.GetString() ?? "Receiver audio failed" : "Receiver audio failed";
-            lock (stateGate) audioError = error; Log?.Invoke("Audio receiver: " + error); return;
+            if (ReferenceEquals(peers.Selected, peer))
+                lock (stateGate) audioError = error;
+            Log?.Invoke("Audio receiver: " + error); return;
         }
         if (m.Type == "job.progress") { var s = WireJson.Read<JobState>(m.Body); if (s != null) JobProgress?.Invoke(s); return; }
 
@@ -1061,7 +1144,7 @@ public sealed class HostRuntime : IDisposable
             string tab = m.Body.TryGetProperty("tab", out var tEl) ? tEl.GetString() ?? "now" : "now";
             bool awake = !m.Body.TryGetProperty("awake", out var aEl) || aEl.GetBoolean();
             bool dimmed = m.Body.TryGetProperty("screenDimmed", out var dEl) && dEl.GetBoolean();
-            lock (stateGate) viewport = new ClientViewportState(tab, awake, dimmed);
+            peer.Viewport = new ClientViewportState(tab, awake, dimmed);
             return;
         }
 
@@ -1070,16 +1153,15 @@ public sealed class HostRuntime : IDisposable
             int? bat = m.Body.TryGetProperty("batteryLevel", out var bEl) && bEl.TryGetInt32(out int b) ? b : null;
             bool? chg = m.Body.TryGetProperty("batteryCharging", out var cEl) && cEl.ValueKind is JsonValueKind.True or JsonValueKind.False ? cEl.GetBoolean() : null;
             string? thermal = m.Body.TryGetProperty("thermalState", out var thEl) ? thEl.GetString() : null;
-            if (bat is int lv && chg is bool isChg)
+            if (ReferenceEquals(peers.Selected, peer) && bat is int lv && chg is bool isChg)
                 ChargeGuard.RecordPhoneBattery(lv, isChg, thermal);
-            if (ActiveRoute.Snapshot.ActiveDeviceId is string devId)
-                Devices.UpdateHealth(devId, thermal, bat, chg);
+            Devices.UpdateHealth(peer.DeviceId, thermal, bat, chg);
             return;
         }
 
         if (m.Type == "audio.mixer.list")
         {
-            var conn = connection;
+            var conn = peer.Connection;
             DispatchBounded(async () =>
             {
                 try
@@ -1098,7 +1180,7 @@ public sealed class HostRuntime : IDisposable
             int pid = m.Body.TryGetProperty("processId", out var pEl) && pEl.TryGetInt32(out int p) ? p : 0;
             float? vol = m.Body.TryGetProperty("volume", out var vEl) && vEl.ValueKind == JsonValueKind.Number ? (float)vEl.GetDouble() : null;
             bool? muted = m.Body.TryGetProperty("muted", out var muEl) && muEl.ValueKind is JsonValueKind.True or JsonValueKind.False ? muEl.GetBoolean() : null;
-            var conn = connection;
+            var conn = peer.Connection;
             DispatchBounded(async () =>
             {
                 try
@@ -1117,7 +1199,7 @@ public sealed class HostRuntime : IDisposable
 
         if (m.Type == "system.gpu")
         {
-            var conn = connection;
+            var conn = peer.Connection;
             DispatchBounded(async () =>
             {
                 try
@@ -1134,7 +1216,7 @@ public sealed class HostRuntime : IDisposable
         if (m.Type == "system.processes")
         {
             int limit = m.Body.TryGetProperty("limit", out var lEl) && lEl.TryGetInt32(out int lv) ? lv : 10;
-            var conn = connection;
+            var conn = peer.Connection;
             DispatchBounded(async () =>
             {
                 try
@@ -1150,7 +1232,7 @@ public sealed class HostRuntime : IDisposable
 
         if (m.Type == "system.dev")
         {
-            var conn = connection;
+            var conn = peer.Connection;
             DispatchBounded(async () =>
             {
                 try
@@ -1167,7 +1249,7 @@ public sealed class HostRuntime : IDisposable
         if (m.Type == "feed.proxy")
         {
             string? feedUrl = m.Body.TryGetProperty("url", out var uEl) ? uEl.GetString() : null;
-            var conn = connection;
+            var conn = peer.Connection;
             DispatchBounded(async () =>
             {
                 try
@@ -1190,7 +1272,7 @@ public sealed class HostRuntime : IDisposable
         {
             int minutes = m.Body.TryGetProperty("minutes", out var minEl) && minEl.TryGetInt32(out int mv) ? mv : 60;
             PauseRules(minutes);
-            var conn = connection;
+            var conn = peer.Connection;
             if (conn != null && !string.IsNullOrEmpty(m.Id))
                 await conn.SendAsync(f.Channel, Message.Create("ok", GetRulesStatus(), replyTo: m.Id), ct);
             return;
@@ -1199,7 +1281,11 @@ public sealed class HostRuntime : IDisposable
         if (m.Type == "media.handoff.status")
         {
             var update = WireJson.Read<HandoffStatusUpdate>(m.Body);
-            if (update != null) DispatchBounded(async () => { try { await Router.ProcessHandoffStatusAsync(update, ct); } catch { } });
+            if (update != null) DispatchBounded(async () =>
+            {
+                if (ReferenceEquals(peers.Selected, peer) && peers.IsCurrent(peer, PeerSessions.Media))
+                    await Router.ProcessHandoffStatusAsync(update, ct);
+            });
             return;
         }
         if (m.Type == "media.player.state")
@@ -1218,7 +1304,7 @@ public sealed class HostRuntime : IDisposable
         }
         if (m.Type == "media.buffered.request")
         {
-            var conn = connection; if (conn is null) return;
+            var conn = peer.Connection; if (conn is null) return;
             if (!await bufferedRequests.WaitAsync(0, ct)) return;
             _ = Task.Run(async () =>
             {
@@ -1240,7 +1326,7 @@ public sealed class HostRuntime : IDisposable
         if (m.Type == "media.return_to_windows")
         {
             bool resume = m.Body.TryGetProperty("resumeWindows", out var r) && r.GetBoolean();
-            var conn = connection;
+            var conn = peer.Connection;
             DispatchBounded(async () =>
             {
                 try
@@ -1258,7 +1344,7 @@ public sealed class HostRuntime : IDisposable
             string? pol = m.Body.TryGetProperty("policy", out var pPol) ? pPol.GetString() : null;
             if (!string.IsNullOrWhiteSpace(pol) && Enum.TryParse<AudioFocusPolicy>(pol, true, out var parsed))
             {
-                var conn = connection;
+                var conn = peer.Connection;
                 DispatchBounded(async () =>
                 {
                     try
@@ -1276,7 +1362,7 @@ public sealed class HostRuntime : IDisposable
         if (m.Type == "audio.output.set")
         {
             string? modeRaw = m.Body.TryGetProperty("mode", out var mEl) ? mEl.GetString() : null;
-            var conn = connection;
+            var conn = peer.Connection;
             DispatchBounded(async () =>
             {
                 try
@@ -1302,7 +1388,7 @@ public sealed class HostRuntime : IDisposable
             bool? muted = m.Body.TryGetProperty("muted", out var mEl) && (mEl.ValueKind == JsonValueKind.True || mEl.ValueKind == JsonValueKind.False) ? mEl.GetBoolean() : null;
             long? revision = m.Body.TryGetProperty("revision", out var rEl) && rEl.ValueKind == JsonValueKind.Number ? rEl.GetInt64() : null;
             string? origin = m.Body.TryGetProperty("origin", out var oEl) ? oEl.GetString() : null;
-            var conn = connection;
+            var conn = peer.Connection;
             DispatchBounded(async () =>
             {
                 try
@@ -1344,7 +1430,7 @@ public sealed class HostRuntime : IDisposable
         }
         if (m.Type == "audio.control.get")
         {
-            var conn = connection;
+            var conn = peer.Connection;
             if (conn != null && !string.IsNullOrEmpty(m.Id))
                 await conn.SendAsync(f.Channel, Message.Create("ok", CurrentAudioControlState(), replyTo: m.Id), ct);
             return;
@@ -1352,7 +1438,7 @@ public sealed class HostRuntime : IDisposable
 
         if (m.Type == "deck.snapshot.get")
         {
-            var conn = connection;
+            var conn = peer.Connection;
             if (conn != null && !string.IsNullOrEmpty(m.Id))
                 await conn.SendAsync(f.Channel, Message.Create("ok", StreamDeck.BuildRemoteSnapshot(deviceConnected: true), replyTo: m.Id), ct);
             return;
@@ -1363,7 +1449,7 @@ public sealed class HostRuntime : IDisposable
             string? pid = m.Body.TryGetProperty("profileId", out var pe) ? pe.GetString() : null;
             if (!string.IsNullOrWhiteSpace(pid))
                 StreamDeck.SetActiveProfile(pid);
-            var conn = connection;
+            var conn = peer.Connection;
             if (conn != null && !string.IsNullOrEmpty(m.Id))
                 await conn.SendAsync(f.Channel, Message.Create("ok", StreamDeck.BuildRemoteSnapshot(deviceConnected: true), replyTo: m.Id), ct);
             return;
@@ -1372,7 +1458,7 @@ public sealed class HostRuntime : IDisposable
         if (m.Type == "deck.invoke")
         {
             string tileId = m.Body.TryGetProperty("tileId", out var te) ? te.GetString() ?? "" : "";
-            var conn = connection;
+            var conn = peer.Connection;
             if (string.IsNullOrWhiteSpace(tileId))
             {
                 if (conn != null && !string.IsNullOrEmpty(m.Id))
@@ -1387,13 +1473,16 @@ public sealed class HostRuntime : IDisposable
 
         if (m.Type is not ("media.command" or "action.invoke")) return;
         // Dispatch without blocking the protocol reader, since actions can issue agent requests.
-        if (!await actions.WaitAsync(0, ct)) { await connection!.SendAsync(f.Channel, Message.Create("error", global::BackThread.Transport.WireJson.Object(("error", "An action is already running")), replyTo: m.Id), ct); return; }
+        if (!await actions.WaitAsync(0, ct)) { await peer.Connection.SendAsync(f.Channel, Message.Create("error", global::BackThread.Transport.WireJson.Object(("error", "An action is already running")), replyTo: m.Id), ct); return; }
         DispatchBounded(ExecuteAndReplyAsync);
         async Task ExecuteAndReplyAsync()
         {
-            var c = connection;
+            var c = peer.Connection;
             try
             {
+                ct.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(peers.Selected, peer) || !peers.IsCurrent(peer, PeerSessions.Media))
+                    throw new InvalidDataException("The peer session is no longer selected.");
                 object result;
                 if (m.Type == "media.command")
                 {
@@ -1711,12 +1800,11 @@ public sealed class HostRuntime : IDisposable
         ChargeGuard.Dispose();
         DevMonitor.Dispose();
         lanCert?.Dispose();
-        disposedCts?.Dispose();
+        peers.DisposeAsync().AsTask().GetAwaiter().GetResult();
         Router.Dispose();
         Spotify.Dispose();
         actions.Dispose();
         bufferedRequests.Dispose();
-        audioPolicySignal.Dispose();
         audioControlGate.Dispose();
         mediaChangedSignal.Dispose();
     }

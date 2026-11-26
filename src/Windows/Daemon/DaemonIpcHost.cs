@@ -85,6 +85,26 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             return Done(global::BackThread.Transport.WireJson.Object(("deviceId", id), ("removed", runtime.RemoveDevice(id))));
         });
 
+        Register(DaemonOperations.PeersList, (_, _) => Done(runtime.ListPeers()));
+        Register(DaemonOperations.PeersSelect, (p, _) =>
+            Done(runtime.SelectPeer(ReadPeerPayload<PeerTarget>(p))));
+        Register(DaemonOperations.PeersLeaseStatus, (p, _) =>
+            Done(runtime.GetPeerLeaseStatus(ReadPeerPayload<PeerTarget>(p))));
+        Register(DaemonOperations.PeersAudioGainSet, async (p, ct) =>
+        {
+            if (!p.TryGetProperty("gain", out var value) || value.ValueKind != JsonValueKind.Number)
+                throw new InvalidDataException("gain is required.");
+            var request = ReadPeerPayload<PeerGainRequest>(p);
+            return await runtime.SetPeerMixerAsync(new(request.PeerId, request.Generation), request.Gain, null, ct);
+        });
+        Register(DaemonOperations.PeersAudioMuteSet, async (p, ct) =>
+        {
+            var request = ReadPeerPayload<PeerMuteRequest>(p);
+            if (request.Muted is not bool muted)
+                throw new InvalidDataException("muted is required.");
+            return await runtime.SetPeerMixerAsync(new(request.PeerId, request.Generation), null, muted, ct);
+        });
+
         Register(DaemonOperations.DeckState, (_, _) => Done(global::BackThread.Transport.WireJson.Object(
             ("config", runtime.StreamDeck.GetConfig()),
             ("catalog", StreamDeckService.ActionCatalog))));
@@ -342,6 +362,9 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         public Task<TaskStatusUpdate> CancelAsync(string taskId, long generation, string? reason, CancellationToken ct) =>
             Task.FromResult(new TaskStatusUpdate(taskId, "", generation, ExecutorId, TaskExecutionState.Cancelled, reason));
     }
+    private static T ReadPeerPayload<T>(JsonElement body) where T : class =>
+        WireJson.Read<T>(body, Json) ?? throw new InvalidDataException("Invalid peer payload.");
+
     private static Task<object?> Done(object? value) => Task.FromResult(value);
 
     private static string RequireString(JsonElement p, string name, int maxLength)

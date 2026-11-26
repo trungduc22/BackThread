@@ -7,6 +7,7 @@
     <!-- Architect-approved Phase 2 packages -->
     <PackageVersion Include="NativeShellKit.UI" Version="[0.3.0-alpha.4]" />
     <PackageVersion Include="NativeShellKit.Core" Version="[0.3.0-alpha.4]" />
+    <PackageVersion Include="LopitanCore.Engine" Version="[0.3.0-alpha.1]" />
     <PackageVersion Include="LopitanCore.Ipc" Version="[0.3.0-alpha.1]" />
 
     <!-- BackThread dependencies -->

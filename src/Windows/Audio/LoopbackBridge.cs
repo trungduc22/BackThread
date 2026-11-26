@@ -83,14 +83,16 @@ public sealed class LoopbackBridge
         CancellationToken ct,
         Action? pacingStarted = null,
         AdaptiveAudioProfile? audioProfile = null,
-        bool enableSilenceSleep = true)
+        bool enableSilenceSleep = true,
+        object? startPayload = null,
+        Func<(float Gain, bool Muted)>? localMixer = null)
     {
         var profile = audioProfile ?? AdaptiveAudioProfile.ForRoute(TransportRouteKind.Usb);
         int packetMs = profile.PacketMs == 20 ? 20 : 10;
         ActivePacketMs = packetMs;
         Volatile.Write(ref silenceSleepActive, 0);
 
-        await connection.RequestAsync(LogicalChannel.Control, "audio.start", global::BackThread.Transport.WireJson.Object(
+        await connection.RequestAsync(LogicalChannel.Control, "audio.start", startPayload ?? global::BackThread.Transport.WireJson.Object(
             ("sampleRate", 48000),
             ("channels", 2),
             ("bits", 16),
@@ -103,7 +105,7 @@ public sealed class LoopbackBridge
         try
         {
             await Task.Factory.StartNew(
-                () => SendLoop(connection, fixture, packetMs, enableSilenceSleep, ct, pacingStarted),
+                () => SendLoop(connection, fixture, packetMs, enableSilenceSleep, ct, pacingStarted, localMixer),
                 ct,
                 TaskCreationOptions.LongRunning,
                 TaskScheduler.Default);
@@ -116,7 +118,7 @@ public sealed class LoopbackBridge
         }
     }
 
-    private void SendLoop(Connection connection, bool fixture, int packetMs, bool enableSilenceSleep, CancellationToken ct, Action? pacingStarted)
+    private void SendLoop(Connection connection, bool fixture, int packetMs, bool enableSilenceSleep, CancellationToken ct, Action? pacingStarted, Func<(float Gain, bool Muted)>? localMixer)
     {
         // Audio deadlines must not wait for file/hash continuations on the general worker pool.
         Thread.CurrentThread.Name = "BackThread PCM pacing";
@@ -198,6 +200,18 @@ public sealed class LoopbackBridge
                     {
                         if (Ring.Count > 0 && Environment.TickCount64 - Interlocked.Read(ref lastCapture) > 150) Ring.Clear();
                         Ring.Read(pcm);
+                    }
+                    if (localMixer is not null)
+                    {
+                        var (gain, muted) = localMixer();
+                        if (muted)
+                            Array.Clear(pcm);
+                        else if (gain != 1)
+                        {
+                            var samples = MemoryMarshal.Cast<byte, short>(pcm.AsSpan());
+                            for (int i = 0; i < samples.Length; i++)
+                                samples[i] = (short)Math.Clamp(samples[i] * gain, short.MinValue, short.MaxValue);
+                        }
                     }
                     // Drop-oldest audio writes complete synchronously; no socket I/O occurs on this thread.
                     connection.SendFrameAsync(LogicalChannel.Audio, pcm, (ulong)(sample * 1_000_000 / 48000), ct).GetAwaiter().GetResult();
