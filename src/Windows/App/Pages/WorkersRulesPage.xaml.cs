@@ -28,7 +28,7 @@ public sealed partial class WorkersRulesPage : Page
 
         try
         {
-            await daemon.CallAsync(DaemonOperations.PowerProfileSet, new { profile });
+            await daemon.CallAsync(DaemonOperations.PowerProfileSet, new PowerProfileRequest(profile));
             ShowStatus(InfoBarSeverity.Success, "Power profile updated", $"Active profile: {profile}");
             await RefreshAsync();
         }
@@ -44,7 +44,7 @@ public sealed partial class WorkersRulesPage : Page
         {
             string kind = (JobKindBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "ocr.extract";
             double mb = double.TryParse(PayloadMbBox.Text, out double v) ? Math.Max(0.1, v) : 4.0;
-            var res = await daemon.CallAsync(DaemonOperations.OffloadEvaluate, new { kind, payloadBytes = (long)(mb * 1024 * 1024) });
+            var res = await daemon.CallAsync(DaemonOperations.OffloadEvaluate, new OffloadRequest(kind, (long)(mb * 1024 * 1024)));
             EvalResultText.Text = $"Target: {res.Str("target")} · Offload: {res.Str("shouldOffload")} · {res.Str("reason")} (PC {res.Str("estimatedPcMs")} ms vs iPhone {res.Str("estimatedPhoneTotalMs")} ms)";
         }
         catch (Exception ex)
@@ -57,7 +57,7 @@ public sealed partial class WorkersRulesPage : Page
     {
         try
         {
-            await daemon.CallAsync(DaemonOperations.RulesPause, new { minutes = 60 });
+            await daemon.CallAsync(DaemonOperations.RulesPause, new RulesPauseRequest(60));
             ShowStatus(InfoBarSeverity.Informational, "Rules paused", "Automation rules paused for 60 minutes.");
             await RefreshAsync();
         }
@@ -71,7 +71,7 @@ public sealed partial class WorkersRulesPage : Page
     {
         try
         {
-            await daemon.CallAsync(DaemonOperations.RulesPause, new { minutes = 0 });
+            await daemon.CallAsync(DaemonOperations.RulesPause, new RulesPauseRequest(0));
             ShowStatus(InfoBarSeverity.Success, "Rules resumed", "Automation rules are active.");
             await RefreshAsync();
         }

@@ -4,7 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:shell="using:NativeShellKit.WinUI.Shell"
     Title="BackThread">
-    <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+    <Grid>
         <shell:NativeShellFrame
             x:Name="ShellFrame"
             AppTitle="BackThread"
@@ -12,7 +12,9 @@
             TitleBarMode="AlwaysIntegrated"
             UsePageOwnedPadding="True"
             ShowBackButton="False"
-            ShowThemeToggle="True"
+            ShowThemeToggle="False"
+            UseSlimNavigationRail="True"
+            ShowRouteTitleInTitleBar="False"
             CompactBreakpointWidth="640"
             WideBreakpointWidth="960" />
     </Grid>

@@ -22,7 +22,6 @@ public sealed partial class AdvancedPage : Page
     private readonly WindowsStartupService startup;
     private readonly IDiagnosticsService diagnostics;
     private readonly ShellWindowService? windowService;
-    private readonly UpdateManager updater;
     private readonly Func<AppThemeMode> getTheme;
     private readonly Action<AppThemeMode> setTheme;
     private readonly Action closeApp;
@@ -34,7 +33,6 @@ public sealed partial class AdvancedPage : Page
         WindowsStartupService startup,
         IDiagnosticsService diagnostics,
         ShellWindowService? windowService,
-        UpdateManager updater,
         Func<AppThemeMode> getTheme,
         Action<AppThemeMode> setTheme,
         Action closeApp)
@@ -44,19 +42,10 @@ public sealed partial class AdvancedPage : Page
         this.startup = startup;
         this.diagnostics = diagnostics;
         this.windowService = windowService;
-        this.updater = updater;
         this.getTheme = getTheme;
         this.setTheme = setTheme;
         this.closeApp = closeApp;
         InitializeComponent();
-
-        UpdatesCard.Attach(updater);
-        UpdatesCard.OnBeforeInstallExitAsync = async ct =>
-        {
-            try { await daemon.CallAsync(DaemonOperations.DaemonShutdown, ct: ct); } catch { }
-            DispatcherQueue.TryEnqueue(() => closeApp());
-            await Task.Delay(250, ct);
-        };
 
         initializing = true;
         StartupToggle.IsOn = startup.IsEnabled();
@@ -131,7 +120,6 @@ public sealed partial class AdvancedPage : Page
         var nskAsm = typeof(ShellWindowService).Assembly;
         string nskVer = nskAsm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
             ?? nskAsm.GetName().Version?.ToString() ?? "unknown";
-        string nskPath = nskAsm.Location;
 
         string winAppSdkVer = typeof(Microsoft.UI.Xaml.Window).Assembly.GetName().Version?.ToString() ?? "unknown";
         var winDiag = windowService?.CaptureWindowDiagnostics();
@@ -143,7 +131,6 @@ public sealed partial class AdvancedPage : Page
         sb.AppendLine($"Executable Path     : {exePath}");
         sb.AppendLine($"Process ID          : {Environment.ProcessId}");
         sb.AppendLine($"NativeShellKit      : {nskVer}");
-        sb.AppendLine($"NativeShellKit Path : {nskPath}");
         sb.AppendLine($"Windows Version     : {Environment.OSVersion.VersionString}");
         sb.AppendLine($"Windows App SDK     : {winAppSdkVer}");
         sb.AppendLine($"Title-Bar Mode      : {(winDiag is null ? "unknown" : $"{winDiag.RequestedTitleBarMode} (Integrated={winDiag.IsIntegratedTitleBarActive}, Extends={winDiag.ExtendsContentIntoTitleBar}, NativeMinMax={winDiag.UsesNativePresenterMinMax}, Subclass={winDiag.UsesWin32Subclass})")}");
@@ -237,7 +224,7 @@ public sealed partial class AdvancedPage : Page
             DaemonMetricsText.Text = $"Daemon: {wsMb:0.0} MB · PID {d.Str("processId")} · {d.Str("threadCount")} threads · Uptime {d.Str("uptimeSeconds")}s";
             PipeMetricsText.Text = $"IPC pipe: {d.Str("pipeName")} ({d.Str("allowedOperations")} allowlisted operations)";
 
-            var logs = await daemon.CallAsync(DaemonOperations.LogsTail, new { count = 80 });
+            var logs = await daemon.CallAsync(DaemonOperations.LogsTail, new LogsRequest(80));
             LogsBox.Text = string.Join(Environment.NewLine, logs.Items("lines").Select(l => l.GetString()));
         }
         catch (Exception ex)

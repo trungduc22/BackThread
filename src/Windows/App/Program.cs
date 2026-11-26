@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using BackThread.App.Services;
 using BackThread.Desktop;
 using Microsoft.UI.Dispatching;
@@ -14,15 +15,55 @@ using NativeShellKit.Windows;
 using NativeShellKit.Windows.SingleInstance;
 using NativeShellKit.Windows.Startup;
 using NativeShellKit.WinUI;
+using NativeShellKit.WinUI.Shell;
 using WinRT;
 
 namespace BackThread.App;
 
-public static class Program
+public static partial class Program
 {
-    [STAThread]
     public static int Main(string[] args)
     {
+        if (args.Contains("--self-test", StringComparer.Ordinal))
+            return HeadlessSelfTest.Run(args.Contains("--require-native-aot", StringComparer.Ordinal));
+
+        // COM initialization on an STA can create a message-only HWND. Keep it on the GUI path.
+        int hr = CoInitializeEx(0, 0x2);
+        if (hr < 0)
+            Marshal.ThrowExceptionForHR(hr);
+        try
+        {
+            return RunDashboard(args);
+        }
+        finally
+        {
+            CoUninitialize();
+        }
+    }
+
+    [LibraryImport("ole32.dll")]
+    private static partial int CoInitializeEx(nint reserved, uint flags);
+
+    [LibraryImport("ole32.dll")]
+    private static partial void CoUninitialize();
+
+#if BACKTHREAD_PORTABLE
+    [LibraryImport("Microsoft.WindowsAppRuntime.dll", EntryPoint = "WindowsAppRuntime_EnsureIsLoaded")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
+    private static partial int EnsurePortableRuntimeLoaded();
+#endif
+
+    private static int RunDashboard(string[] args)
+    {
+        // Run the 2.7.0 bootstrappers only for the interactive entry point.
+#if BACKTHREAD_PORTABLE
+        Environment.SetEnvironmentVariable("MICROSOFT_WINDOWSAPPRUNTIME_BASE_DIRECTORY", AppContext.BaseDirectory);
+        Environment.SetEnvironmentVariable("MICROSOFT_WINDOWSAPPRUNTIME_BASE_DIRECTORY_PID",
+            Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Marshal.ThrowExceptionForHR(EnsurePortableRuntimeLoaded());
+#else
+        Microsoft.Windows.ApplicationModel.DynamicDependency.BootstrapCS.AutoInitialize.AccessWindowsAppSDK();
+#endif
         string? initialPage = ParseArg(args, "--page");
         var identity = DaemonContract.CreateIdentity();
         identity.EnsureDirectoriesExist();
@@ -69,6 +110,7 @@ public static class Program
             try
             {
                 ComWrappersSupport.InitializeComWrappers();
+                NativeShellApplication.ConfigureXaml();
                 Application.Start(callbackParams =>
                 {
                     SynchronizationContext.SetSynchronizationContext(

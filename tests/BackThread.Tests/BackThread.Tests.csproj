@@ -2,4 +2,10 @@
  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows10.0.19041.0</TargetFramework><SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion></PropertyGroup>
  <ItemGroup><ProjectReference Include="../../src/Simulator/BackThread.Simulator.csproj" /><ProjectReference Include="../../src/Windows/Host/BackThread.Host.csproj" /></ItemGroup>
  <ItemGroup><Compile Include="../BackThread.DeviceTests/AudioMeasurementWindow.cs" Link="DeviceAcceptance/AudioMeasurementWindow.cs" /></ItemGroup>
+ <ItemGroup>
+   <PackageReference Include="NativeShellKit.Core" />
+   <PackageReference Include="Net.Codecrete.QrCodeGenerator" />
+   <Compile Include="../../src/Windows/Daemon/Contract/DaemonContract.cs" Link="Dashboard/DaemonContract.cs" />
+   <Compile Include="../../src/Windows/App/Services/AppJsonContext.cs;../../src/Windows/App/Services/DashboardSelfTest.cs;../../src/Windows/App/Services/DeckModels.cs;../../src/Windows/App/Services/LocalizationService.cs;../../src/Windows/App/Services/PeerMixerState.cs" Link="Dashboard/%(Filename)%(Extension)" />
+ </ItemGroup>
 </Project>

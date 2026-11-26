@@ -11,10 +11,11 @@ public sealed partial class AudioPage : Page
     private bool updatingMode;
     private bool updatingSync;
 
-    public AudioPage(DaemonClient daemon)
+    public AudioPage(DaemonClient daemon, LocalizationService localization)
     {
         this.daemon = daemon;
         InitializeComponent();
+        MultiPeerContent.Content = new PeerMixerPanel(daemon, localization, editing: true);
         Loaded += async (_, _) => await RefreshAsync();
     }
 
@@ -29,7 +30,7 @@ public sealed partial class AudioPage : Page
 
         try
         {
-            var res = await daemon.CallAsync(DaemonOperations.AudioModeSet, new { mode });
+            var res = await daemon.CallAsync(DaemonOperations.AudioModeSet, new AudioModeRequest(mode));
             string warning = res.Str("warning", "");
             if (!string.IsNullOrWhiteSpace(warning) && warning != "—")
             {
@@ -61,7 +62,7 @@ public sealed partial class AudioPage : Page
         bool enabled = AdaptiveSyncToggle.IsOn;
         try
         {
-            var snap = await daemon.CallAsync(DaemonOperations.AudioSyncSet, new { enabled });
+            var snap = await daemon.CallAsync(DaemonOperations.AudioSyncSet, new AudioSyncRequest(enabled));
             ApplyAdaptiveSyncSnapshot(snap);
             ShowStatus(
                 enabled ? InfoBarSeverity.Informational : InfoBarSeverity.Success,
@@ -159,7 +160,7 @@ public sealed partial class AudioPage : Page
                     try
                     {
                         double offset = double.IsNaN(calBox.Value) ? 0 : calBox.Value;
-                        var updated = await daemon.CallAsync(DaemonOperations.AudioSyncCalibrate, new { deviceId = devId, route, offsetMs = offset });
+                        var updated = await daemon.CallAsync(DaemonOperations.AudioSyncCalibrate, new AudioCalibrationRequest(devId, route, offset));
                         ApplyAdaptiveSyncSnapshot(updated);
                         ShowStatus(InfoBarSeverity.Success, "Calibration saved", $"Saved {offset:+0;-0;0} ms offset for {name} ({route}).");
                     }
@@ -252,12 +253,12 @@ public sealed partial class AudioPage : Page
 
                 slider.ValueChanged += async (_, args) =>
                 {
-                    try { await daemon.CallAsync(DaemonOperations.AudioMixerSet, new { processId = pid, volume = (float)(args.NewValue / 100.0) }); }
+                    try { await daemon.CallAsync(DaemonOperations.AudioMixerSet, new AudioMixerRequest(pid, Volume: (float)(args.NewValue / 100.0))); }
                     catch { }
                 };
                 muteToggle.Toggled += async (_, _) =>
                 {
-                    try { await daemon.CallAsync(DaemonOperations.AudioMixerSet, new { processId = pid, muted = !muteToggle.IsOn }); }
+                    try { await daemon.CallAsync(DaemonOperations.AudioMixerSet, new AudioMixerRequest(pid, Muted: !muteToggle.IsOn)); }
                     catch { }
                 };
 

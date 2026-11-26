@@ -19,4 +19,11 @@
     <BaseOutputPath>$(MSBuildProjectDirectory)/bin/daemon-aot/</BaseOutputPath>
     <NuGetLockFilePath>$(MSBuildProjectDirectory)/packages.daemon-aot.lock.json</NuGetLockFilePath>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'BackThread.App' And '$(BackThreadAot)' == 'true'">
+    <BackThreadDistribution Condition="'$(BackThreadDistribution)' == ''">Standard</BackThreadDistribution>
+    <BaseIntermediateOutputPath>$(MSBuildProjectDirectory)/obj/aot-$(BackThreadDistribution)/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildProjectDirectory)/bin/aot-$(BackThreadDistribution)/</BaseOutputPath>
+    <NuGetLockFilePath>$(MSBuildProjectDirectory)/packages.aot-$(BackThreadDistribution).lock.json</NuGetLockFilePath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);**/obj/**;**/bin/**</DefaultItemExcludes>
+  </PropertyGroup>
 </Project>

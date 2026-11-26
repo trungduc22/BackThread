@@ -4,14 +4,15 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
-    <!-- Architect-approved Phase 2 packages -->
-    <PackageVersion Include="NativeShellKit.UI" Version="[0.3.0-alpha.4]" />
-    <PackageVersion Include="NativeShellKit.Core" Version="[0.3.0-alpha.4]" />
+    <!-- Architect-approved SDK packages -->
+    <PackageVersion Include="NativeShellKit.UI" Version="[1.1.0]" />
+    <PackageVersion Include="NativeShellKit.Core" Version="[1.1.0]" />
     <PackageVersion Include="LopitanCore.Engine" Version="[0.3.0-alpha.1]" />
     <PackageVersion Include="LopitanCore.Ipc" Version="[0.3.0-alpha.1]" />
 
     <!-- BackThread dependencies -->
     <PackageVersion Include="Microsoft.WindowsAppSDK.WinUI" Version="[2.7.0]" />
+    <PackageVersion Include="Microsoft.WindowsAppSDK.Runtime" Version="[2.7.0]" />
     <PackageVersion Include="Net.Codecrete.QrCodeGenerator" Version="[3.2.1]" />
   </ItemGroup>
 </Project>

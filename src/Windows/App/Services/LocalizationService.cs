@@ -10,11 +10,10 @@ public enum AppLanguagePreference
     Vietnamese
 }
 
+internal sealed record UiPrefs(string Language);
+
 public sealed class LocalizationService
 {
-    private sealed record UiPrefs(string Language);
-
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private readonly string settingsPath;
     private AppLanguagePreference preference;
 
@@ -76,7 +75,7 @@ public sealed class LocalizationService
         {
             if (File.Exists(path))
             {
-                var p = JsonSerializer.Deserialize<UiPrefs>(File.ReadAllText(path), Json);
+                var p = JsonSerializer.Deserialize(File.ReadAllText(path), AppJsonContext.Default.UiPrefs);
                 return p?.Language?.ToLowerInvariant() switch
                 {
                     "vi" or "vietnamese" => AppLanguagePreference.Vietnamese,
@@ -100,7 +99,7 @@ public sealed class LocalizationService
                 AppLanguagePreference.English => "en",
                 _ => "system"
             };
-            File.WriteAllText(path, JsonSerializer.Serialize(new UiPrefs(code), Json));
+            File.WriteAllText(path, JsonSerializer.Serialize(new UiPrefs(code), AppJsonContext.Default.UiPrefs));
         }
         catch { }
     }

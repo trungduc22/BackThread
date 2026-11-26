@@ -13,46 +13,7 @@ namespace BackThread.App.Pages;
 
 public sealed partial class StreamDeckPage : Page
 {
-    private sealed class DeckConfigDto
-    {
-        public int SchemaVersion { get; set; } = 1;
-        public string ActiveProfileId { get; set; } = "media";
-        public List<DeckProfileDto> Profiles { get; set; } = [];
-    }
-
-    private sealed class DeckProfileDto
-    {
-        public string Id { get; set; } = "";
-        public string Name { get; set; } = "";
-        public int Columns { get; set; } = 4;
-        public int Rows { get; set; } = 3;
-        public List<DeckPageDto> Pages { get; set; } = [];
-    }
-
-    private sealed class DeckPageDto
-    {
-        public string Id { get; set; } = "";
-        public string Title { get; set; } = "";
-        public List<DeckTileDto> Tiles { get; set; } = [];
-    }
-
-    private sealed class DeckTileDto
-    {
-        public string Id { get; set; } = "";
-        public int Row { get; set; }
-        public int Column { get; set; }
-        public string Title { get; set; } = "";
-        public string? Subtitle { get; set; }
-        public string IconGlyph { get; set; } = "\uE768";
-        public string? AccentHex { get; set; }
-        public string ActionType { get; set; } = "media.toggle";
-        public Dictionary<string, string> Parameters { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-        public bool Enabled { get; set; } = true;
-    }
-
     private sealed record CatalogEntry(string ActionType, string Category, string DisplayName, string Description, string DefaultGlyph, string[] ParameterKeys);
-
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     private readonly DaemonClient daemon;
     private readonly LocalizationService loc;
@@ -89,7 +50,7 @@ public sealed partial class StreamDeckPage : Page
         {
             var res = await daemon.CallAsync(DaemonOperations.DeckState);
             if (res.TryGetProperty("config", out var cfgEl))
-                config = JsonSerializer.Deserialize<DeckConfigDto>(cfgEl.GetRawText(), Json);
+                config = cfgEl.Deserialize(AppJsonContext.Default.DeckConfigDto);
 
             catalog.Clear();
             foreach (var item in res.Items("catalog"))
@@ -307,7 +268,7 @@ public sealed partial class StreamDeckPage : Page
             btn.IsEnabled = false;
             try
             {
-                var res = await daemon.CallAsync(DaemonOperations.DeckInvoke, new { tileId = tile.Id });
+                var res = await daemon.CallAsync(DaemonOperations.DeckInvoke, new DeckTileRequest(tile.Id));
                 bool ok = res.Bool("success");
                 string msg = res.Str("message", "");
                 ShowStatus(ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning, tile.Title, msg);
@@ -333,7 +294,7 @@ public sealed partial class StreamDeckPage : Page
         {
             var res = await daemon.CallAsync(DaemonOperations.DeckSave, config);
             if (res.TryGetProperty("config", out var cfgEl))
-                config = JsonSerializer.Deserialize<DeckConfigDto>(cfgEl.GetRawText(), Json);
+                config = cfgEl.Deserialize(AppJsonContext.Default.DeckConfigDto);
             BindControls();
             if (!string.IsNullOrWhiteSpace(toast))
                 ShowStatus(InfoBarSeverity.Success, loc.T("deck.title"), toast);
@@ -350,9 +311,9 @@ public sealed partial class StreamDeckPage : Page
         selectedPageIndex = 0;
         try
         {
-            var res = await daemon.CallAsync(DaemonOperations.DeckProfileSet, new { profileId = pid });
+            var res = await daemon.CallAsync(DaemonOperations.DeckProfileSet, new DeckProfileRequest(pid));
             if (res.TryGetProperty("config", out var cfgEl))
-                config = JsonSerializer.Deserialize<DeckConfigDto>(cfgEl.GetRawText(), Json);
+                config = cfgEl.Deserialize(AppJsonContext.Default.DeckConfigDto);
             BindControls();
         }
         catch (Exception ex) { ShowStatus(InfoBarSeverity.Error, loc.T("deck.title"), ex.Message); }
@@ -478,9 +439,9 @@ public sealed partial class StreamDeckPage : Page
         if (sender is not MenuFlyoutItem { Tag: string presetId }) return;
         try
         {
-            var res = await daemon.CallAsync(DaemonOperations.DeckPresetApply, new { presetId, replaceActive = false });
+            var res = await daemon.CallAsync(DaemonOperations.DeckPresetApply, new DeckPresetRequest(presetId, false));
             if (res.TryGetProperty("config", out var cfgEl))
-                config = JsonSerializer.Deserialize<DeckConfigDto>(cfgEl.GetRawText(), Json);
+                config = cfgEl.Deserialize(AppJsonContext.Default.DeckConfigDto);
             selectedPageIndex = 0;
             BindControls();
             ShowStatus(InfoBarSeverity.Success, loc.T("deck.title"), loc.T("deck.preset_applied"));
@@ -492,7 +453,7 @@ public sealed partial class StreamDeckPage : Page
     {
         if (config is null) return;
         var pkg = new DataPackage();
-        pkg.SetText(JsonSerializer.Serialize(config, Json));
+        pkg.SetText(JsonSerializer.Serialize(config, AppJsonContext.Default.DeckConfigDto));
         Clipboard.SetContent(pkg);
         ShowStatus(InfoBarSeverity.Success, loc.T("deck.export"), "Stream Deck JSON copied to clipboard.");
     }
@@ -513,7 +474,7 @@ public sealed partial class StreamDeckPage : Page
 
         try
         {
-            var imported = JsonSerializer.Deserialize<DeckConfigDto>(box.Text, Json);
+            var imported = JsonSerializer.Deserialize(box.Text, AppJsonContext.Default.DeckConfigDto);
             if (imported is null || imported.Profiles.Count == 0)
                 throw new InvalidDataException("Invalid Stream Deck JSON.");
             config = imported;

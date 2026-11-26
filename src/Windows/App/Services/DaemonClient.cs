@@ -20,8 +20,6 @@ public sealed class DaemonException(string code, string message) : Exception(mes
 /// </summary>
 public sealed class DaemonClient
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-
     private readonly AppIdentity identity;
     private readonly NamedPipeTaskExecutor client;
     private readonly SemaphoreSlim connectGate = new(1, 1);
@@ -41,13 +39,22 @@ public sealed class DaemonClient
     public string PipeName { get; }
     public string? LastError { get; private set; }
 
-    public async Task<JsonElement> CallAsync(string operation, object? payload = null, CancellationToken ct = default)
-    {
-        if (!DaemonOperations.All.Contains(operation))
-            throw new ArgumentException("Operation is not in the shared daemon allowlist", nameof(operation));
+    public Task<JsonElement> CallAsync(string operation, CancellationToken ct = default) =>
+        CallAsync(operation, default(EmptyRequest), ct);
 
+    internal Task<JsonElement> CallAsync<T>(string operation, T request, CancellationToken ct = default) =>
+        SendAsync(operation, AppIpcContract.Encode(operation, request), ct);
+
+    internal async Task<TResponse> CallAsync<TRequest, TResponse>(
+        string operation, TRequest request, CancellationToken ct = default)
+    {
+        var result = await CallAsync(operation, request, ct).ConfigureAwait(false);
+        return AppIpcContract.Decode<TResponse>(operation, result);
+    }
+
+    private async Task<JsonElement> SendAsync(string operation, string json, CancellationToken ct)
+    {
         await EnsureConnectedAsync(ct).ConfigureAwait(false);
-        string json = payload is null ? "{}" : JsonSerializer.Serialize(payload, Json);
         TaskStatusUpdate response = await client.ExecuteAsync(ControlPipe.Request(operation, json), null, ct).ConfigureAwait(false);
         if (response.State != TaskExecutionState.Completed)
         {

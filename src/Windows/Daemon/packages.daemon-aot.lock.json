@@ -35,9 +35,9 @@
       },
       "NativeShellKit.Core": {
         "type": "Direct",
-        "requested": "[0.3.0-alpha.4, 0.3.0-alpha.4]",
-        "resolved": "0.3.0-alpha.4",
-        "contentHash": "FvdROtI3pMUF3Dlu9oK+g7PGl6AtH264+5PjHjRlFxhOVIA/nvHciotGK7zrYDHNR26Hcjgla1I7DkM2bqLy0w==",
+        "requested": "[1.1.0, 1.1.0]",
+        "resolved": "1.1.0",
+        "contentHash": "laW7O+vznfCDpKgJwgOYJMRHRX7cigFnY7LO/RB2i6moxZVCo1UEF5acXO6gJv1LBrPOv6vTuS93Hqv6cfKAgw==",
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection": "10.0.0",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.0",

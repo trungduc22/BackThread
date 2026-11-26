@@ -4,8 +4,8 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ds="using:NativeShellKit.DesignSystem.Controls">
     <ds:SettingsPageLayout
-        Title="Advanced &amp; Updates"
-        Subtitle="Application updates, startup behavior, appearance, daemon diagnostics, and logs.">
+        Title="Advanced"
+        Subtitle="Startup behavior, daemon diagnostics, and logs.">
         <ds:SettingsPageLayout.HeaderAction>
             <Button Content="Refresh" Click="OnRefreshClick" />
         </ds:SettingsPageLayout.HeaderAction>
@@ -15,7 +15,6 @@
 
         <StackPanel Spacing="8">
             <TextBlock Text="Updates" Style="{StaticResource SettingsSectionHeaderStyle}" />
-            <ds:UpdateSettingsCard x:Name="UpdatesCard" />
 
             <TextBlock Text="Application" Style="{StaticResource SettingsSectionHeaderStyle}" />
 

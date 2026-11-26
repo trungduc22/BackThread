@@ -2,6 +2,7 @@ using BackThread.App.Services;
 using BackThread.Desktop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using NativeShellKit.DesignSystem.Controls;
 
 namespace BackThread.App.Pages;
 
@@ -12,12 +13,29 @@ public sealed partial class OverviewPage : Page
     private readonly DispatcherTimer timer;
     private CancellationTokenSource? pageCts;
     private bool isRefreshing;
+    private readonly TextBlock peerSummary = new() { TextWrapping = TextWrapping.Wrap };
 
-    public OverviewPage(DaemonClient daemon, Action<string> navigate)
+    public OverviewPage(DaemonClient daemon, Action<string> navigate, Window window, SpotlightEffects effects, LocalizationService localization)
     {
         this.daemon = daemon;
         this.navigate = navigate;
         InitializeComponent();
+
+        var mixer = new Button { Content = localization.IsVietnamese ? "Mở bộ trộn" : "Open audio mixer" };
+        mixer.Click += (_, _) => navigate("audio");
+        var spotlightBody = new StackPanel { Spacing = 8 };
+        spotlightBody.Children.Add(NskIcon.Create("speaker_2", filled: true));
+        spotlightBody.Children.Add(new TextBlock
+        {
+            Text = localization.IsVietnamese ? "Âm thanh đa PC" : "Multi-PC audio",
+            FontSize = 24,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        });
+        spotlightBody.Children.Add(peerSummary);
+        spotlightBody.Children.Add(mixer);
+        var spotlight = new SpotlightBanner { Body = spotlightBody };
+        spotlight.Attach(window, effects);
+        MixerBannerContent.Content = spotlight;
 
         timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         timer.Tick += async (_, _) => await RefreshAsync();
@@ -41,7 +59,7 @@ public sealed partial class OverviewPage : Page
     private void OnOpenConnectionClick(object sender, RoutedEventArgs e) => navigate("connection");
     private void OnOpenAudioClick(object sender, RoutedEventArgs e) => navigate("audio");
     private void OnOpenWorkersClick(object sender, RoutedEventArgs e) => navigate("workers");
-    private void OnOpenAdvancedClick(object sender, RoutedEventArgs e) => navigate("advanced");
+    private void OnOpenDiagnosticsClick(object sender, RoutedEventArgs e) => navigate("diagnostics");
 
     private async Task RefreshAsync()
     {
@@ -57,6 +75,11 @@ public sealed partial class OverviewPage : Page
             var status = await daemon.CallAsync(DaemonOperations.StatusGet, ct: ct);
             if (ct.IsCancellationRequested)
                 return;
+            var peers = await daemon.CallAsync<EmptyRequest, DashboardPeer[]>(
+                DaemonOperations.PeersList, default, ct);
+            ct.ThrowIfCancellationRequested();
+            string? selected = peers.FirstOrDefault(peer => peer.Selected)?.PcId;
+            peerSummary.Text = $"{peers.Length} connected" + (selected is null ? "" : $" · Selected: {selected}");
             string state = status.Str("state", "disconnected");
             string route = status.Str("activeRoute", "None");
             string rtt = status.Num("rttMilliseconds") is double r ? $"{r:0.0} ms" : "n/a";
@@ -102,6 +125,7 @@ public sealed partial class OverviewPage : Page
             StatusInfoBar.Message = ex.Message;
             StatusInfoBar.IsOpen = true;
 
+            peerSummary.Text = "Peer status unavailable";
             DaemonSummaryText.Text = "Offline or unreachable";
             ConnectionSummaryText.Text = "Unavailable while daemon is offline";
         }

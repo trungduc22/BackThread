@@ -4,13 +4,13 @@ on:
   workflow_call:
     inputs:
       sdk-feed-run-id:
-        description: Run containing the Architect-approved phase2-sdk-feed artifact
+        description: Run containing the Architect-approved phase5-sdk-feed artifact
         type: string
         required: true
   workflow_dispatch:
     inputs:
       sdk-feed-run-id:
-        description: Run containing the Architect-approved phase2-sdk-feed artifact
+        description: Run containing the Architect-approved phase5-sdk-feed artifact
         type: string
         required: true
 
@@ -28,7 +28,7 @@ jobs:
           global-json-file: global.json
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: phase2-sdk-feed
+          name: phase5-sdk-feed
           path: artifacts/phase2-feed
           run-id: ${{ inputs.sdk-feed-run-id }}
           github-token: ${{ github.token }}
@@ -57,6 +57,24 @@ jobs:
           $proc = Start-Process -FilePath $exe -ArgumentList '--smoke-test', '--require-native-aot' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput artifacts/smoke.json -RedirectStandardError artifacts/smoke-errors.log
           Get-Content artifacts/smoke.json
           if ($proc.ExitCode -ne 0) { throw "Native AOT smoke failed with exit $($proc.ExitCode)" }
+      - name: Dashboard Native AOT publishes and pre-XAML self-tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $app = 'src/Windows/App/BackThread.App.csproj'
+          foreach ($distribution in 'Standard', 'Portable') {
+            $flags = @('-p:Platform=x64', '-p:BackThreadAot=true', "-p:BackThreadDistribution=$distribution")
+            $output = "artifacts/app-$distribution"
+            dotnet restore $app -r win-x64 @flags --locked-mode
+            dotnet publish $app -c Release -r win-x64 @flags --no-restore -o $output
+            $proc = Start-Process -FilePath "$output/BackThread.App.exe" -ArgumentList '--self-test', '--require-native-aot' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput "$output/self-test.json" -RedirectStandardError "$output/self-test-errors.log"
+            $result = Get-Content "$output/self-test.json" -Raw | ConvertFrom-Json
+            if ($proc.ExitCode -ne 0 -or -not $result.passed -or $result.windowCount -ne 0) {
+              throw "$distribution pre-XAML self-test failed (exit $($proc.ExitCode))."
+            }
+            if (Get-ChildItem $output -Recurse -File -Include coreclr.dll,clrjit.dll) {
+              throw "$distribution contains CLR/JIT files."
+            }
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: BackThread-Daemon-win-x64
@@ -64,4 +82,13 @@ jobs:
             artifacts/daemon-aot/**
             !artifacts/daemon-aot/**/*.pdb
             artifacts/smoke.json
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: BackThread-App-win-x64
+          path: |
+            artifacts/app-Standard/**
+            artifacts/app-Portable/**
+            !artifacts/app-*/**/*.pdb
           if-no-files-found: error

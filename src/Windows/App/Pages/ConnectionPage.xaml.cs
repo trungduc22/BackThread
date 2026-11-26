@@ -11,11 +11,12 @@ public sealed partial class ConnectionPage : Page
     private readonly DaemonClient daemon;
     private readonly Action<string> navigate;
 
-    public ConnectionPage(DaemonClient daemon, Action<string> navigate)
+    public ConnectionPage(DaemonClient daemon, Action<string> navigate, LocalizationService localization)
     {
         this.daemon = daemon;
         this.navigate = navigate;
         InitializeComponent();
+        MultiPeerContent.Content = new PeerMixerPanel(daemon, localization, editing: false);
         Loaded += async (_, _) => await RefreshAsync();
     }
 

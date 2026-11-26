@@ -19,6 +19,7 @@
         </ds:SettingsPageLayout.BannerContent>
 
         <StackPanel Spacing="8">
+            <ContentPresenter x:Name="MixerBannerContent" />
             <TextBlock Text="Service &amp; connection" Style="{StaticResource SettingsSectionHeaderStyle}" />
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
@@ -33,7 +34,7 @@
                         <TextBlock Text="BackThread Daemon" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
                         <TextBlock x:Name="DaemonSummaryText" Text="Checking background service…" Style="{StaticResource SettingsDescriptionStyle}" />
                     </StackPanel>
-                    <Button Grid.Column="2" VerticalAlignment="Center" Content="Diagnostics" Click="OnOpenAdvancedClick" />
+                    <Button Grid.Column="2" VerticalAlignment="Center" Content="Diagnostics" Click="OnOpenDiagnosticsClick" />
                 </Grid>
             </Border>
 

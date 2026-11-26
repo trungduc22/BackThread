@@ -1,6 +1,14 @@
 using BackThread.App.Pages;
 using BackThread.App.Services;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using BackThread.Desktop;
+using NativeShellKit.Abstractions.Identity;
+using NativeShellKit.Core.Modules;
+using NativeShellKit.DesignSystem.Controls;
+using NativeShellKit.DesignSystem.Pages;
+using NativeShellKit.Diagnostics.Logging;
+using SdkText = NativeShellKit.Localization.LocalizationService;
 using Microsoft.UI.Xaml.Media.Imaging;
 using NativeShellKit.Abstractions.DependencyInjection;
 using NativeShellKit.Abstractions.Lifecycle;
@@ -27,20 +35,22 @@ public sealed partial class MainWindow : Window
     private readonly SingleInstanceCoordinator coordinator;
     private readonly UpdateManager updater;
     private readonly IDisposable shellAttachment;
+    private readonly ISettingsStore<AppearancePreferences> appearance;
+    private readonly ISettingsStore<UpdateStartupSettings> updateSettings;
+    private readonly SdkText sdkText;
+    private readonly SpotlightEffects effects = new();
+    private readonly ModuleRuntimeCoordinator modules = new();
+    private readonly RedactingFileLogger logger;
 
     private readonly Dictionary<string, string> routeAliases = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["settings"] = "advanced",
-        ["diagnostics"] = "advanced",
-        ["updates"] = "advanced",
         ["offload"] = "workers",
         ["streamdeck"] = "deck",
         ["rules"] = "workers"
     };
 
-    private AppThemeMode currentThemeMode = AppThemeMode.System;
-
-    public MainWindow(IAppHost host, string? initialPage = null)
+    public MainWindow(IAppHost host, ISettingsStore<AppearancePreferences> appearance,
+        ISettingsStore<UpdateStartupSettings> updateSettings, string? initialPage = null)
     {
         InitializeComponent();
 
@@ -55,6 +65,18 @@ public sealed partial class MainWindow : Window
         coordinator = host.Services.GetRequiredService<SingleInstanceCoordinator>();
         updater = host.Services.GetRequiredService<UpdateManager>();
 
+        this.appearance = appearance;
+        this.updateSettings = updateSettings;
+        sdkText = new SdkText(localization.EffectiveLanguageCode);
+        logger = new RedactingFileLogger(host.Services.GetRequiredService<AppIdentity>());
+        logger.Log(SdkLogLevel.Info, "Dashboard", "BackThread dashboard opened.");
+        theme.ApplyTheme(appearance.Current.Theme);
+        effects.Enabled = appearance.Current.VisualEffects;
+        ShellFrame.NavigationAnimationsEnabled = effects.Enabled;
+        effects.Changed += (_, _) => ShellFrame.NavigationAnimationsEnabled = effects.Enabled;
+        updater.Options.Channel = updateSettings.Current.Channel;
+        updater.Options.AutoCheckOnStartup = updateSettings.Current.AutoCheckOnStartup;
+        sdkText.LanguageChanged += OnSdkLanguageChanged;
         RegisterRoutes();
 
         string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "backthread.ico");
@@ -87,29 +109,48 @@ public sealed partial class MainWindow : Window
 
         localization.LanguageChanged += OnLanguageChanged;
         coordinator.ActivationCommandReceived += OnActivationCommand;
-        Closed += (_, _) =>
+        Closed += async (_, _) =>
         {
             localization.LanguageChanged -= OnLanguageChanged;
             coordinator.ActivationCommandReceived -= OnActivationCommand;
+            sdkText.LanguageChanged -= OnSdkLanguageChanged;
             shellAttachment.Dispose();
             if (windowService is IDisposable disposableWindowService)
                 disposableWindowService.Dispose();
+            await modules.DisposeAsync();
         };
 
         NavigateTo(initialPage ?? "overview");
         _ = CheckForUpdatesOnStartupAsync();
     }
 
-    public void SetThemeMode(AppThemeMode mode)
+    private async void SetThemeMode(AppThemeMode mode)
     {
-        currentThemeMode = mode;
         theme.ApplyTheme(mode);
+        try
+        {
+            var prefs = appearance.Current;
+            prefs.Theme = mode;
+            await appearance.SaveAsync(prefs);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.Log(SdkLogLevel.Warning, "Appearance", "Theme preference could not be saved.");
+        }
+    }
+
+    private void OnSdkLanguageChanged(object? sender, EventArgs e)
+    {
+        if (sdkText.Language != (localization.IsVietnamese ? SdkText.Vietnamese : SdkText.English))
+            localization.SetPreference(sdkText.Language == SdkText.Vietnamese
+                ? AppLanguagePreference.Vietnamese : AppLanguagePreference.English);
     }
 
     private void OnLanguageChanged(object? sender, EventArgs e)
     {
         DispatcherQueue.TryEnqueue(() =>
         {
+            sdkText.Language = localization.EffectiveLanguageCode;
             string currentRoute = navigation.CurrentRoute ?? "overview";
             RegisterRoutes();
             ShellFrame.AppTitle = localization.T("app.title");
@@ -122,17 +163,138 @@ public sealed partial class MainWindow : Window
 
     private void RegisterRoutes()
     {
-        navigation.RegisterRoute(new NavigationRouteDescriptor("overview", localization.T("nav.overview"), "\uE80F", () => new OverviewPage(daemon, NavigateTo)));
-        navigation.RegisterRoute(new NavigationRouteDescriptor("devices", localization.T("nav.devices"), "\uE8EA", () => new DevicesPairingPage(daemon, localization)));
-        navigation.RegisterRoute(new NavigationRouteDescriptor("connection", localization.T("nav.connection"), "\uE701", () => new ConnectionPage(daemon, NavigateTo)));
-        navigation.RegisterRoute(new NavigationRouteDescriptor("audio", localization.T("nav.audio"), "\uE767", () => new AudioPage(daemon)));
-        navigation.RegisterRoute(new NavigationRouteDescriptor("media", localization.T("nav.media"), "\uE768", () => new MediaPipPage(daemon)));
-        navigation.RegisterRoute(new NavigationRouteDescriptor("notifications", localization.T("nav.notifications"), "\uEA8F", () => new NotificationsIntegrationsPage(daemon, notifications)));
-        navigation.RegisterRoute(new NavigationRouteDescriptor("deck", localization.T("nav.deck"), "\uE80A", () => new StreamDeckPage(daemon, localization)));
-        navigation.RegisterRoute(new NavigationRouteDescriptor("workers", localization.T("nav.workers"), "\uE90F", () => new WorkersRulesPage(daemon)));
-        navigation.RegisterRoute(new NavigationRouteDescriptor("advanced", localization.T("nav.advanced"), "\uE713",
-            () => new AdvancedPage(daemon, localization, startup, diagnostics, windowService as ShellWindowService, updater, () => currentThemeMode, SetThemeMode, Close),
-            IsFooterItem: true));
+        Add("overview", localization.T("nav.overview"), "home",
+            () => new OverviewPage(daemon, NavigateTo, this, effects, localization), 0);
+        Add("devices", localization.T("nav.devices"), "phone_laptop", () => new DevicesPairingPage(daemon, localization), 1);
+        Add("connection", localization.T("nav.connection"), "wifi_1", () => new ConnectionPage(daemon, NavigateTo, localization), 2);
+        Add("audio", localization.T("nav.audio"), "speaker_2", () => new AudioPage(daemon, localization), 3);
+        Add("media", localization.T("nav.media"), "play", () => new MediaPipPage(daemon), 4);
+        Add("notifications", localization.T("nav.notifications"), "alert", () => new NotificationsIntegrationsPage(daemon, notifications), 5);
+        Add("deck", localization.T("nav.deck"), "grid", () => new StreamDeckPage(daemon, localization), 6);
+        Add("workers", localization.T("nav.workers"), "bot", () => new WorkersRulesPage(daemon), 7);
+        Add("modules", sdkText["Modules"], "apps", CreateModules, 8);
+        Add("settings", sdkText["Settings"], "settings", CreateSettings, 9, footer: true);
+        Add("diagnostics", sdkText["Diagnostics"], "stethoscope", () => new DiagnosticsPage(sdkText, logger),
+            10, hidden: true);
+        Add("about", sdkText["About"], "info", CreateAbout, 11, hidden: true);
+        Add("updates", sdkText["App update"], "arrow_sync", CreateUpdates, 12, hidden: true);
+        Add("advanced", localization.T("nav.advanced"), "wrench",
+            () => new AdvancedPage(daemon, localization, startup, diagnostics, windowService as ShellWindowService,
+                () => theme.CurrentMode, SetThemeMode, Close), 13, hidden: true);
+
+        void Add(string id, string label, string icon, Func<object> factory, int order, bool footer = false, bool hidden = false) =>
+            navigation.RegisterRoute(new NavigationRouteDescriptor(id, label, "", factory, Order: order,
+                IsFooterItem: footer, CachePolicy: NavigationCachePolicy.Transient)
+            { FluentIcon = icon, ShowInNavigation = !hidden });
+    }
+
+    private StandardSettingsPage CreateSettings()
+    {
+        var page = new StandardSettingsPage(sdkText, appearance, updateSettings, theme, effects,
+            () => NavigateTo("diagnostics"), () => NavigateTo("about"), updater,
+            AppSettingsCapabilities.Modules | AppSettingsCapabilities.Autostart, capability =>
+                capability == AppSettingsCapabilities.Modules ? RouteButton(sdkText["Modules"], "modules") : CreateAutostartToggle());
+
+        if (page.Content is ScrollViewer { Content: StackPanel body })
+        {
+            body.Children.OfType<UpdateSettingsCard>().Single().OnBeforeInstallExitAsync = StopForUpdateAsync;
+            body.Children.Add(new SettingsRow
+            {
+                Header = localization.T("nav.advanced"),
+                Icon = NskIcon.Create("wrench"),
+                ActionContent = RouteButton(localization.T("nav.advanced"), "advanced")
+            });
+        }
+        return page;
+    }
+
+    private ToggleSwitch CreateAutostartToggle()
+    {
+        var toggle = new ToggleSwitch { IsOn = startup.IsEnabled(), OnContent = null, OffContent = null, MinWidth = 0 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, sdkText["Autostart"]);
+        toggle.Toggled += (_, _) =>
+        {
+            if (toggle.IsOn == startup.IsEnabled())
+                return;
+            try
+            {
+                if (toggle.IsOn)
+                {
+                    string? path = DaemonContract.ResolveSibling(DaemonContract.DaemonExecutableName, DaemonContract.DaemonPathEnvironmentVariable);
+                    if (path is null)
+                        throw new FileNotFoundException("BackThread.Daemon.exe is required for autostart.");
+                    startup.Enable(path, startMinimized: true);
+                }
+                else
+                    startup.Disable();
+            }
+            catch (Exception ex)
+            {
+                toggle.IsOn = startup.IsEnabled();
+                logger.Log(SdkLogLevel.Warning, "Autostart", ex.Message);
+            }
+        };
+        return toggle;
+    }
+
+    private ModuleManagerPage CreateModules()
+    {
+        var page = new ModuleManagerPage(modules, sdkText, []);
+        if (page.Content is ScrollViewer { Content: StackPanel body })
+            body.Children.Add(new TextBlock
+            {
+                Text = localization.IsVietnamese ? "Hiện chưa có mô-đun tùy chọn cho BackThread." : "No optional modules are currently available for BackThread.",
+                TextWrapping = TextWrapping.Wrap
+            });
+        return page;
+    }
+
+    private AboutPage CreateAbout()
+    {
+        var assembly = typeof(MainWindow).Assembly;
+        var version = System.Reflection.CustomAttributeExtensions
+            .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(assembly)?.InformationalVersion;
+        string[] parts = (version ?? DaemonContract.Version).Split('+', 2);
+        return new AboutPage(sdkText, new("BackThread", parts[0],
+            typeof(NskIcon).Assembly.GetName().Version?.ToString(3) ?? "—",
+            assembly.GetName().Version?.ToString() ?? "—", parts.Length == 2 ? parts[1] : "—",
+            updater.Options.Channel.ToString(), "MIT", new Uri("https://github.com/trungduc22/BackThread"),
+            LopitanCoreVersion: "0.3.0-alpha.1", ModuleSummary: modules.ListModules().Count.ToString()));
+    }
+
+    private ScrollViewer CreateUpdates()
+    {
+        var card = new UpdateSettingsCard(sdkText) { OnBeforeInstallExitAsync = StopForUpdateAsync };
+        card.Attach(updater);
+        card.ChannelChanged += async (_, channel) =>
+        {
+            try
+            {
+                var prefs = updateSettings.Current;
+                prefs.Channel = channel;
+                await updateSettings.SaveAsync(prefs);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.Log(SdkLogLevel.Warning, "Updates", "Update channel could not be saved.");
+            }
+        };
+        return new ScrollViewer { Content = card, Padding = new Thickness(16) };
+    }
+
+    private Button RouteButton(string label, string route)
+    {
+        var button = new Button { Content = label };
+        button.Click += (_, _) => NavigateTo(route);
+        return button;
+    }
+
+    private async Task StopForUpdateAsync(CancellationToken ct)
+    {
+        try { await daemon.CallAsync(DaemonOperations.DaemonShutdown, ct); }
+        catch (DaemonException ex) { logger.Log(SdkLogLevel.Warning, "Updates", ex.Message); }
+        await Task.Delay(250, ct);
+        DispatcherQueue.TryEnqueue(Close);
     }
 
     public void NavigateTo(string route)
@@ -149,12 +311,12 @@ public sealed partial class MainWindow : Window
         try
         {
             await Task.Delay(1500).ConfigureAwait(false);
-            var result = await updater.CheckForUpdatesAsync().ConfigureAwait(false);
-            if (result.IsUpdateAvailable && result.LatestRelease is not null)
+            var result = await updater.CheckOnStartupAsync(updateSettings).ConfigureAwait(false);
+            if (result is { IsUpdateAvailable: true, LatestRelease: not null })
             {
                 await notifications.PublishAsync(new AppNotificationRequest(
                     "Update available",
-                    $"BackThread v{result.LatestRelease.Version} is available. Open Advanced to download and install.",
+                    $"BackThread v{result.LatestRelease.Version} is available. Open Settings to download and install.",
                     NotificationSeverity.Info,
                     DeduplicationKey: "startup-update-" + result.LatestRelease.TagName)).ConfigureAwait(false);
             }

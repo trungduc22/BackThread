@@ -28,10 +28,10 @@ public sealed partial class DevicesPairingPage : Page
     {
         try
         {
-            var session = await daemon.CallAsync(DaemonOperations.LanPairStart);
+            var session = await daemon.CallAsync<EmptyRequest, PairingSession>(DaemonOperations.LanPairStart, default);
             var panel = new StackPanel { Spacing = 12, MaxWidth = 420 };
 
-            string base64 = session.Str("qrPngBase64", "");
+            string base64 = session.QrPngBase64;
             if (!string.IsNullOrEmpty(base64))
             {
                 byte[] bytes = Convert.FromBase64String(base64);
@@ -51,8 +51,8 @@ public sealed partial class DevicesPairingPage : Page
                 });
             }
 
-            string checkCode = session.Str("humanCheckCode", "—");
-            var hosts = session.Items("hosts").Select(h => h.GetString()).Where(h => !string.IsNullOrWhiteSpace(h));
+            string checkCode = session.HumanCheckCode;
+            var hosts = session.Hosts;
 
             panel.Children.Add(new TextBlock
             {
@@ -62,12 +62,12 @@ public sealed partial class DevicesPairingPage : Page
             });
             panel.Children.Add(new TextBlock
             {
-                Text = $"Port {session.Str("port")} · Hosts: {string.Join(", ", hosts)}",
+                Text = $"Port {session.Port} · Hosts: {string.Join(", ", hosts)}",
                 TextWrapping = TextWrapping.Wrap
             });
             panel.Children.Add(new TextBlock
             {
-                Text = "TLS SHA-256: " + session.Str("fingerprint"),
+                Text = "TLS SHA-256: " + session.Fingerprint,
                 FontFamily = new FontFamily("Consolas"),
                 FontSize = 11,
                 TextWrapping = TextWrapping.Wrap,
@@ -203,7 +203,7 @@ public sealed partial class DevicesPairingPage : Page
 
         try
         {
-            await daemon.CallAsync(DaemonOperations.LanDevicesRevoke, new { deviceId });
+            await daemon.CallAsync(DaemonOperations.LanDevicesRevoke, new DeviceRequest(deviceId));
             ShowStatus(InfoBarSeverity.Success, loc.T("devices.revoke.success"), loc.F("devices.revoke.success_body", deviceName));
             await RefreshDevicesAsync();
         }
@@ -230,7 +230,7 @@ public sealed partial class DevicesPairingPage : Page
 
         try
         {
-            await daemon.CallAsync(DaemonOperations.LanDevicesRemove, new { deviceId });
+            await daemon.CallAsync(DaemonOperations.LanDevicesRemove, new DeviceRequest(deviceId));
             ShowStatus(InfoBarSeverity.Success, loc.T("devices.remove.success"), loc.F("devices.remove.success_body", deviceName));
             await RefreshDevicesAsync();
         }

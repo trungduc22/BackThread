@@ -14,6 +14,7 @@
         </ds:SettingsPageLayout.BannerContent>
 
         <StackPanel Spacing="8">
+            <ContentPresenter x:Name="MultiPeerContent" />
             <TextBlock Text="Output routing" Style="{StaticResource SettingsSectionHeaderStyle}" />
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">

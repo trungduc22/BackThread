@@ -43,7 +43,7 @@ public sealed partial class MediaPipPage : Page
     {
         try
         {
-            await daemon.CallAsync(DaemonOperations.MediaCommand, new { command });
+            await daemon.CallAsync(DaemonOperations.MediaCommand, new MediaCommandRequest(command));
             await Task.Delay(250);
             await RefreshAsync();
         }
@@ -61,7 +61,7 @@ public sealed partial class MediaPipPage : Page
 
         try
         {
-            var res = await daemon.CallAsync(DaemonOperations.MediaSubmit, new { url });
+            var res = await daemon.CallAsync(DaemonOperations.MediaSubmit, new MediaSubmitRequest(url));
             ShowStatus(InfoBarSeverity.Success, "Handoff requested", $"Stage: {res.Str("stage")} · Mode: {res.Str("mode")}");
             await RefreshAsync();
         }
@@ -75,7 +75,7 @@ public sealed partial class MediaPipPage : Page
     {
         try
         {
-            var res = await daemon.CallAsync(DaemonOperations.MediaReturn, new { resumeWindows = true });
+            var res = await daemon.CallAsync(DaemonOperations.MediaReturn, new MediaReturnRequest(true));
             ShowStatus(InfoBarSeverity.Informational, "Returned to Windows", $"Playback owner: {res.Str("owner")}");
             await RefreshAsync();
         }

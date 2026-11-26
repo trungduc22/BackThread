@@ -6,6 +6,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using BackThread.Audio;
+using BackThread.App.Services;
+using BackThread.Desktop;
 using BackThread.Events;
 using BackThread.Host;
 using BackThread.Media;
@@ -27,6 +29,41 @@ async Task Test(string name, Func<Task> action)
     try { await action(); Console.WriteLine("PASS " + name); results.Add(new { name, passed = true, milliseconds = watch.ElapsedMilliseconds }); }
     catch (Exception ex) { failed++; Console.WriteLine("FAIL " + name + ": " + ex); results.Add(new { name, passed = false, milliseconds = watch.ElapsedMilliseconds, error = ex.ToString() }); }
 }
+await Test("dashboard.generated-json-allowlist", async () =>
+{
+    Check.Equal(42, AppIpcContract.Verify(requireReflectionDisabled: false));
+    Check.True(AppJsonContext.Default.GetTypeInfo(typeof(UriBuilder)) is null);
+    await Check.Throws<ArgumentException>(() => Task.FromResult(
+        AppIpcContract.Encode(DaemonOperations.PeersAudioGainSet, new PeerTargetRequest("peer", 7))));
+    await Check.Throws<ArgumentException>(() => Task.FromResult(AppIpcContract.Encode("unknown", new EmptyRequest())));
+});
+await Test("dashboard.native-aot-qr-matrix", () =>
+{
+    Check.True(DashboardSelfTest.CheckQr() >= 21);
+    return Task.CompletedTask;
+});
+await Test("dashboard.peer-mixer-generation-fence", async () =>
+{
+    var state = new PeerMixerState();
+    var usb = new DashboardPeer("usb", "iphone", "pc-one", "Usb", 7, 1f, false, 20, false, true);
+    var wifi = new DashboardPeer("wifi", "iphone", "pc-two", "WifiLan", 9, 1f, true, 20, true, true);
+    Check.True(state.Replace([wifi, usb]));
+    Check.Equal("wifi", state.Selected?.PeerId);
+    Check.True(!state.Replace([usb, wifi]));
+    Check.Equal(new PeerTargetRequest("usb", 7), state.Target(usb));
+    Check.Equal(new PeerGainUpdate("usb", 7, 1.5f), state.SetGain(usb, 1.5));
+    Check.Equal(new PeerMuteUpdate("wifi", 9, false), state.SetMute(wifi));
+    await Check.Throws<ArgumentOutOfRangeException>(() => Task.FromResult(state.SetGain(usb, double.NaN)));
+    await Check.Throws<ArgumentOutOfRangeException>(() => Task.FromResult(state.SetGain(usb, 1.51)));
+    Check.True(state.Replace([usb with { Generation = 8, Selected = true }, wifi with { Selected = false }]));
+    Check.Equal("usb", state.Selected?.PeerId);
+    await Check.Throws<InvalidOperationException>(() => Task.FromResult(state.SetMute(usb)));
+    Check.True(state.Replace([usb with { Generation = 8, MixerSupported = false }]));
+    await Check.Throws<InvalidOperationException>(() => Task.FromResult(state.SetGain(state.Peers[0], 1)));
+    Check.True(state.Replace([]));
+    Check.True(state.Selected is null);
+    await Check.Throws<InvalidOperationException>(() => Task.FromResult(state.Target(usb)));
+});
 await Test("wire.fragmentation-and-json", async () =>
 {
     var f = new Frame(LogicalChannel.Jobs, 123, 987654321, Message.Create("job.query", new { jobId = "abc" }, "request").Encode());
