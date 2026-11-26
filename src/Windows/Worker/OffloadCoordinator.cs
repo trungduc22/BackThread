@@ -3,7 +3,7 @@ using BackThread.Transport;
 
 namespace BackThread.Worker;
 
-[JsonConverter(typeof(JsonStringEnumConverter))]
+[JsonConverter(typeof(JsonStringEnumConverter<PowerProfile>))]
 public enum PowerProfile
 {
     Eco,
@@ -13,16 +13,16 @@ public enum PowerProfile
 
 public sealed record OffloadPolicyConfig
 {
-    public bool Enabled { get; init; } = true;
-    public double AutoPipCpuThresholdPercent { get; init; } = 70.0;
-    public int AutoPipSustainSeconds { get; init; } = 12;
-    public double PressureCpuThresholdPercent { get; init; } = 70.0;
-    public double PressureRamThresholdPercent { get; init; } = 80.0;
-    public long MinOffloadBytes { get; init; } = 262_144; // 256 KiB
-    public int PauseBelowBatteryPercent { get; init; } = 20;
-    public bool AllowOcrOffload { get; init; } = true;
-    public bool AllowSpeechOffload { get; init; } = true;
-    public bool AllowFeedPollingOffload { get; init; } = true;
+    public bool Enabled { get; set; } = true;
+    public double AutoPipCpuThresholdPercent { get; set; } = 70.0;
+    public int AutoPipSustainSeconds { get; set; } = 12;
+    public double PressureCpuThresholdPercent { get; set; } = 70.0;
+    public double PressureRamThresholdPercent { get; set; } = 80.0;
+    public long MinOffloadBytes { get; set; } = 262_144; // 256 KiB
+    public int PauseBelowBatteryPercent { get; set; } = 20;
+    public bool AllowOcrOffload { get; set; } = true;
+    public bool AllowSpeechOffload { get; set; } = true;
+    public bool AllowFeedPollingOffload { get; set; } = true;
 }
 
 public sealed record HostLoadMetrics(

@@ -1,9 +1,12 @@
 using System.Diagnostics;
-using System.Text.Json;
+using System.Runtime.CompilerServices;
+using LopitanCore.Abstractions;
+using LopitanCore.Ipc;
 using BackThread.Desktop;
+using BackThread.Audio;
+using BackThread.Transport;
 using BackThread.Host;
 using BackThread.Media;
-using BackThread.Worker;
 using NativeShellKit.Abstractions.Identity;
 using NativeShellKit.Security;
 using NativeShellKit.Tray;
@@ -15,8 +18,23 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
-        if (args.Any(a => string.Equals(a, "--smoke-test", StringComparison.OrdinalIgnoreCase)))
-            return await SmokeTest.RunAsync(Console.Out).ConfigureAwait(false);
+        if (args.Contains("--smoke-test", StringComparer.OrdinalIgnoreCase))
+            return await SmokeTest.RunAsync(Console.Out, args.Contains("--require-native-aot", StringComparer.Ordinal)).ConfigureAwait(false);
+        if (args.Contains("--audio-probe", StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                int seconds = int.TryParse(Value(args, "--seconds"), out int chosen) ? Math.Clamp(chosen, 2, 600) : 2;
+                var result = await LoopbackDiagnostics.ProbeAsync(CancellationToken.None, TimeSpan.FromSeconds(seconds)).ConfigureAwait(false);
+                Console.WriteLine(WireJson.String(result));
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex.ToString());
+                return 1;
+            }
+        }
 
         if (!OperatingSystem.IsWindows())
         {
@@ -24,8 +42,30 @@ public static class Program
             return 2;
         }
 
-        var identity = DaemonContract.CreateIdentity();
-        await using var coordinator = new SingleInstanceCoordinator(identity, DaemonContract.DaemonMutexName, DaemonContract.DaemonActivationPipe);
+        string? dataDirectory = Value(args, "--data-directory") is { } directory ? Path.GetFullPath(directory) : null;
+        var identity = DaemonContract.CreateIdentity(dataDirectory);
+        string instanceSuffix = ControlPipe.InstanceSuffix(dataDirectory);
+        string? readyFile = Value(args, "--ready-file");
+        bool requestStop = args.Contains("--control-stop", StringComparer.OrdinalIgnoreCase);
+        if ((readyFile is not null || requestStop) && dataDirectory is null)
+        {
+            Console.Error.WriteLine("--ready-file and --control-stop require an isolated --data-directory.");
+            return 2;
+        }
+        if (readyFile is not null)
+            readyFile = Path.GetFullPath(readyFile);
+        string pipeName = ControlPipe.GetName(identity, instanceSuffix);
+        if (requestStop)
+        {
+            var client = new NamedPipeTaskExecutor("backthread-cli", "BackThread CLI", pipeName,
+                [DaemonOperations.DaemonShutdown], authenticator: ControlPipe.CreateAuthenticator(identity));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var result = await client.ExecuteAsync(ControlPipe.Request(DaemonOperations.DaemonShutdown, "{}"), null, deadline.Token);
+            return result.State == TaskExecutionState.Completed ? 0 : 1;
+        }
+
+        await using var coordinator = new SingleInstanceCoordinator(identity,
+            DaemonContract.DaemonMutexName + instanceSuffix, DaemonContract.DaemonActivationPipe + instanceSuffix);
         bool openDashboard = args.Any(a => string.Equals(a, "--open-dashboard", StringComparison.OrdinalIgnoreCase));
         if (!coordinator.TryAcquirePrimaryInstance())
         {
@@ -37,8 +77,8 @@ public static class Program
         try
         {
             identity.EnsureDirectoriesExist();
-            string configPath = ResolveConfigPath(Value(args, "--config"), identity);
-            // Relative key paths are resolved against the configuration's parent project directory (same as BackThread.Tray).
+            string configPath = ResolveConfigPath(Value(args, "--config"), identity, dataDirectory is not null);
+            // Resolve relative key paths against the project directory used by existing configurations.
             string? projectRoot = Path.GetDirectoryName(Path.GetDirectoryName(configPath));
             if (!string.IsNullOrEmpty(projectRoot))
                 Directory.SetCurrentDirectory(projectRoot);
@@ -52,12 +92,12 @@ public static class Program
             using var stop = new CancellationTokenSource();
             Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
 
-            using var runtime = new HostRuntime(config);
+            using var runtime = new HostRuntime(config, dataDirectory: dataDirectory);
             runtime.Log += log.Write;
             runtime.OnOpenDashboardPageRequested = page => DashboardLauncher.Open(log, page);
-            var auth = new IpcAuthManager(identity);
-            await using var ipc = new DaemonIpcHost(identity, auth, runtime, log, () => stop.Cancel());
-            await ipc.StartAsync(stop.Token).ConfigureAwait(false);
+            var auth = ControlPipe.CreateAuthenticator(identity);
+            await using var ipc = new DaemonIpcHost(identity, auth, runtime, log, () => stop.Cancel(), pipeName);
+            ipc.Start();
             log.Write($"IPC listening on pipe {ipc.PipeName} ({ipc.AllowedOperations.Count} allowlisted operations)");
 
             coordinator.ActivationCommandReceived += command =>
@@ -73,7 +113,7 @@ public static class Program
             {
                 try
                 {
-                    await trayWindow.StartAsync(hwnd => CreateTray(identity, hwnd, trayWindow, runtime, log, stop)).ConfigureAwait(false);
+                    await trayWindow.StartAsync(hwnd => CreateTray(identity, hwnd, trayWindow, log, stop)).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -86,7 +126,17 @@ public static class Program
 
             try
             {
-                await runtime.RunAsync(stop.Token).ConfigureAwait(false);
+                Task run = runtime.RunAsync(stop.Token);
+                if (readyFile is not null)
+                {
+                    string pending = readyFile + ".tmp";
+                    File.WriteAllText(pending, WireJson.String(WireJson.Object(
+                        ("pid", Environment.ProcessId),
+                        ("utc", DateTimeOffset.UtcNow.ToString("O")),
+                        ("nativeAot", !RuntimeFeature.IsDynamicCodeSupported))));
+                    File.Move(pending, readyFile, overwrite: true);
+                }
+                await run.ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {
@@ -102,29 +152,12 @@ public static class Program
         }
     }
 
-    private static Action? CreateTray(AppIdentity identity, nint hwnd, TrayMessageWindow window, HostRuntime runtime, DaemonLog log, CancellationTokenSource stop)
+    private static Action? CreateTray(AppIdentity identity, nint hwnd, TrayMessageWindow window, DaemonLog log, CancellationTokenSource stop)
     {
         var tray = new NativeTrayService(identity) { MinimizeToTrayOnClose = false };
-        void Background(Func<Task> work) => _ = Task.Run(async () =>
-        {
-            try { await work().ConfigureAwait(false); }
-            catch (Exception ex) { log.Write("Tray action failed: " + ex.Message); }
-        });
-
         tray.SetMenuItems(
         [
             new TrayMenuItem(1, "Open Dashboard", () => DashboardLauncher.Open(log)),
-            new TrayMenuItem(2, "Pair iPhone over Wi-Fi (QR)…", () => DashboardLauncher.Open(log, "devices")),
-            new TrayMenuItem(3, "-", IsSeparator: true),
-            new TrayMenuItem(10, "Power: Eco (weak PC)", () => runtime.SetPowerProfile(PowerProfile.Eco)),
-            new TrayMenuItem(11, "Power: Balanced", () => runtime.SetPowerProfile(PowerProfile.Balanced)),
-            new TrayMenuItem(12, "Power: Performance", () => runtime.SetPowerProfile(PowerProfile.Performance)),
-            new TrayMenuItem(4, "-", IsSeparator: true),
-            new TrayMenuItem(20, "Audio: PC only", () => Background(() => runtime.SetAudioOutputModeAsync(AudioOutputMode.PcOnly, stop.Token))),
-            new TrayMenuItem(21, "Audio: iPhone only", () => Background(() => runtime.SetAudioOutputModeAsync(AudioOutputMode.PhoneOnly, stop.Token))),
-            new TrayMenuItem(22, "Audio: PC + iPhone", () => Background(() => runtime.SetAudioOutputModeAsync(AudioOutputMode.Both, stop.Token))),
-            new TrayMenuItem(23, "Return playback to Windows", () => Background(() => runtime.ReturnToWindowsAsync(true, stop.Token))),
-            new TrayMenuItem(5, "-", IsSeparator: true),
             new TrayMenuItem(99, "Exit BackThread", () =>
             {
                 tray.RequestFullExit();
@@ -145,13 +178,13 @@ public static class Program
         return tray.Dispose;
     }
 
-    internal static string ResolveConfigPath(string? explicitPath, AppIdentity identity)
+    internal static string ResolveConfigPath(string? explicitPath, AppIdentity identity, bool isolated)
     {
         if (!string.IsNullOrWhiteSpace(explicitPath))
             return Path.GetFullPath(explicitPath);
 
         string beside = Path.Combine(AppContext.BaseDirectory, "config", "local.json");
-        if (File.Exists(beside))
+        if (!isolated && File.Exists(beside))
             return beside;
 
         string userConfigDir = Path.Combine(identity.DataDirectory, "config");
@@ -160,16 +193,14 @@ public static class Program
         {
             Directory.CreateDirectory(userConfigDir);
             // Safe first-run defaults: USB first with on-demand Wi-Fi pairing; the LAN listener only opens when pairing starts.
-            var defaults = new
+            var defaults = new HostConfig
             {
-                keyFile = Path.Combine(userConfigDir, "session.key"),
-                transport = "auto",
-                powerProfile = "Balanced",
-                lan = new { enabled = false, port = 23453, bindAddress = "0.0.0.0", advertiseMdns = true, autoProvisionOverUsb = true },
-                audioOutputMode = "Both",
-                hideSensitive = true
+                KeyFile = Path.Combine(userConfigDir, "session.key"),
+                Transport = "auto",
+                Lan = new LanConfig { Enabled = false },
+                AudioOutputMode = AudioOutputMode.Both
             };
-            File.WriteAllText(userConfig, JsonSerializer.Serialize(defaults, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(userConfig, WireJson.String(defaults));
         }
         return userConfig;
     }

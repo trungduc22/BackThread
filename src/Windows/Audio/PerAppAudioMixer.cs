@@ -1,7 +1,5 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
-using NAudio.CoreAudioApi;
-using NAudio.CoreAudioApi.Interfaces;
 
 namespace BackThread.Audio;
 
@@ -21,7 +19,7 @@ public interface IPerAppAudioMixer
 }
 
 /// <summary>
-/// Per-application Windows Core Audio mixer built on IAudioSessionManager2 via NAudio.
+/// Per-application Windows Core Audio mixer built on IAudioSessionManager2 using source-generated COM interop.
 /// Demand-driven: only enumerates sessions when requested by the iPhone Media tab or PC App.
 /// </summary>
 public sealed class WindowsPerAppAudioMixer : IPerAppAudioMixer
@@ -53,7 +51,7 @@ public sealed class WindowsPerAppAudioMixer : IPerAppAudioMixer
 
             for (int i = 0; i < sessions.Count; i++)
             {
-                var s = sessions[i];
+                using var s = sessions[i];
                 if (s.State == AudioSessionState.AudioSessionStateExpired) continue;
                 int pid = (int)s.GetProcessID;
                 if (pid <= 0) continue;
@@ -97,7 +95,7 @@ public sealed class WindowsPerAppAudioMixer : IPerAppAudioMixer
 
             for (int i = 0; i < sessions.Count; i++)
             {
-                var s = sessions[i];
+                using var s = sessions[i];
                 if ((int)s.GetProcessID != processId) continue;
 
                 if (volumeScalar is float v && float.IsFinite(v))

@@ -257,15 +257,13 @@ public sealed class MediaRouter(
             staleBuffered?.Dispose();
             if (connection != null)
             {
-                await connection.SendAsync(LogicalChannel.Media, Message.Create("media.mode.select", new
-                {
-                    mode = next.Mode.ToString(),
-                    provider = next.Provider,
-                    title = next.Title,
-                    artist = next.Artist,
-                    reason = eval.Capabilities.Reason,
-                    generation = next.Generation
-                }), ct);
+                await connection.SendAsync(LogicalChannel.Media, Message.Create("media.mode.select", global::BackThread.Transport.WireJson.Object(
+                    ("mode", next.Mode.ToString()),
+                    ("provider", next.Provider),
+                    ("title", next.Title),
+                    ("artist", next.Artist),
+                    ("reason", eval.Capabilities.Reason),
+                    ("generation", next.Generation))), ct);
             }
             StateChanged?.Invoke(next);
             return next;
@@ -343,43 +341,37 @@ public sealed class MediaRouter(
         {
             if (newBuffered != null)
             {
-                await connection.RequestAsync(LogicalChannel.Media, "media.buffered.start", new
-                {
-                    sessionId,
-                    generation,
-                    streamId = newBuffered.StreamId,
-                    totalBytes = newBuffered.TotalBytes,
-                    mimeType = newBuffered.MimeType,
-                    supportsVideo = newBuffered.SupportsVideo,
-                    title = pendingState.Title,
-                    artist = pendingState.Artist,
-                    seekable = true
-                }, ct);
+                await connection.RequestAsync(LogicalChannel.Media, "media.buffered.start", global::BackThread.Transport.WireJson.Object(
+                    ("sessionId", sessionId),
+                    ("generation", generation),
+                    ("streamId", newBuffered.StreamId),
+                    ("totalBytes", newBuffered.TotalBytes),
+                    ("mimeType", newBuffered.MimeType),
+                    ("supportsVideo", newBuffered.SupportsVideo),
+                    ("title", pendingState.Title),
+                    ("artist", pendingState.Artist),
+                    ("seekable", true)), ct);
             }
 
-            await connection.RequestAsync(LogicalChannel.Media, "media.handoff", new
-            {
-                sessionId,
-                generation,
-                mode = pendingState.Mode.ToString(),
-                provider = pendingState.Provider,
-                url = pendingState.Url,
-                mimeType = pendingState.MimeType,
-                title = pendingState.Title,
-                artist = pendingState.Artist,
-                seekSeconds = pendingState.PositionSeconds,
-                qualityCap = pendingState.QualityCap,
-                keepScreenAwake = pendingState.KeepScreenAwake,
-                focusPolicy = pendingState.FocusPolicy.ToString(),
-                experimentalEmbed = eval.IsExperimentalEmbed,
-                bufferedTransfer = newBuffered == null ? null : new
-                {
-                    streamId = newBuffered.StreamId,
-                    totalBytes = newBuffered.TotalBytes,
-                    mimeType = newBuffered.MimeType,
-                    supportsVideo = newBuffered.SupportsVideo
-                }
-            }, ct);
+            await connection.RequestAsync(LogicalChannel.Media, "media.handoff", global::BackThread.Transport.WireJson.Object(
+                ("sessionId", sessionId),
+                ("generation", generation),
+                ("mode", pendingState.Mode.ToString()),
+                ("provider", pendingState.Provider),
+                ("url", pendingState.Url),
+                ("mimeType", pendingState.MimeType),
+                ("title", pendingState.Title),
+                ("artist", pendingState.Artist),
+                ("seekSeconds", pendingState.PositionSeconds),
+                ("qualityCap", pendingState.QualityCap),
+                ("keepScreenAwake", pendingState.KeepScreenAwake),
+                ("focusPolicy", pendingState.FocusPolicy.ToString()),
+                ("experimentalEmbed", eval.IsExperimentalEmbed),
+                ("bufferedTransfer", newBuffered == null ? null : global::BackThread.Transport.WireJson.Object(
+                    ("streamId", newBuffered.StreamId),
+                    ("totalBytes", newBuffered.TotalBytes),
+                    ("mimeType", newBuffered.MimeType),
+                    ("supportsVideo", newBuffered.SupportsVideo)))), ct);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -511,7 +503,7 @@ public sealed class MediaRouter(
         disposeBuffered?.Dispose();
         if (connection != null && !string.IsNullOrEmpty(sid))
         {
-            try { await connection.RequestAsync(LogicalChannel.Media, "media.handoff.cancel", new { sessionId = sid, generation = gen, reason }, ct); }
+            try { await connection.RequestAsync(LogicalChannel.Media, "media.handoff.cancel", global::BackThread.Transport.WireJson.Object(("sessionId", sid), ("generation", gen), ("reason", reason)), ct); }
             catch { }
         }
         StateChanged?.Invoke(updated);
@@ -550,13 +542,11 @@ public sealed class MediaRouter(
         {
             try
             {
-                await connection.RequestAsync(LogicalChannel.Media, "media.return_to_windows", new
-                {
-                    sessionId = sid,
-                    generation = prevGen,
-                    resumeWindows,
-                    positionSeconds = position
-                }, ct);
+                await connection.RequestAsync(LogicalChannel.Media, "media.return_to_windows", global::BackThread.Transport.WireJson.Object(
+                    ("sessionId", sid),
+                    ("generation", prevGen),
+                    ("resumeWindows", resumeWindows),
+                    ("positionSeconds", position)), ct);
             }
             catch { }
         }
@@ -609,14 +599,12 @@ public sealed class MediaRouter(
         {
             try
             {
-                await connection.RequestAsync(LogicalChannel.Media, "media.focus.set", new
-                {
-                    policy = outcome.EffectivePolicy.ToString(),
-                    duckVideo = outcome.EffectivePolicy == AudioFocusPolicy.DuckVideo,
-                    muteVideoAudio = outcome.MuteIndependentAudio,
-                    volume = outcome.IndependentVolume,
-                    generation = next.Generation
-                }, ct);
+                await connection.RequestAsync(LogicalChannel.Media, "media.focus.set", global::BackThread.Transport.WireJson.Object(
+                    ("policy", outcome.EffectivePolicy.ToString()),
+                    ("duckVideo", outcome.EffectivePolicy == AudioFocusPolicy.DuckVideo),
+                    ("muteVideoAudio", outcome.MuteIndependentAudio),
+                    ("volume", outcome.IndependentVolume),
+                    ("generation", next.Generation)), ct);
             }
             catch { }
         }
@@ -633,16 +621,14 @@ public sealed class MediaRouter(
         if (targetPhone)
         {
             if (connection is null) throw new IOException("iPhone is not connected over USB");
-            var res = await connection.RequestAsync(LogicalChannel.Media, "media.command", new
-            {
-                target = "iphone",
-                sessionId = snap.SessionId,
-                generation = snap.Generation,
-                command,
-                seconds,
-                qualityCap,
-                keepScreenAwake
-            }, ct);
+            var res = await connection.RequestAsync(LogicalChannel.Media, "media.command", global::BackThread.Transport.WireJson.Object(
+                ("target", "iphone"),
+                ("sessionId", snap.SessionId),
+                ("generation", snap.Generation),
+                ("command", command),
+                ("seconds", seconds),
+                ("qualityCap", qualityCap),
+                ("keepScreenAwake", keepScreenAwake)), ct);
             if (!string.IsNullOrWhiteSpace(qualityCap) || keepScreenAwake.HasValue)
             {
                 lock (gate)
@@ -658,9 +644,9 @@ public sealed class MediaRouter(
             return res.Body;
         }
 
-        if (WindowsCommandAsync is null) return new { success = false };
+        if (WindowsCommandAsync is null) return global::BackThread.Transport.WireJson.Object(("success", false));
         await WindowsCommandAsync(command, seconds > 0 ? seconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : null, snap.WindowsSource);
-        return new { success = true, owner = snap.Owner.ToString(), target = "windows" };
+        return global::BackThread.Transport.WireJson.Object(("success", true), ("owner", snap.Owner.ToString()), ("target", "windows"));
     }
 
     public async Task<BufferedChunkResult> ServeBufferedChunkAsync(string streamId, long generation, long offset, int length, Connection connection, CancellationToken ct)
@@ -678,12 +664,10 @@ public sealed class MediaRouter(
             await connection.SendFrameAsync(LogicalChannel.Files, frame, 0, ct);
         if (eof)
         {
-            await connection.SendAsync(LogicalChannel.Media, Message.Create("media.buffered.eof", new
-            {
-                streamId = src.StreamId,
-                generation = src.Generation,
-                totalBytes = src.TotalBytes
-            }), ct);
+            await connection.SendAsync(LogicalChannel.Media, Message.Create("media.buffered.eof", global::BackThread.Transport.WireJson.Object(
+                ("streamId", src.StreamId),
+                ("generation", src.Generation),
+                ("totalBytes", src.TotalBytes))), ct);
         }
         return new(true, offset, read, eof);
     }
@@ -716,17 +700,15 @@ public sealed class MediaRouter(
     {
         lock (gate)
         {
-            return new
-            {
-                sessionId = state.SessionId,
-                generation = state.Generation,
-                owner = state.Owner.ToString(),
-                mode = state.Mode.ToString(),
-                focusPolicy = state.FocusPolicy.ToString(),
-                audioOutputMode = audioOutputMode.ToString(),
-                url = state.Url,
-                title = state.Title
-            };
+            return global::BackThread.Transport.WireJson.Object(
+                ("sessionId", state.SessionId),
+                ("generation", state.Generation),
+                ("owner", state.Owner.ToString()),
+                ("mode", state.Mode.ToString()),
+                ("focusPolicy", state.FocusPolicy.ToString()),
+                ("audioOutputMode", audioOutputMode.ToString()),
+                ("url", state.Url),
+                ("title", state.Title));
         }
     }
 

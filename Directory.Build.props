@@ -8,4 +8,15 @@
     <Deterministic>true</Deterministic>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(BackThreadDaemonBuild)' == 'true'">
+    <BaseIntermediateOutputPath>$(MSBuildProjectDirectory)/obj/daemon/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildProjectDirectory)/bin/daemon/</BaseOutputPath>
+    <NuGetLockFilePath>$(MSBuildProjectDirectory)/packages.daemon.lock.json</NuGetLockFilePath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);**/obj/**;**/bin/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(BackThreadDaemonBuild)' == 'true' And '$(BackThreadAot)' == 'true'">
+    <BaseIntermediateOutputPath>$(MSBuildProjectDirectory)/obj/daemon-aot/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildProjectDirectory)/bin/daemon-aot/</BaseOutputPath>
+    <NuGetLockFilePath>$(MSBuildProjectDirectory)/packages.daemon-aot.lock.json</NuGetLockFilePath>
+  </PropertyGroup>
 </Project>

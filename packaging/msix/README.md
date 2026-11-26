@@ -5,7 +5,7 @@ Windows' `UserNotificationListener` WinRT API requires a packaged application id
 ## Supported Workflows
 
 1. **Unpackaged Portable Mode (default)**:
-   - Run `BackThread.Host.exe` or `BackThread.Tray.exe` directly with no installation.
+   - Run `BackThread.Host.exe` or `BackThread.Daemon.exe` directly with no installation.
    - Official Windows toast listener reports `Unavailable` without package identity; notifications are published through the authenticated local HTTP API (`POST /v1/events`) or integrations (CLI, browser extension, CI/build scripts).
 2. **Optional Packaged / Sparse Registration on Windows 10 (19045)**:
    - Place monochrome/RGBA app icons under `Assets\` next to `Package.appxmanifest` and package using `.\Build-Msix.ps1 -PublishDir <path-to-win-x64-publish> -CertPfxPath <path-to-your-dev-cert.pfx>` (which invokes `MakeAppx.exe` and optional `SignTool.exe` without modifying Windows Developer Mode or certificate stores automatically), OR register as a Sparse Package alongside the published Windows output.

@@ -1,6 +1,6 @@
 BackThread 0.2.0 — Windows x64 Self-Contained Portable Package
 
-Self-contained Windows Host, native Tray, Simulator, DeviceTests, Chromium
+Self-contained Windows executables and optional legacy tools. Chromium
 Native Messaging extension, and optional MSIX manifest are included. Keep DLLs,
 runtime configuration, and notices together. No .NET SDK/runtime install is
 needed to run these executables. No session key, OAuth client secret, or private
@@ -18,17 +18,12 @@ token is shipped.
    Keep config/session.key private and provision the 64-hex key onto the
    BackThread iOS app under Setup -> Pair (or pair over Wi-Fi QR in Devices & Pairing).
 
-2. Running legacy WinForms Tray / headless Host (optional)
-   Start EITHER BackThread.Daemon.exe, BackThread.Tray.exe, OR BackThread.Host.exe --config config/local.json.
-   Do not run multiple hosts on the same API port (default 23452).
-   Optional integrations included in this folder:
-   - extensions/chromium: unpacked MV3 extension + install-native-host.ps1 for
-     sending the active browser tab URL to BackThread via Native Messaging.
-   - packaging/msix: optional Package.appxmanifest + documentation for packaged
-     Windows UserNotificationListener consent (Windows 10 build 19045).
-   - Spotify Connect: set your Spotify app Client ID (PKCE, no client secret) in
-     config/local.json ("spotifyClientId") and connect from the Tray menu or
-     POST /v1/spotify/connect on 127.0.0.1:23452.
+2. Headless daemon and legacy tools
+   The Native AOT daemon uses authenticated Protocol v2 Named Pipe IPC with
+   the Dashboard. Launch the daemon with --config "<absolute config path>"
+   for an existing portable profile. Some developer bundles stage the daemon
+   under daemon/ and include the legacy Host for HTTP integrations and tests.
+   Exit any other BackThread coordinator before starting a different version.
 
 3. Physical USB acceptance & simulator
    BackThread.DeviceTests.exe --key-file config/session.key
@@ -37,8 +32,7 @@ token is shipped.
    BackThread.Host.exe --diagnose | --audio-probe | --media-self-test
 
 4. Verification & trust boundaries
-   - Loopback HTTP API binds to 127.0.0.1:23452 with Bearer session-key auth and
-     strict browser Origin rejection.
+   - The legacy Host tools use the loopback HTTP API with Bearer session-key auth.
    - Direct HTTPS media streams (MP4/HLS/audio) and Mode B buffered USB transfer
      handoff are supported over USB control + Wi-Fi or Mode B chunks; YouTube
      extraction or cipher decoding is intentionally NOT performed (compliant

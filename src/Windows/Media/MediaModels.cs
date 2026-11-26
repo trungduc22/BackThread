@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace BackThread.Media;
 
-[JsonConverter(typeof(JsonStringEnumConverter))]
+[JsonConverter(typeof(JsonStringEnumConverter<PlaybackMode>))]
 public enum PlaybackMode
 {
     Auto,
@@ -12,7 +12,7 @@ public enum PlaybackMode
     RemoteControl
 }
 
-[JsonConverter(typeof(JsonStringEnumConverter))]
+[JsonConverter(typeof(JsonStringEnumConverter<PlaybackOwner>))]
 public enum PlaybackOwner
 {
     WindowsOwned,
@@ -22,7 +22,7 @@ public enum PlaybackOwner
     ReturningToWindows
 }
 
-[JsonConverter(typeof(JsonStringEnumConverter))]
+[JsonConverter(typeof(JsonStringEnumConverter<HandoffStage>))]
 public enum HandoffStage
 {
     Idle,
@@ -38,7 +38,7 @@ public enum HandoffStage
     Returned
 }
 
-[JsonConverter(typeof(JsonStringEnumConverter))]
+[JsonConverter(typeof(JsonStringEnumConverter<AudioFocusPolicy>))]
 public enum AudioFocusPolicy
 {
     Auto,
@@ -50,7 +50,7 @@ public enum AudioFocusPolicy
     DuckVideo
 }
 
-[JsonConverter(typeof(JsonStringEnumConverter))]
+[JsonConverter(typeof(JsonStringEnumConverter<AudioOutputMode>))]
 public enum AudioOutputMode
 {
     PcOnly,

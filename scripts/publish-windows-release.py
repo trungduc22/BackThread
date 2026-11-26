@@ -13,7 +13,6 @@ from pathlib import Path
 
 PROJECTS = [
     "src/Windows/Host/BackThread.Host.csproj",
-    "src/Windows/Tray/BackThread.Tray.csproj",
     "src/Simulator/BackThread.Simulator.csproj",
     "tests/BackThread.DeviceTests/BackThread.DeviceTests.csproj",
 ]
@@ -26,7 +25,7 @@ FORBIDDEN_FILENAMES = re.compile(
 
 def collect_licenses(repo_root: Path, dest_dir: Path) -> None:
     dest_dir.mkdir(parents=True, exist_ok=True)
-    assets_file = repo_root / "src/Windows/Tray/obj/project.assets.json"
+    assets_file = repo_root / "src/Windows/Host/obj/project.assets.json"
     if assets_file.exists():
         assets = json.loads(assets_file.read_text(encoding="utf-8"))
         pkg_roots = list(assets.get("packageFolders", {}).keys())
@@ -79,6 +78,8 @@ def main() -> int:
     )
     parser.add_argument("--output", default="artifacts/release/Windows")
     args = parser.parse_args()
+    if os.name != "nt":
+        parser.error("Native AOT daemon packaging requires Windows with MSVC.")
 
     repo_root = Path(__file__).resolve().parents[1]
     out_dir = (repo_root / args.output).resolve()
@@ -108,6 +109,12 @@ def main() -> int:
         ]
         print("+", " ".join(cmd))
         subprocess.run(cmd, cwd=repo_root, check=True)
+
+    daemon = "src/Windows/Daemon/BackThread.Daemon.csproj"
+    aot = ["-r", "win-x64", "-p:BackThreadDaemonBuild=true", "-p:BackThreadAot=true"]
+    subprocess.run([args.dotnet, "restore", daemon, *aot, "--locked-mode"], cwd=repo_root, check=True)
+    subprocess.run([args.dotnet, "publish", daemon, "-c", "Release", *aot, "--no-restore",
+                    "-o", str(out_dir / "daemon")], cwd=repo_root, check=True)
 
     (out_dir / "config").mkdir(parents=True, exist_ok=True)
     shutil.copy2(repo_root / "config/example.json", out_dir / "config/example.json")

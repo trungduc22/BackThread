@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-Use Windows 10 1809+ x64 and a .NET 8 SDK. The current session used Windows 10 build 19045 and SDK 8.0.428. A matching .NET runtime alone is insufficient for building. Install the SDK normally or keep an official, checksum-verified portable SDK in a separate directory and pass its executable to the scripts.
+Use Windows 10 build 19041 or newer on x64 with the .NET SDK pinned in global.json. Install MSVC and a Windows SDK for Native AOT linking. Extract the approved Phase 2 SDK feed to artifacts/phase2-feed and run scripts/verify-phase2-feed.ps1 before publishing. A matching .NET runtime alone is insufficient for building. Install the SDK normally or keep an official, checksum-verified portable SDK in a separate directory and pass its executable to the scripts.
 
 ```powershell
 ./scripts/build.ps1 -Dotnet 'C:\Tools\dotnet\dotnet.exe'
@@ -10,7 +10,7 @@ Use Windows 10 1809+ x64 and a .NET 8 SDK. The current session used Windows 10 b
 ./scripts/build.ps1 -Publish
 ```
 
-Publish produces a shared `artifacts/release/Windows` directory with self-contained win-x64 Host and Tray executables. This does not install drivers, a service, a scheduled task, registry entries, or a startup item. Preserve every runtime file and third-party notice. Do not copy a single EXE out of the directory and expect it to run.
+Publish produces a shared `artifacts/release/Windows` directory with the Native AOT daemon in the daemon subdirectory and the legacy tools in the parent directory. This does not install drivers, a service, a scheduled task, registry entries, or a startup item. Preserve every runtime file and third-party notice. Do not copy a single EXE out of the directory and expect it to run.
 
 The delivered portable ZIP also includes the simulator. From its extracted directory, `powershell -File Setup-Portable.ps1 -Transport usb` creates a fresh private key and local configuration without overwriting existing files. Select `localhost` for a simulator setup. No SDK is required for the self-contained executables.
 
@@ -22,11 +22,11 @@ The delivered portable ZIP also includes the simulator. From its extracted direc
 Copy-Item config/example.json config/local.json
 ./BackThread.Host.exe --diagnose
 ./BackThread.Host.exe --config config/local.json
-# Or use the native tray (do not run both coordinators on the same API port):
-./BackThread.Tray.exe
+# Or use the Native AOT daemon with the same configuration after exiting the Host:
+./daemon/BackThread.Daemon.exe --config (Resolve-Path config/local.json)
 ```
 
-The tray expects `config/local.json` under its application directory. A single explicit configuration path may also be passed. From source, run `dotnet run --project src/Windows/Tray -- <absolute project config path>`. Relative key paths resolve from the project/published root, so keep the standard config subdirectory.
+The daemon looks for config/local.json beside the executable or under its existing user data directory. Use --config with an absolute path for an existing portable configuration. Relative key paths resolve from the config directory's parent.
 
 `transport` is `usb` by default; use `localhost` only for the simulator. Set `deviceSerial` if more than one USB iPhone is attached. Never put private credentials in example.json or checked-in files. Host logs capabilities with a `simulated` field and never presents simulator success as physical playback.
 
@@ -42,7 +42,7 @@ Apple Mobile Device Service must be installed and running, normally through Appl
 python scripts/diagnose-hardware.py --output artifacts/hardware-audit.json
 ```
 
-The audio probe renders a very quiet deterministic 1.5-second tone through the default Windows multimedia endpoint, captures its real loopback stream at 48 kHz stereo PCM16, and reports counts. It does not test the iPhone. The media self-test creates a temporary silent WAV/player session and verifies actual GSMTC metadata/play/pause/seek events, then disposes the player and file. Neither probe requires a media service account.
+The audio probe renders a quiet tone, streams real WASAPI loopback at 48 kHz stereo PCM16 through an authenticated local BTH1 peer, and reports capture recovery and process resource samples. Use the physical checks in GATE_G3_WIN10.md for iPhone evidence. The media self-test creates a temporary silent WAV/player session and verifies actual GSMTC metadata/play/pause/seek events, then disposes the player and file. Neither probe requires a media service account.
 
 ## Tests
 

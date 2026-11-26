@@ -23,23 +23,10 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: Authenticate GitHub Packages NuGet source
+      - name: Build and test BackThread core
         run: |
-          dotnet nuget update source github-nativeshellkit \
-            --username x-access-token \
-            --password "${{ secrets.GITHUB_TOKEN }}" \
-            --store-password-in-clear-text \
-            --configfile nuget.config
-
-      - name: Build and test BackThread.sln
-        run: |
-          dotnet build BackThread.sln -c Release
-          dotnet run --no-build --project tests/BackThread.Tests/BackThread.Tests.csproj -c Release
-
-      - name: Build and smoke-test BackThread.Daemon IPC
-        run: |
-          dotnet build src/Windows/Daemon/BackThread.Daemon.csproj -c Release -p:EnableWindowsTargeting=true
-          dotnet src/Windows/Daemon/bin/Release/net10.0-windows10.0.19041.0/BackThread.Daemon.dll --smoke-test
+          dotnet restore tests/BackThread.Tests/BackThread.Tests.csproj --locked-mode
+          dotnet run --no-restore --project tests/BackThread.Tests/BackThread.Tests.csproj -c Release
 
       - name: Native C11 protocol & PCM ring tests (gcc ASan/UBSan + clang)
         run: |
@@ -55,36 +42,13 @@ jobs:
           python3 -m unittest tests/ios_analyzer_test.py tests/ios_device_tool_test.py tests/ios_build_test.py -v
 
   windows-desktop:
-    runs-on: windows-latest
-    steps:
-      - name: Checkout BackThread
-        uses: actions/checkout@v4
-
-      - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-
-      - name: Authenticate GitHub Packages NuGet source
-        shell: pwsh
-        run: |
-          dotnet nuget update source github-nativeshellkit `
-            --username x-access-token `
-            --password "${{ secrets.GITHUB_TOKEN }}" `
-            --store-password-in-clear-text `
-            --configfile nuget.config
-
-      - name: Build full desktop solution (Daemon + WinUI 3 App)
-        run: |
-          dotnet build BackThread.Desktop.sln -c Release -p:Platform=x64
-
-      - name: Run BackThread.Tests on Windows
-        run: |
-          dotnet run --no-build --project tests/BackThread.Tests/BackThread.Tests.csproj -c Release
-
-      - name: Run BackThread.Daemon IPC smoke test
-        run: |
-          src\Windows\Daemon\bin\Release\net10.0-windows10.0.19041.0\BackThread.Daemon.exe --smoke-test
+    if: vars.BACKTHREAD_PHASE2_SDK_FEED_RUN_ID != ''
+    uses: ./.github/workflows/ci-aot.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      sdk-feed-run-id: ${{ vars.BACKTHREAD_PHASE2_SDK_FEED_RUN_ID }}
 
   macos-ios:
     runs-on: macos-latest

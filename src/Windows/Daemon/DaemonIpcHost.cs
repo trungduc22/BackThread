@@ -8,16 +8,16 @@ using BackThread.Host.StreamDeck;
 using BackThread.Media;
 using BackThread.Transport;
 using BackThread.Worker;
-using NativeShellKit.Abstractions.Communication;
+using LopitanCore.Abstractions;
+using LopitanCore.Engine;
+using LopitanCore.Ipc;
 using NativeShellKit.Abstractions.Identity;
-using NativeShellKit.Communication.Ipc;
-using NativeShellKit.Security;
 
 namespace BackThread.Daemon;
 
 /// <summary>
-/// Exposes <see cref="HostRuntime"/> to the on-demand WinUI dashboard over the NativeShellKit
-/// HMAC-authenticated Named Pipe (protocol 1.0). Every operation is explicitly allowlisted and
+/// Exposes <see cref="HostRuntime"/> to the on-demand WinUI dashboard over the
+/// HMAC-authenticated LopitanCore Named Pipe (protocol 2.0). Every operation is explicitly allowlisted and
 /// every payload field is validated; there is no generic "invoke"/"exec" operation.
 /// </summary>
 public sealed class DaemonIpcHost : IAsyncDisposable
@@ -25,10 +25,11 @@ public sealed class DaemonIpcHost : IAsyncDisposable
     /// <summary>Raw JSON response budget; the signed envelope (with JSON string escaping) must stay under 64 KiB.</summary>
     public const int MaxResponseJsonBytes = 52 * 1024;
 
-    public static readonly JsonSerializerOptions Json = CreateJson();
+    public static readonly JsonSerializerOptions Json = WireJson.Named;
 
-    private readonly NamedPipeIpcServer server;
-    private readonly IpcAuthManager auth;
+    private readonly NamedPipeTaskHost server;
+    private readonly ResourceOwner resource = new(ControlPipe.Resource, 8, 16, TimeSpan.FromMinutes(2));
+    private readonly Dictionary<string, Func<JsonElement, CancellationToken, Task<object?>>> operations = new(StringComparer.Ordinal);
     private readonly HostRuntime runtime;
     private readonly DaemonLog log;
     private readonly Action onShutdownRequested;
@@ -36,27 +37,35 @@ public sealed class DaemonIpcHost : IAsyncDisposable
 
     public DaemonIpcHost(
         AppIdentity identity,
-        IpcAuthManager auth,
+        LopitanWireAuthenticator auth,
         HostRuntime runtime,
         DaemonLog log,
         Action onShutdownRequested,
         string? pipeNameOverride = null)
     {
         ArgumentNullException.ThrowIfNull(identity);
-        this.auth = auth ?? throw new ArgumentNullException(nameof(auth));
+        ArgumentNullException.ThrowIfNull(auth);
         this.runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         this.log = log ?? throw new ArgumentNullException(nameof(log));
         this.onShutdownRequested = onShutdownRequested ?? throw new ArgumentNullException(nameof(onShutdownRequested));
-        server = new NamedPipeIpcServer(identity, auth, pipeNameOverride);
+        var coordinator = new LopitanCoordinator();
+        coordinator.RegisterResourceOwner(resource);
         RegisterOperations();
+        coordinator.RegisterExecutor(new ControlExecutor(this));
+        server = new NamedPipeTaskHost(pipeNameOverride ?? ControlPipe.GetName(identity), coordinator, identity.AppId,
+            codec: new PooledFrameCodec(128 * 1024), currentUserOnly: true, authenticator: auth);
     }
 
     public string PipeName => server.PipeName;
-    public IReadOnlyCollection<string> AllowedOperations => server.AllowedOperations;
+    public IReadOnlyCollection<string> AllowedOperations => operations.Keys;
 
-    public Task StartAsync(CancellationToken ct = default) => server.StartAsync(ct);
-    public Task StopAsync(CancellationToken ct = default) => server.StopAsync(ct);
-    public ValueTask DisposeAsync() => server.DisposeAsync();
+    public void Start() => server.Start();
+
+    public async ValueTask DisposeAsync()
+    {
+        await server.DisposeAsync().ConfigureAwait(false);
+        await resource.DisposeAsync().ConfigureAwait(false);
+    }
 
     private void RegisterOperations()
     {
@@ -64,28 +73,26 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         Register(DaemonOperations.TelemetryGet, (_, _) => Done(runtime.LatestTelemetry));
         Register(DaemonOperations.LanStatus, (_, _) => Done(runtime.LanStatus));
         Register(DaemonOperations.LanPairStart, (_, _) => Done(StartPairing()));
-        Register(DaemonOperations.LanDevicesList, (_, _) => Done(new { devices = runtime.ListDevices() }));
+        Register(DaemonOperations.LanDevicesList, (_, _) => Done(global::BackThread.Transport.WireJson.Object(("devices", runtime.ListDevices()))));
         Register(DaemonOperations.LanDevicesRevoke, (p, _) =>
         {
             string id = RequireString(p, "deviceId", 128);
-            return Done(new { deviceId = id, revoked = runtime.RevokeDevice(id) });
+            return Done(global::BackThread.Transport.WireJson.Object(("deviceId", id), ("revoked", runtime.RevokeDevice(id))));
         });
         Register(DaemonOperations.LanDevicesRemove, (p, _) =>
         {
             string id = RequireString(p, "deviceId", 128);
-            return Done(new { deviceId = id, removed = runtime.RemoveDevice(id) });
+            return Done(global::BackThread.Transport.WireJson.Object(("deviceId", id), ("removed", runtime.RemoveDevice(id))));
         });
 
-        Register(DaemonOperations.DeckState, (_, _) => Done(new
-        {
-            config = runtime.StreamDeck.GetConfig(),
-            catalog = StreamDeckService.ActionCatalog
-        }));
+        Register(DaemonOperations.DeckState, (_, _) => Done(global::BackThread.Transport.WireJson.Object(
+            ("config", runtime.StreamDeck.GetConfig()),
+            ("catalog", StreamDeckService.ActionCatalog))));
         Register(DaemonOperations.DeckSave, (p, _) =>
         {
-            var cfg = JsonSerializer.Deserialize<StreamDeckConfig>(p.GetRawText(), Json)
+            var cfg = WireJson.Read<StreamDeckConfig>(p, Json)
                 ?? throw new InvalidDataException("Invalid Stream Deck configuration payload");
-            return Done(new { config = runtime.StreamDeck.SaveConfig(cfg) });
+            return Done(global::BackThread.Transport.WireJson.Object(("config", runtime.StreamDeck.SaveConfig(cfg))));
         });
         Register(DaemonOperations.DeckInvoke, async (p, ct) =>
         {
@@ -95,13 +102,13 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         Register(DaemonOperations.DeckProfileSet, (p, _) =>
         {
             string profileId = RequireString(p, "profileId", 128);
-            return Done(new { config = runtime.StreamDeck.SetActiveProfile(profileId) });
+            return Done(global::BackThread.Transport.WireJson.Object(("config", runtime.StreamDeck.SetActiveProfile(profileId))));
         });
         Register(DaemonOperations.DeckPresetApply, (p, _) =>
         {
             string presetId = RequireString(p, "presetId", 64);
             bool replaceActive = OptionalBool(p, "replaceActive") ?? false;
-            return Done(new { config = runtime.StreamDeck.ApplyPreset(presetId, replaceActive) });
+            return Done(global::BackThread.Transport.WireJson.Object(("config", runtime.StreamDeck.ApplyPreset(presetId, replaceActive))));
         });
 
         Register(DaemonOperations.AudioState, (_, _) => Done(runtime.CurrentAudioControlState()));
@@ -118,7 +125,7 @@ public sealed class DaemonIpcHost : IAsyncDisposable
                 throw new InvalidDataException("layer must be auto, pc, app, or player");
             return await runtime.SetVolumeAsync(value, layer, ct).ConfigureAwait(false);
         });
-        Register(DaemonOperations.AudioMixerList, (_, _) => Done(new { sessions = runtime.ListPerAppAudio() }));
+        Register(DaemonOperations.AudioMixerList, (_, _) => Done(global::BackThread.Transport.WireJson.Object(("sessions", runtime.ListPerAppAudio()))));
         Register(DaemonOperations.AudioMixerSet, (p, _) =>
         {
             int pid = RequireInt(p, "processId", 1, int.MaxValue);
@@ -146,36 +153,32 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             var st = runtime.Router.CurrentState;
             var snap = await runtime.GetCurrentWindowsMediaSnapshotAsync(ct).ConfigureAwait(false);
             string? safeArt = snap?.ArtworkBase64 is { Length: > 0 and <= 30000 } a ? a : null;
-            object? sessionObj = snap is null ? null : new
-            {
-                source = snap.Source,
-                title = snap.Title,
-                artist = snap.Artist,
-                album = snap.Album,
-                state = snap.State,
-                positionSeconds = snap.PositionSeconds,
-                durationSeconds = snap.DurationSeconds,
-                canSeek = snap.CanSeek,
-                canPlay = snap.CanPlay,
-                canPause = snap.CanPause,
-                canNext = snap.CanNext,
-                canPrevious = snap.CanPrevious,
-                artworkBase64 = safeArt
-            };
-            return new
-            {
-                owner = st.Owner.ToString(),
-                mode = st.Mode.ToString(),
-                stage = st.Stage.ToString(),
-                provider = st.Provider,
-                title = st.Title,
-                artist = st.Artist,
-                positionSeconds = st.PositionSeconds,
-                durationSeconds = st.DurationSeconds,
-                isPlaying = st.IsPlaying,
-                generation = st.Generation,
-                session = sessionObj
-            };
+            object? sessionObj = snap is null ? null : global::BackThread.Transport.WireJson.Object(
+                ("source", snap.Source),
+                ("title", snap.Title),
+                ("artist", snap.Artist),
+                ("album", snap.Album),
+                ("state", snap.State),
+                ("positionSeconds", snap.PositionSeconds),
+                ("durationSeconds", snap.DurationSeconds),
+                ("canSeek", snap.CanSeek),
+                ("canPlay", snap.CanPlay),
+                ("canPause", snap.CanPause),
+                ("canNext", snap.CanNext),
+                ("canPrevious", snap.CanPrevious),
+                ("artworkBase64", safeArt));
+            return global::BackThread.Transport.WireJson.Object(
+                ("owner", st.Owner.ToString()),
+                ("mode", st.Mode.ToString()),
+                ("stage", st.Stage.ToString()),
+                ("provider", st.Provider),
+                ("title", st.Title),
+                ("artist", st.Artist),
+                ("positionSeconds", st.PositionSeconds),
+                ("durationSeconds", st.DurationSeconds),
+                ("isPlaying", st.IsPlaying),
+                ("generation", st.Generation),
+                ("session", sessionObj));
         });
         Register(DaemonOperations.MediaSubmit, async (p, ct) =>
         {
@@ -207,13 +210,13 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             return Done(runtime.EvaluateOffload(new OffloadCandidate(kind, bytes, pcMs)));
         });
         Register(DaemonOperations.PowerProfileSet, (p, _) =>
-            Done(new { powerProfile = runtime.SetPowerProfile(RequireEnum<PowerProfile>(p, "profile")) }));
+            Done(global::BackThread.Transport.WireJson.Object(("powerProfile", runtime.SetPowerProfile(RequireEnum<PowerProfile>(p, "profile"))))));
 
-        Register(DaemonOperations.GpuSample, (_, _) => Done(new { gpus = runtime.SampleGpu() }));
+        Register(DaemonOperations.GpuSample, (_, _) => Done(global::BackThread.Transport.WireJson.Object(("gpus", runtime.SampleGpu()))));
         Register(DaemonOperations.ProcessesSample, (p, _) =>
         {
             int limit = p.TryGetProperty("limit", out var l) && l.TryGetInt32(out int li) ? Math.Clamp(li, 1, 25) : 10;
-            return Done(new { processes = runtime.SampleProcesses(limit) });
+            return Done(global::BackThread.Transport.WireJson.Object(("processes", runtime.SampleProcesses(limit))));
         });
         Register(DaemonOperations.DevSample, async (_, ct) => await runtime.SampleDevSessionsAsync(ct).ConfigureAwait(false));
 
@@ -225,17 +228,15 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             return Done(runtime.GetRulesStatus());
         });
         Register(DaemonOperations.ChargeGuardStatus, (_, _) => Done(runtime.GetChargeGuardStatus()));
-        Register(DaemonOperations.NotificationsStatus, (_, _) => Done(new
-        {
-            status = runtime.NotificationAccessStatus(),
-            diagnostics = runtime.NotificationDiagnostics()
-        }));
+        Register(DaemonOperations.NotificationsStatus, (_, _) => Done(global::BackThread.Transport.WireJson.Object(
+            ("status", runtime.NotificationAccessStatus()),
+            ("diagnostics", runtime.NotificationDiagnostics()))));
 
         Register(DaemonOperations.DiagnosticsSnapshot, (_, _) => Done(CaptureDiagnostics()));
         Register(DaemonOperations.LogsTail, (p, _) =>
         {
             int count = p.TryGetProperty("count", out var c) && c.TryGetInt32(out int ci) ? Math.Clamp(ci, 1, 200) : 50;
-            return Done(new { lines = log.Tail(count) });
+            return Done(global::BackThread.Transport.WireJson.Object(("lines", log.Tail(count))));
         });
         Register(DaemonOperations.DaemonShutdown, (_, _) =>
         {
@@ -246,7 +247,7 @@ public sealed class DaemonIpcHost : IAsyncDisposable
                 await Task.Delay(150).ConfigureAwait(false);
                 onShutdownRequested();
             });
-            return Done(new { stopping = true });
+            return Done(global::BackThread.Transport.WireJson.Object(("stopping", true)));
         });
     }
 
@@ -255,41 +256,37 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         var session = runtime.StartQrPairing();
         byte[] png = QrPairingService.RenderPng(session.PairingUri, pixelsPerModule: 5);
         // SvgMarkup is intentionally omitted: the PNG is ~10x smaller and keeps the signed envelope far below 64 KiB.
-        return new
-        {
-            attempt = session.Attempt,
-            pairingUri = session.PairingUri,
-            humanCheckCode = session.HumanCheckCode,
-            fingerprint = session.Fingerprint,
-            pcId = session.PcId,
-            pcName = session.PcName,
-            port = session.Port,
-            hosts = session.Hosts,
-            expiresAtUnixMs = session.ExpiresAtUnixMs,
-            qrPngBase64 = Convert.ToBase64String(png)
-        };
+        return global::BackThread.Transport.WireJson.Object(
+            ("attempt", session.Attempt),
+            ("pairingUri", session.PairingUri),
+            ("humanCheckCode", session.HumanCheckCode),
+            ("fingerprint", session.Fingerprint),
+            ("pcId", session.PcId),
+            ("pcName", session.PcName),
+            ("port", session.Port),
+            ("hosts", session.Hosts),
+            ("expiresAtUnixMs", session.ExpiresAtUnixMs),
+            ("qrPngBase64", Convert.ToBase64String(png)));
     }
 
     private object CaptureDiagnostics()
     {
         using var proc = Process.GetCurrentProcess();
         proc.Refresh();
-        return new
-        {
-            processId = Environment.ProcessId,
-            version = DaemonContract.Version,
-            startedUtc,
-            uptimeSeconds = Math.Round((DateTimeOffset.UtcNow - startedUtc).TotalSeconds, 1),
-            workingSetBytes = proc.WorkingSet64,
-            privateMemoryBytes = proc.PrivateMemorySize64,
-            gcTotalMemoryBytes = GC.GetTotalMemory(false),
-            totalProcessorSeconds = Math.Round(proc.TotalProcessorTime.TotalSeconds, 3),
-            threadCount = proc.Threads.Count,
-            pipeName = server.PipeName,
-            allowedOperations = server.AllowedOperations.Count,
-            os = Environment.OSVersion.VersionString,
-            runtime = Environment.Version.ToString()
-        };
+        return global::BackThread.Transport.WireJson.Object(
+            ("processId", Environment.ProcessId),
+            ("version", DaemonContract.Version),
+            ("startedUtc", startedUtc),
+            ("uptimeSeconds", Math.Round((DateTimeOffset.UtcNow - startedUtc).TotalSeconds, 1)),
+            ("workingSetBytes", proc.WorkingSet64),
+            ("privateMemoryBytes", proc.PrivateMemorySize64),
+            ("gcTotalMemoryBytes", GC.GetTotalMemory(false)),
+            ("totalProcessorSeconds", Math.Round(proc.TotalProcessorTime.TotalSeconds, 3)),
+            ("threadCount", proc.Threads.Count),
+            ("pipeName", server.PipeName),
+            ("allowedOperations", operations.Count),
+            ("os", Environment.OSVersion.VersionString),
+            ("runtime", Environment.Version.ToString()));
     }
 
     private void Register(string operation, Func<JsonElement, CancellationToken, Task<object?>> handler)
@@ -297,41 +294,54 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         if (!DaemonOperations.All.Contains(operation))
             throw new InvalidOperationException("Operation is not part of the shared allowlist: " + operation);
 
-        server.RegisterAllowedHandler(operation, async (request, ct) =>
+        operations.Add(operation, handler);
+    }
+
+    private sealed class ControlExecutor(DaemonIpcHost owner) : ITaskExecutor
+    {
+        private const string ExecutorId = "backthread.daemon";
+
+        public CapabilityDescriptor DescribeCapabilities() =>
+            new(ExecutorId, ExecutorKinds.Local, "BackThread control", owner.operations.Keys.ToHashSet(StringComparer.Ordinal), true);
+
+        public async Task<TaskStatusUpdate> ExecuteAsync(TaskRequest request, Action<TaskStatusUpdate>? onProgress, CancellationToken ct)
         {
             try
             {
-                using var doc = JsonDocument.Parse(
-                    string.IsNullOrWhiteSpace(request.PayloadJson) ? "{}" : request.PayloadJson,
-                    new JsonDocumentOptions { MaxDepth = 8 });
+                if (!owner.operations.TryGetValue(request.TaskType, out var handler))
+                    return Result(TaskExecutionState.Failed, "FORBIDDEN", "Operation is outside the allowlist.");
+
+                string body = request.Payload.GetValueOrDefault("json") ?? "{}";
+                using var doc = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = 8 });
                 if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                    return Error("INVALID_PAYLOAD", "Payload must be a JSON object");
+                    return Result(TaskExecutionState.Failed, "INVALID_PAYLOAD", "Payload must be a JSON object.");
 
                 object? result = await handler(doc.RootElement, ct).ConfigureAwait(false);
-                string json = JsonSerializer.Serialize(result, Json);
+                string json = WireJson.String(result, Json);
                 if (Encoding.UTF8.GetByteCount(json) > MaxResponseJsonBytes)
-                    return Error("RESPONSE_TOO_LARGE", $"{operation} response exceeds the IPC budget");
-                return auth.CreateSignedEnvelope("OK", json);
+                    return Result(TaskExecutionState.Failed, "RESPONSE_TOO_LARGE", "Response exceeds the IPC budget.");
+                return Result(TaskExecutionState.Completed, null, null, json);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex) when (ex is InvalidDataException or ArgumentException or JsonException or FormatException)
             {
-                return Error("INVALID_REQUEST", ex.Message);
+                return Result(TaskExecutionState.Failed, "INVALID_REQUEST", ex.Message);
             }
             catch (Exception ex)
             {
-                log.Write($"IPC {operation} failed: {ex.GetType().Name}: {ex.Message}");
-                return Error("OPERATION_FAILED", ex.Message);
+                owner.log.Write($"IPC {request.TaskType} failed: {ex.GetType().Name}");
+                return Result(TaskExecutionState.Failed, "OPERATION_FAILED", "The requested operation failed.");
             }
-        });
+
+            TaskStatusUpdate Result(TaskExecutionState state, string? code, string? message, string? json = null) =>
+                new(request.TaskId, request.TaskType, request.Generation, ExecutorId, state, message,
+                    Output: json is null ? null : new Dictionary<string, string>(StringComparer.Ordinal) { ["json"] = json },
+                    ErrorCode: code, UpdatedUtc: DateTimeOffset.UtcNow);
+        }
+
+        public Task<TaskStatusUpdate> CancelAsync(string taskId, long generation, string? reason, CancellationToken ct) =>
+            Task.FromResult(new TaskStatusUpdate(taskId, "", generation, ExecutorId, TaskExecutionState.Cancelled, reason));
     }
-
-    private IpcEnvelope Error(string code, string message) =>
-        auth.CreateSignedEnvelope("ERROR", JsonSerializer.Serialize(new { error = code, message }, Json));
-
     private static Task<object?> Done(object? value) => Task.FromResult(value);
 
     private static string RequireString(JsonElement p, string name, int maxLength)
@@ -382,12 +392,5 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         if (int.TryParse(raw, out _) || !Enum.TryParse<TEnum>(raw, ignoreCase: true, out var value) || !Enum.IsDefined(value))
             throw new InvalidDataException($"'{name}' must be one of: {string.Join(", ", Enum.GetNames<TEnum>())}");
         return value;
-    }
-
-    private static JsonSerializerOptions CreateJson()
-    {
-        var options = new JsonSerializerOptions(Message.Json) { WriteIndented = false };
-        options.Converters.Add(new JsonStringEnumConverter());
-        return options;
     }
 }

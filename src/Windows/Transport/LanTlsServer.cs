@@ -165,7 +165,7 @@ public sealed class LanTlsServer : IAsyncDisposable
                 if (deviceId is not null && devices?.IsRevoked(deviceId) == true)
                 {
                     await Wire.WriteAsync(ssl, new(LogicalChannel.Control, 0, 0,
-                        Message.Create("error", new { error = "Device pairing was revoked on PC" }, replyTo: msg.Id).Encode()), timeout.Token);
+                        Message.Create("error", global::BackThread.Transport.WireJson.Object(("error", "Device pairing was revoked on PC")), replyTo: msg.Id).Encode()), timeout.Token);
                     Log?.Invoke($"Rejected revoked device {deviceId} from {remoteText}");
                     return;
                 }
@@ -183,7 +183,7 @@ public sealed class LanTlsServer : IAsyncDisposable
             }
 
             await Wire.WriteAsync(ssl, new(LogicalChannel.Control, 0, 0,
-                Message.Create("error", new { error = "Unsupported initial TLS control message" }, replyTo: msg.Id).Encode()), timeout.Token);
+                Message.Create("error", global::BackThread.Transport.WireJson.Object(("error", "Unsupported initial TLS control message")), replyTo: msg.Id).Encode()), timeout.Token);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -212,23 +212,21 @@ public sealed class LanTlsServer : IAsyncDisposable
         if (!pairing.Claim(code))
         {
             await Wire.WriteAsync(ssl, new(LogicalChannel.Control, 0, 0,
-                Message.Create("error", new { error = "Invalid, expired, or already-used pairing code" }, replyTo: request.Id).Encode()), ct);
+                Message.Create("error", global::BackThread.Transport.WireJson.Object(("error", "Invalid, expired, or already-used pairing code")), replyTo: request.Id).Encode()), ct);
             Log?.Invoke($"Rejected invalid pairing claim from {remoteAddress}");
             return;
         }
 
         devices?.AuthorizePairing(deviceId, deviceName, route.ToString());
         await Wire.WriteAsync(ssl, new(LogicalChannel.Control, 0, 0,
-            Message.Create("pair.ok", new
-            {
-                pcId,
-                pcName,
-                fingerprint,
-                checkCode = HumanCheckCode,
-                port = Port,
-                sessionKey = Convert.ToHexString(sessionKey).ToLowerInvariant(),
-                hosts = LanNetworkDiscovery.GetReachableAddresses()
-            }, replyTo: request.Id).Encode()), ct);
+            Message.Create("pair.ok", global::BackThread.Transport.WireJson.Object(
+                ("pcId", pcId),
+                ("pcName", pcName),
+                ("fingerprint", fingerprint),
+                ("checkCode", HumanCheckCode),
+                ("port", Port),
+                ("sessionKey", Convert.ToHexString(sessionKey).ToLowerInvariant()),
+                ("hosts", LanNetworkDiscovery.GetReachableAddresses())), replyTo: request.Id).Encode()), ct);
         Log?.Invoke($"Paired device '{deviceName}' ({deviceId}) via QR over pinned TLS from {remoteAddress}");
     }
 

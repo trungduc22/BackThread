@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
-using QRCoder;
+using Net.Codecrete.QrCodeGenerator;
 
 namespace BackThread.Transport;
 
@@ -137,19 +137,9 @@ public sealed class QrPairingService
             Hosts: hosts,
             SessionKeyHex: Convert.ToHexString(sessionKey).ToLowerInvariant());
 
-    public static string RenderSvg(string text)
-    {
-        using var generator = new QRCodeGenerator();
-        using var data = generator.CreateQrCode(text, QRCodeGenerator.ECCLevel.M);
-        using var svg = new SvgQRCode(data);
-        return svg.GetGraphic(8, "#000000", "#ffffff", drawQuietZones: true);
-    }
+    public static string RenderSvg(string text) =>
+        QrCode.EncodeText(text, QrCode.Ecc.Medium).ToSvgString(4);
 
-    public static byte[] RenderPng(string text, int pixelsPerModule = 8)
-    {
-        using var generator = new QRCodeGenerator();
-        using var data = generator.CreateQrCode(text, QRCodeGenerator.ECCLevel.M);
-        var png = new PngByteQRCode(data);
-        return png.GetGraphic(pixelsPerModule);
-    }
+    public static byte[] RenderPng(string text, int pixelsPerModule = 8) =>
+        QrCode.EncodeText(text, QrCode.Ecc.Medium).ToPngBitmap(4, pixelsPerModule);
 }

@@ -1,4 +1,4 @@
-# Build-Msix.ps1 — Supported MSIX packaging helper for BackThread.Host / BackThread.Tray
+# Build-Msix.ps1 — Supported MSIX packaging helper for BackThread.Daemon
 # Requires Windows 10/11 SDK (MakeAppx.exe, SignTool.exe) and an explicit user-provided signing certificate.
 # Does NOT silently install root certificates, bypass OS capabilities, or alter Windows Developer Mode.
 

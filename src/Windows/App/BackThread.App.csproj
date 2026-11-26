@@ -33,28 +33,35 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../Daemon/Contract/ControlPipe.cs" Link="Contract/ControlPipe.cs" />
     <Compile Include="../Daemon/Contract/DaemonContract.cs" Link="Contract/DaemonContract.cs" />
     <Compile Include="../Host/Ssh/SshCredentialStore.cs" Link="Services/SshCredentialStore.cs" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.WindowsAppSDK" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" />
+    <PackageReference Include="NativeShellKit.UI" ExcludeAssets="buildTransitive" GeneratePathProperty="true" />
+    <PackageReference Include="LopitanCore.Ipc" />
   </ItemGroup>
 
-  <ItemGroup>
-    <NativeShellKitModule Include="Abstractions;Hosting;Windows;WinUI;DesignSystem;Notifications;Communication;Security;Diagnostics;Updating" />
-  </ItemGroup>
-  <Import Project="../BackThread.NativeShellKit.targets" />
 
   <!-- Ensure unpackaged WinUI 3 dotnet publish always retains app-compiled .xbf and .pri resources. -->
   <Target Name="CopyWinUiAppResourcesToPublish" AfterTargets="Publish">
     <ItemGroup>
       <_AppXbfRoot Include="$(OutDir)*.xbf" />
+      <_ShellXbf Include="$(PkgNativeShellKit_UI)/lib/net10.0-windows10.0.19041/NativeShellKit.UI/**/*.xbf" />
       <_AppXbfPages Include="$(OutDir)Pages\*.xbf" />
       <_AppPri Include="$(OutDir)$(AssemblyName).pri" Condition="Exists('$(OutDir)$(AssemblyName).pri')" />
     </ItemGroup>
     <Copy SourceFiles="@(_AppXbfRoot)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(_AppXbfPages)" DestinationFolder="$(PublishDir)Pages\" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_ShellXbf)" DestinationFiles="@(_ShellXbf->'$(PublishDir)NativeShellKit.UI/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(_AppPri)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CopyShellXbfToBuild" AfterTargets="Build">
+    <ItemGroup>
+      <_ShellBuildXbf Include="$(PkgNativeShellKit_UI)/lib/net10.0-windows10.0.19041/NativeShellKit.UI/**/*.xbf" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ShellBuildXbf)" DestinationFiles="@(_ShellBuildXbf->'$(OutDir)NativeShellKit.UI/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
 </Project>

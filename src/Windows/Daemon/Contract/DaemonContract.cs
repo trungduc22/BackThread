@@ -85,7 +85,7 @@ public static class DaemonOperations
     public const string DaemonShutdown = "daemon.shutdown";
 
     public static readonly IReadOnlyList<string> All =
-    [
+    (string[])[
         StatusGet, TelemetryGet, LanStatus, LanPairStart, LanDevicesList, LanDevicesRevoke, LanDevicesRemove,
         DeckState, DeckSave, DeckInvoke, DeckProfileSet, DeckPresetApply,
         AudioState, AudioModeSet, AudioVolumeSet, AudioMixerList, AudioMixerSet,
@@ -98,5 +98,5 @@ public static class DaemonOperations
     ];
 
     /// <summary>Media transport commands the dashboard may forward (no free-form strings reach the router).</summary>
-    public static readonly IReadOnlyList<string> AllowedMediaCommands = ["toggle", "play", "pause", "next", "previous", "seek"];
+    public static readonly IReadOnlyList<string> AllowedMediaCommands = (string[])["toggle", "play", "pause", "next", "previous", "seek"];
 }

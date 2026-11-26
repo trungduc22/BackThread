@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using NAudio.CoreAudioApi;
 
 namespace BackThread.Audio;
 
@@ -32,9 +31,8 @@ public sealed class WindowsEndpointAudio : IMultimediaAudioController
     private readonly object gate = new();
     private bool muteSaved;
     private bool originalMuteState;
-    private MMDeviceEnumerator? observerEnumerator;
-    private MMDevice? observerDevice;
-    private bool observing;
+    private readonly ManualResetEvent stopObserver = new(false);
+    private Thread? observerThread;
 
     public event EventHandler<EndpointVolumeSnapshot>? EndpointVolumeChanged;
 
@@ -42,9 +40,10 @@ public sealed class WindowsEndpointAudio : IMultimediaAudioController
     {
         lock (gate)
         {
-            if (observing || !OperatingSystem.IsWindows())
+            if (observerThread is not null || !OperatingSystem.IsWindows())
                 return;
-            StartWindowsObserver();
+            observerThread = new Thread(ObserveWindowsEndpoint) { IsBackground = true, Name = "BackThread endpoint observer" };
+            observerThread.Start();
         }
     }
 
@@ -197,56 +196,49 @@ public sealed class WindowsEndpointAudio : IMultimediaAudioController
         }
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void StartWindowsObserver()
+    private void ObserveWindowsEndpoint()
     {
+        using var changed = new AutoResetEvent(false);
+        WaitHandle[] handles = [stopObserver, changed];
         try
         {
-            observerEnumerator = new MMDeviceEnumerator();
-            observerDevice = observerEnumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-            observerDevice.AudioEndpointVolume.OnVolumeNotification += OnCoreAudioVolumeNotification;
-            observing = true;
+            using var enumerator = new MMDeviceEnumerator();
+            using var subscription = enumerator.NotifyRenderChange(new DeviceChangeCallback(changed.Set));
+            do
+            {
+                try
+                {
+                    using var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                    string name = device.FriendlyName;
+                    device.AudioEndpointVolume.Observe(data =>
+                    {
+                        bool saved;
+                        lock (gate) saved = muteSaved;
+                        EndpointVolumeChanged?.Invoke(this, new(true, name, Math.Clamp(data.MasterVolume, 0f, 1f),
+                            data.Muted != 0, saved));
+                    });
+                    if (WaitHandle.WaitAny(handles) == 0) return;
+                }
+                catch (System.Runtime.InteropServices.COMException)
+                {
+                    if (WaitHandle.WaitAny(handles, TimeSpan.FromSeconds(2)) == 0) return;
+                }
+            } while (true);
         }
-        catch
+        catch (System.Runtime.InteropServices.COMException)
         {
-            StopWindowsObserver();
+            // The endpoint can be unavailable when running in a headless session.
         }
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void StopWindowsObserver()
+    public static bool ToggleDefaultMicrophoneMute()
     {
-        try
-        {
-            if (observerDevice is not null)
-                observerDevice.AudioEndpointVolume.OnVolumeNotification -= OnCoreAudioVolumeNotification;
-        }
-        catch { }
-        try { observerDevice?.Dispose(); } catch { }
-        try { observerEnumerator?.Dispose(); } catch { }
-        observerDevice = null;
-        observerEnumerator = null;
-        observing = false;
+        using var enumerator = new MMDeviceEnumerator();
+        using var mic = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
+        bool muted = !mic.AudioEndpointVolume.Mute;
+        mic.AudioEndpointVolume.Mute = muted;
+        return muted;
     }
-
-    private void OnCoreAudioVolumeNotification(AudioVolumeNotificationData data)
-    {
-        bool saved;
-        string? name;
-        lock (gate)
-        {
-            saved = muteSaved;
-            name = observerDevice?.FriendlyName;
-        }
-        var snap = new EndpointVolumeSnapshot(
-            true,
-            name,
-            Math.Clamp(data.MasterVolume, 0f, 1f),
-            data.Muted,
-            saved);
-        EndpointVolumeChanged?.Invoke(this, snap);
-    }
-
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static EndpointVolumeSnapshot WriteWindowsMute(bool muted, bool savedFlag)
     {
@@ -270,7 +262,9 @@ public sealed class WindowsEndpointAudio : IMultimediaAudioController
 
     public void Dispose()
     {
-        lock (gate) StopWindowsObserver();
+        stopObserver.Set();
+        observerThread?.Join();
+        stopObserver.Dispose();
         RestoreMuteIfSaved();
     }
 }

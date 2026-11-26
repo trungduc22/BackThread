@@ -1,3 +1,4 @@
+using BackThread.Transport;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
@@ -50,7 +51,7 @@ public sealed class LocalSpotifyTokenStore(string path) : ISpotifyTokenStore
         {
             byte[] raw = File.ReadAllBytes(path);
             byte[] decoded = OperatingSystem.IsWindows() ? UnprotectWindows(raw) : raw;
-            return JsonSerializer.Deserialize<SpotifyTokenSet>(decoded, BackThread.Transport.Message.Json);
+            return WireJson.Read<SpotifyTokenSet>(Encoding.UTF8.GetString(decoded));
         }
         catch { return null; }
     }
@@ -58,7 +59,7 @@ public sealed class LocalSpotifyTokenStore(string path) : ISpotifyTokenStore
     public void Save(SpotifyTokenSet token)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-        byte[] json = JsonSerializer.SerializeToUtf8Bytes(token, BackThread.Transport.Message.Json);
+        byte[] json = WireJson.Bytes(token);
         byte[] encoded = OperatingSystem.IsWindows() ? ProtectWindows(json) : json;
         File.WriteAllBytes(path, encoded);
     }
@@ -263,8 +264,8 @@ public sealed class SpotifyProvider : IDisposable
     {
         object? payload = string.IsNullOrWhiteSpace(contextOrTrackUri) ? null :
             contextOrTrackUri.Contains(":track:", StringComparison.OrdinalIgnoreCase)
-                ? new { uris = new[] { contextOrTrackUri } }
-                : new { context_uri = contextOrTrackUri };
+                ? global::BackThread.Transport.WireJson.Object(("uris", new[] { contextOrTrackUri }))
+                : global::BackThread.Transport.WireJson.Object(("context_uri", contextOrTrackUri));
         string path = string.IsNullOrWhiteSpace(deviceId) ? "/v1/me/player/play" : $"/v1/me/player/play?device_id={Uri.EscapeDataString(deviceId)}";
         return SendCommandAsync(HttpMethod.Put, path, payload, ct);
     }
@@ -274,7 +275,7 @@ public sealed class SpotifyProvider : IDisposable
     public Task PreviousAsync(CancellationToken ct = default) => SendCommandAsync(HttpMethod.Post, "/v1/me/player/previous", null, ct);
     public Task SeekAsync(double seconds, CancellationToken ct = default) => SendCommandAsync(HttpMethod.Put, $"/v1/me/player/seek?position_ms={(long)Math.Max(0, seconds * 1000)}", null, ct);
     public Task AddToQueueAsync(string trackUri, CancellationToken ct = default) => SendCommandAsync(HttpMethod.Post, $"/v1/me/player/queue?uri={Uri.EscapeDataString(trackUri)}", null, ct);
-    public Task TransferPlaybackAsync(string deviceId, bool play = true, CancellationToken ct = default) => SendCommandAsync(HttpMethod.Put, "/v1/me/player", new { device_ids = new[] { deviceId }, play }, ct);
+    public Task TransferPlaybackAsync(string deviceId, bool play = true, CancellationToken ct = default) => SendCommandAsync(HttpMethod.Put, "/v1/me/player", global::BackThread.Transport.WireJson.Object(("device_ids", new[] { deviceId }), ("play", play)), ct);
 
     public async Task<SpotifyDevice[]> GetDevicesAsync(CancellationToken ct = default)
     {
@@ -316,7 +317,7 @@ public sealed class SpotifyProvider : IDisposable
         {
             using var req = new HttpRequestMessage(method, ApiBaseUrl.TrimEnd('/') + path);
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.AccessToken);
-            if (body != null) req.Content = new StringContent(JsonSerializer.Serialize(body, BackThread.Transport.Message.Json), Encoding.UTF8, "application/json");
+            if (body != null) req.Content = new StringContent(WireJson.String(body), Encoding.UTF8, "application/json");
             var res = await http.SendAsync(req, ct);
             if (res.IsSuccessStatusCode) return res;
 

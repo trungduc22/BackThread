@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Security.Principal;
+#if BACKTHREAD_LEGACY_HTTP
 using Microsoft.AspNetCore.Http;
+#endif
 
 namespace BackThread.Host;
 
@@ -39,6 +41,7 @@ internal static class HiberDeskApi
         || string.Equals(source, "trungduc22.hiberdesk", StringComparison.OrdinalIgnoreCase)
         || string.Equals(source, "GhostCode.App", StringComparison.OrdinalIgnoreCase);
 
+#if BACKTHREAD_LEGACY_HTTP
     public static bool Allows(HttpRequest request) => (request.Method, request.Path.Value) switch
     {
         ("GET", "/v1/ecosystem/capabilities" or "/v1/lopitan/capabilities" or "/v1/status" or "/v1/audio/state" or "/v1/media/status" or "/v1/media/events"
@@ -52,4 +55,5 @@ internal static class HiberDeskApi
             or "/v1/spotify/seek" or "/v1/spotify/transfer") => true,
         _ => false
     };
+#endif
 }

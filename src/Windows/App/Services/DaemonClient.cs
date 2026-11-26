@@ -1,9 +1,9 @@
 using System.Diagnostics;
 using System.Text.Json;
 using BackThread.Desktop;
-using NativeShellKit.Abstractions.Communication;
+using LopitanCore.Abstractions;
+using LopitanCore.Ipc;
 using NativeShellKit.Abstractions.Identity;
-using NativeShellKit.Communication.Ipc;
 using NativeShellKit.Security;
 
 namespace BackThread.App.Services;
@@ -23,21 +23,22 @@ public sealed class DaemonClient
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private readonly AppIdentity identity;
-    private readonly IpcAuthManager auth;
-    private readonly NamedPipeIpcClient client;
+    private readonly NamedPipeTaskExecutor client;
     private readonly SemaphoreSlim connectGate = new(1, 1);
     private bool handshakeDone;
     private long lastFailedConnectTickMs;
 
-    public DaemonClient(AppIdentity identity, IpcAuthManager auth)
+    public DaemonClient(AppIdentity identity)
     {
         this.identity = identity ?? throw new ArgumentNullException(nameof(identity));
-        this.auth = auth ?? throw new ArgumentNullException(nameof(auth));
-        client = new NamedPipeIpcClient(identity, auth, pipeNameOverride: null, connectTimeoutMs: 700);
+        PipeName = ControlPipe.GetName(identity);
+        client = new NamedPipeTaskExecutor("backthread.desktop", "BackThread daemon", PipeName,
+            DaemonOperations.All, codec: new PooledFrameCodec(128 * 1024), connectTimeout: TimeSpan.FromMilliseconds(700),
+            currentUserOnly: true, authenticator: ControlPipe.CreateAuthenticator(identity));
     }
 
     public bool IsConnected => handshakeDone;
-    public string PipeName => client.PipeName;
+    public string PipeName { get; }
     public string? LastError { get; private set; }
 
     public async Task<JsonElement> CallAsync(string operation, object? payload = null, CancellationToken ct = default)
@@ -47,34 +48,20 @@ public sealed class DaemonClient
 
         await EnsureConnectedAsync(ct).ConfigureAwait(false);
         string json = payload is null ? "{}" : JsonSerializer.Serialize(payload, Json);
-        IpcEnvelope response;
-        try
+        TaskStatusUpdate response = await client.ExecuteAsync(ControlPipe.Request(operation, json), null, ct).ConfigureAwait(false);
+        if (response.State != TaskExecutionState.Completed)
         {
-            response = await client.SendAsync(operation, json, ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            handshakeDone = false;
-            LastError = ex.Message;
-            throw new DaemonException("UNREACHABLE", "BackThread daemon is not reachable: " + ex.Message);
+            string code = response.ErrorCode ?? "ERROR";
+            LastError = response.Message ?? code;
+            if (code == EcosystemErrorCodes.PeerUnavailable)
+                handshakeDone = false;
+            throw new DaemonException(code, LastError);
         }
 
-        if (!auth.VerifyEnvelope(response))
-            throw new DaemonException("UNTRUSTED_RESPONSE", "Daemon response failed HMAC verification");
-
-        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(response.PayloadJson) ? "{}" : response.PayloadJson);
-        var root = doc.RootElement.Clone();
-        if (!string.Equals(response.Operation, "OK", StringComparison.Ordinal))
-        {
-            string code = root.TryGetProperty("error", out var e) ? e.GetString() ?? "ERROR" : "ERROR";
-            string message = root.TryGetProperty("message", out var m) ? m.GetString() ?? code : code;
-            LastError = message;
-            throw new DaemonException(code, message);
-        }
+        using var doc = JsonDocument.Parse(response.Output?.GetValueOrDefault("json") ?? "{}");
         LastError = null;
-        return root;
+        return doc.RootElement.Clone();
     }
-
     public async Task EnsureConnectedAsync(CancellationToken ct = default)
     {
         if (handshakeDone)
@@ -122,10 +109,11 @@ public sealed class DaemonClient
     {
         try
         {
-            var caps = await client.HandshakeAsync(ct).ConfigureAwait(false);
-            if (!string.Equals(caps.AppId, identity.AppId, StringComparison.OrdinalIgnoreCase))
+            var health = await client.CheckHealthAsync(ct).ConfigureAwait(false);
+            if (health is null || !health.IsHealthy || health.ProtocolVersion != EcosystemWireProtocol.CurrentProtocolVersion ||
+                !string.Equals(health.PeerId, identity.AppId, StringComparison.OrdinalIgnoreCase))
             {
-                LastError = caps.SupportedOperations.Length == 0 ? "Handshake rejected (UNAUTHORIZED?)" : "Unexpected AppId " + caps.AppId;
+                LastError = client.LastErrorMessage ?? "The daemon did not present the expected authenticated identity.";
                 return false;
             }
             handshakeDone = true;

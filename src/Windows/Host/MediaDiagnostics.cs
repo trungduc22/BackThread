@@ -1,6 +1,6 @@
 using BackThread.Audio;
 using BackThread.Media;
-using NAudio.Wave;
+using System.Text;
 using Windows.Media;
 using Windows.Media.Core;
 using Windows.Storage;
@@ -14,7 +14,23 @@ public static class MediaDiagnostics
         string path = Path.Combine(Path.GetTempPath(), "BackThread-media-" + Guid.NewGuid().ToString("N") + ".wav");
         try
         {
-            using (var writer = new WaveFileWriter(path, new WaveFormat(48000, 16, 2))) { byte[] pcm = PcmRing.Sine(0, 48000 * 5); writer.Write(pcm, 0, pcm.Length); }
+            byte[] pcm = PcmRing.Sine(0, 48000 * 5);
+            using (var writer = new BinaryWriter(File.Create(path)))
+            {
+                writer.Write("RIFF"u8);
+                writer.Write(36 + pcm.Length);
+                writer.Write("WAVEfmt "u8);
+                writer.Write(16);
+                writer.Write((short)1);
+                writer.Write((short)2);
+                writer.Write(48000);
+                writer.Write(192000);
+                writer.Write((short)4);
+                writer.Write((short)16);
+                writer.Write("data"u8);
+                writer.Write(pcm.Length);
+                writer.Write(pcm);
+            }
             using var player = new Windows.Media.Playback.MediaPlayer { Volume = 0, IsLoopingEnabled = true };
             player.Source = MediaSource.CreateFromStorageFile(await StorageFile.GetFileFromPathAsync(path));
             player.CommandManager.IsEnabled = false;
@@ -31,7 +47,7 @@ public static class MediaDiagnostics
             bool seek = found.CanSeek && await media.CommandAsync("seek", 1, found.Source);
             player.Pause(); player.Source = null;
             if (!pause || !play || playEvents == 0 || pauseEvents == 0) throw new IOException($"SMTC command verification failed: play={play}, pause={pause}, playEvents={playEvents}, pauseEvents={pauseEvents}");
-            return new { realWindowsSession = true, physicalIPhoneTest = false, metadataVerified = true, play, pause, playEvents, pauseEvents, seekSupported = found.CanSeek, seek, seekEvents, source = found.Source };
+            return global::BackThread.Transport.WireJson.Object(("realWindowsSession", true), ("physicalIPhoneTest", false), ("metadataVerified", true), ("play", play), ("pause", pause), ("playEvents", playEvents), ("pauseEvents", pauseEvents), ("seekSupported", found.CanSeek), ("seek", seek), ("seekEvents", seekEvents), ("source", found.Source));
         }
         finally { File.Delete(path); }
     }

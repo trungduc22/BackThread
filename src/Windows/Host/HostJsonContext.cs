@@ -1,0 +1,40 @@
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using BackThread.Transport;
+
+namespace BackThread.Host;
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    PropertyNameCaseInsensitive = true, GenerationMode = JsonSourceGenerationMode.Metadata)]
+[JsonSerializable(typeof(HostConfig))]
+[JsonSerializable(typeof(BackThread.Events.CompanionEvent))]
+[JsonSerializable(typeof(LanConfig))]
+[JsonSerializable(typeof(SystemTelemetrySnapshot))]
+[JsonSerializable(typeof(ClientViewportState))]
+[JsonSerializable(typeof(NotificationCollectorDiagnostics))]
+[JsonSerializable(typeof(ProcessSummary))]
+[JsonSerializable(typeof(GpuAdapterSnapshot))]
+[JsonSerializable(typeof(DevSessionSnapshot))]
+[JsonSerializable(typeof(ChargeGuardStatus))]
+[JsonSerializable(typeof(PhoneBatteryTelemetry))]
+[JsonSerializable(typeof(AutomationRuleConfig))]
+[JsonSerializable(typeof(RuleActionCommand))]
+[JsonSerializable(typeof(LopitanTaskAdapter.LopitanTaskRequestDto))]
+[JsonSerializable(typeof(LopitanTaskAdapter.LopitanTaskStatusDto))]
+[JsonSerializable(typeof(LopitanTaskAdapter.LopitanCapabilityDto))]
+[JsonSerializable(typeof(StreamDeck.StreamDeckConfig))]
+[JsonSerializable(typeof(StreamDeck.StreamDeckActionDescriptor))]
+[JsonSerializable(typeof(StreamDeck.StreamDeckExecutionResult))]
+[JsonSerializable(typeof(StreamDeck.RemoteDeckSnapshot))]
+internal partial class HostJsonContext : JsonSerializerContext
+{
+    #pragma warning disable CA2255 // Register generated contracts before the assembly's first IPC operation.
+    [ModuleInitializer]
+    internal static void Register()
+    {
+        WireJson.Register(Default);
+
+    }
+    #pragma warning restore CA2255
+}

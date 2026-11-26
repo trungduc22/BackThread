@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace BackThread.Transport;
 
-[JsonConverter(typeof(JsonStringEnumConverter))]
+[JsonConverter(typeof(JsonStringEnumConverter<TransportRouteKind>))]
 public enum TransportRouteKind
 {
     None,
@@ -13,7 +13,7 @@ public enum TransportRouteKind
     Localhost
 }
 
-[JsonConverter(typeof(JsonStringEnumConverter))]
+[JsonConverter(typeof(JsonStringEnumConverter<DeviceCapabilityTier>))]
 public enum DeviceCapabilityTier
 {
     Compact,   // e.g. iOS 12 A8 / 1 GB RAM
@@ -52,7 +52,7 @@ public sealed record PairedDeviceRecord(
 /// </summary>
 public sealed class DeviceRegistry
 {
-    private sealed record RegistryFileEnvelope(
+    internal sealed record RegistryFileEnvelope(
         PairedDeviceRecord[] Devices,
         string[] RevokedDeviceIds);
 
@@ -71,7 +71,7 @@ public sealed class DeviceRegistry
                 string raw = File.ReadAllText(persistPath).TrimStart();
                 if (raw.StartsWith('{'))
                 {
-                    var env = JsonSerializer.Deserialize<RegistryFileEnvelope>(raw, Message.Json);
+                    var env = WireJson.Read<RegistryFileEnvelope>(raw);
                     if (env?.Devices is not null)
                     {
                         foreach (var d in env.Devices)
@@ -90,7 +90,7 @@ public sealed class DeviceRegistry
                 }
                 else
                 {
-                    var loaded = JsonSerializer.Deserialize<PairedDeviceRecord[]>(raw, Message.Json) ?? [];
+                    var loaded = WireJson.Read<PairedDeviceRecord[]>(raw) ?? [];
                     foreach (var d in loaded)
                     {
                         devices[d.DeviceId] = d;
@@ -325,7 +325,7 @@ public sealed class DeviceRegistry
             var envelope = new RegistryFileEnvelope(
                 devices.Values.ToArray(),
                 revokedTombstones.ToArray());
-            File.WriteAllText(tmp, JsonSerializer.Serialize(envelope, Message.Json));
+            File.WriteAllText(tmp, WireJson.String(envelope));
             File.Move(tmp, full, overwrite: true);
         }
         catch

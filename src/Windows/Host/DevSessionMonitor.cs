@@ -5,9 +5,9 @@ namespace BackThread.Host;
 
 public sealed record DevMonitorConfig
 {
-    public bool Enabled { get; init; }
-    public string OllamaEndpoint { get; init; } = "http://127.0.0.1:11434";
-    public string[] WatchProcesses { get; init; } = ["ollama", "claude", "codex", "dotnet", "cargo", "zig"];
+    public bool Enabled { get; set; }
+    public string OllamaEndpoint { get; set; } = "http://127.0.0.1:11434";
+    public string[] WatchProcesses { get; set; } = ["ollama", "claude", "codex", "dotnet", "cargo", "zig"];
 }
 
 public sealed record DevSessionSnapshot(

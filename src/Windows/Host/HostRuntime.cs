@@ -10,7 +10,6 @@ using BackThread.Host.StreamDeck;
 using BackThread.Media;
 using BackThread.Transport;
 using BackThread.Worker;
-using NAudio.CoreAudioApi;
 
 namespace BackThread.Host;
 
@@ -19,6 +18,7 @@ public sealed record ClientViewportState(string Tab = "now", bool Awake = true, 
 public sealed class HostRuntime : IDisposable
 {
     private readonly HostConfig config;
+    private readonly string appDataRoot;
     private readonly byte[] key;
     private readonly MediaSessions media = new();
     private readonly EventRouter events = new();
@@ -87,7 +87,8 @@ public sealed class HostRuntime : IDisposable
         IPerAppAudioMixer? audioMixer = null,
         IGpuMonitor? gpuMonitor = null,
         ProcessMonitorService? processMonitor = null,
-        DeviceRegistry? deviceRegistry = null)
+        DeviceRegistry? deviceRegistry = null,
+        string? dataDirectory = null)
     {
         this.config = config;
         this.endpointAudio = audioController ?? new WindowsEndpointAudio();
@@ -103,7 +104,7 @@ public sealed class HostRuntime : IDisposable
         key = Authentication.LoadKey(config.KeyFile);
         events.HideSensitive = config.HideSensitive;
 
-        string appDataRoot = Path.Combine(
+        appDataRoot = dataDirectory ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "BackThread");
 
@@ -170,13 +171,11 @@ public sealed class HostRuntime : IDisposable
         {
             try
             {
-                await conn.RequestAsync(LogicalChannel.Control, "audio.volume", new
-                {
-                    value = targetGain,
-                    muted = decision.Muted,
-                    revision = decision.Revision,
-                    origin = "pc"
-                }, CancellationToken.None).ConfigureAwait(false);
+                await conn.RequestAsync(LogicalChannel.Control, "audio.volume", global::BackThread.Transport.WireJson.Object(
+                    ("value", targetGain),
+                    ("muted", decision.Muted),
+                    ("revision", decision.Revision),
+                    ("origin", "pc")), CancellationToken.None).ConfigureAwait(false);
                 await PushAudioControlStateAsync(conn, CancellationToken.None).ConfigureAwait(false);
             }
             catch { }
@@ -207,23 +206,21 @@ public sealed class HostRuntime : IDisposable
         get
         {
             var route = ActiveRoute.Snapshot;
-            return new
-            {
-                enabled = lanServer is not null,
-                configuredEnabled = config.Lan.Enabled || config.Transport == "wifi",
-                port = lanServer?.Port ?? config.Lan.Port,
-                pcId = lanServer?.PcId,
-                fingerprint = lanServer?.Fingerprint,
-                checkCode = lanServer?.HumanCheckCode,
-                mdnsActive = mdns is not null,
-                hosts = LanNetworkDiscovery.GetReachableAddresses(),
-                activeRoute = route.Route.ToString(),
-                remoteAddress = route.RemoteAddress,
-                rttMilliseconds = route.RttMilliseconds,
-                failoverCount = route.FailoverCount,
-                audioPacketMs = route.AudioProfile.PacketMs,
-                pairedDevicesCount = Devices.List().Count(d => !d.Revoked)
-            };
+            return global::BackThread.Transport.WireJson.Object(
+                ("enabled", lanServer is not null),
+                ("configuredEnabled", config.Lan.Enabled || config.Transport == "wifi"),
+                ("port", lanServer?.Port ?? config.Lan.Port),
+                ("pcId", lanServer?.PcId),
+                ("fingerprint", lanServer?.Fingerprint),
+                ("checkCode", lanServer?.HumanCheckCode),
+                ("mdnsActive", mdns is not null),
+                ("hosts", LanNetworkDiscovery.GetReachableAddresses()),
+                ("activeRoute", route.Route.ToString()),
+                ("remoteAddress", route.RemoteAddress),
+                ("rttMilliseconds", route.RttMilliseconds),
+                ("failoverCount", route.FailoverCount),
+                ("audioPacketMs", route.AudioProfile.PacketMs),
+                ("pairedDevicesCount", Devices.List().Count(d => !d.Revoked)));
         }
     }
 
@@ -238,58 +235,56 @@ public sealed class HostRuntime : IDisposable
             var activeDev = ActiveDevice;
             var offloadSnap = Offload.Snapshot(config.Offload, PowerProfile, activeDev);
             lock (stateGate)
-                return new
-                {
-                    state,
-                    lastError,
-                    audioError,
-                    transport = config.Transport,
-                    activeRoute = route.Route.ToString(),
-                    remoteAddress = route.RemoteAddress,
-                    rttMilliseconds = route.RttMilliseconds,
-                    failoverCount = route.FailoverCount,
-                    audioPacketMs = audio?.ActivePacketMs ?? route.AudioProfile.PacketMs,
-                    audioSilenceSleep = audio?.IsInSilenceSleep ?? false,
-                    powerProfile = powerProfile.ToString(),
-                    viewportTab = viewport.Tab,
-                    lanEnabled = lanServer is not null,
-                    lanPort = lanServer?.Port ?? config.Lan.Port,
-                    lanCheckCode = lanServer?.HumanCheckCode,
-                    simulated = config.Transport == "localhost",
-                    device = audio?.DeviceName ?? ac.DeviceName,
-                    activeDevice = activeDev,
-                    captureError = audio?.LastError,
-                    captureSignalStatus = ac.CaptureSignalStatus,
-                    audioOutputMode = ac.Mode.ToString(),
-                    pcVolumeScalar = ac.PcVolumeScalar,
-                    pcMuted = ac.PcMuted,
-                    phoneAppGain = ac.PhoneAppGain,
-                    phonePlayerVolume = ac.PhonePlayerVolume,
-                    audioFrames = audio?.FramesSent ?? 0,
-                    captureBufferedBytes = audio?.Ring.Count ?? 0,
-                    captureDroppedBytes = audio?.Ring.DroppedBytes ?? 0,
-                    captureSilenceBytes = audio?.Ring.SilenceBytes ?? 0,
-                    audioDroppedFrames = connection?.DroppedAudio ?? 0,
-                    audioWriteMaximumMilliseconds = connection?.AudioWriteMaximumMilliseconds ?? 0,
-                    audioSlowWrites = connection?.AudioSlowWrites ?? 0,
-                    audioQueueMaximumMilliseconds = connection?.AudioQueueMaximumMilliseconds ?? 0,
-                    audioQueueResidenceMaximumMilliseconds = connection?.AudioQueueResidenceMaximumMilliseconds ?? 0,
-                    audioPacingMaximumLatenessMilliseconds = audio?.PacingMaximumLatenessMilliseconds ?? 0,
-                    audioPacingLateFrames = audio?.PacingLateFrames ?? 0,
-                    audioPacingResets = audio?.PacingResets ?? 0,
-                    deviceHasInternet = config.DeviceHasInternet,
-                    mediaOwner = m.Owner.ToString(),
-                    playbackMode = m.Mode.ToString(),
-                    handoffStage = m.Stage.ToString(),
-                    shouldStreamLivePcm = m.ShouldStreamLivePcm,
-                    spotifyConnected = Spotify.IsAuthenticated,
-                    notificationAccess = collector.GetAccessStatus(),
-                    offload = offloadSnap,
-                    rulesActive = Rules.ActiveRuleIds,
-                    rulesPausedUntilUnixMs = Rules.PausedUntilUnixMs,
-                    chargeGuard = ChargeGuard.GetStatus(config.ChargeGuard),
-                    telemetry = tel
-                };
+                return global::BackThread.Transport.WireJson.Object(
+                    ("state", state),
+                    ("lastError", lastError),
+                    ("audioError", audioError),
+                    ("transport", config.Transport),
+                    ("activeRoute", route.Route.ToString()),
+                    ("remoteAddress", route.RemoteAddress),
+                    ("rttMilliseconds", route.RttMilliseconds),
+                    ("failoverCount", route.FailoverCount),
+                    ("audioPacketMs", audio?.ActivePacketMs ?? route.AudioProfile.PacketMs),
+                    ("audioSilenceSleep", audio?.IsInSilenceSleep ?? false),
+                    ("powerProfile", powerProfile.ToString()),
+                    ("viewportTab", viewport.Tab),
+                    ("lanEnabled", lanServer is not null),
+                    ("lanPort", lanServer?.Port ?? config.Lan.Port),
+                    ("lanCheckCode", lanServer?.HumanCheckCode),
+                    ("simulated", config.Transport == "localhost"),
+                    ("device", audio?.DeviceName ?? ac.DeviceName),
+                    ("activeDevice", activeDev),
+                    ("captureError", audio?.LastError),
+                    ("captureSignalStatus", ac.CaptureSignalStatus),
+                    ("audioOutputMode", ac.Mode.ToString()),
+                    ("pcVolumeScalar", ac.PcVolumeScalar),
+                    ("pcMuted", ac.PcMuted),
+                    ("phoneAppGain", ac.PhoneAppGain),
+                    ("phonePlayerVolume", ac.PhonePlayerVolume),
+                    ("audioFrames", audio?.FramesSent ?? 0),
+                    ("captureBufferedBytes", audio?.Ring.Count ?? 0),
+                    ("captureDroppedBytes", audio?.Ring.DroppedBytes ?? 0),
+                    ("captureSilenceBytes", audio?.Ring.SilenceBytes ?? 0),
+                    ("audioDroppedFrames", connection?.DroppedAudio ?? 0),
+                    ("audioWriteMaximumMilliseconds", connection?.AudioWriteMaximumMilliseconds ?? 0),
+                    ("audioSlowWrites", connection?.AudioSlowWrites ?? 0),
+                    ("audioQueueMaximumMilliseconds", connection?.AudioQueueMaximumMilliseconds ?? 0),
+                    ("audioQueueResidenceMaximumMilliseconds", connection?.AudioQueueResidenceMaximumMilliseconds ?? 0),
+                    ("audioPacingMaximumLatenessMilliseconds", audio?.PacingMaximumLatenessMilliseconds ?? 0),
+                    ("audioPacingLateFrames", audio?.PacingLateFrames ?? 0),
+                    ("audioPacingResets", audio?.PacingResets ?? 0),
+                    ("deviceHasInternet", config.DeviceHasInternet),
+                    ("mediaOwner", m.Owner.ToString()),
+                    ("playbackMode", m.Mode.ToString()),
+                    ("handoffStage", m.Stage.ToString()),
+                    ("shouldStreamLivePcm", m.ShouldStreamLivePcm),
+                    ("spotifyConnected", Spotify.IsAuthenticated),
+                    ("notificationAccess", collector.GetAccessStatus()),
+                    ("offload", offloadSnap),
+                    ("rulesActive", Rules.ActiveRuleIds),
+                    ("rulesPausedUntilUnixMs", Rules.PausedUntilUnixMs),
+                    ("chargeGuard", ChargeGuard.GetStatus(config.ChargeGuard)),
+                    ("telemetry", tel));
         }
     }
 
@@ -368,7 +363,7 @@ public sealed class HostRuntime : IDisposable
     public IReadOnlyList<ProcessSummary> SampleProcesses(int limit = 10) => processMonitor.SampleTop(limit);
     public Task<DevSessionSnapshot> SampleDevSessionsAsync(CancellationToken ct) => DevMonitor.SampleAsync(config.DevMonitor, ct);
     public ChargeGuardStatus GetChargeGuardStatus() => ChargeGuard.GetStatus(config.ChargeGuard);
-    public object GetRulesStatus() => new { configured = config.Rules.Length, active = Rules.ActiveRuleIds, pausedUntilUnixMs = Rules.PausedUntilUnixMs };
+    public object GetRulesStatus() => global::BackThread.Transport.WireJson.Object(("configured", config.Rules.Length), ("active", Rules.ActiveRuleIds), ("pausedUntilUnixMs", Rules.PausedUntilUnixMs));
     public void PauseRules(int minutes) => Rules.Pause(minutes);
     public Task<FeedProxyResult> FetchSafeFeedAsync(string? url, CancellationToken ct) => SafeFeedProxy.FetchAsync(url, config.FeedProxy, ct);
 
@@ -448,9 +443,6 @@ public sealed class HostRuntime : IDisposable
     private void EnsureLanServerStarted()
     {
         if (lanServer is not null) return;
-        string appDataRoot = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "BackThread");
         string certPath = config.Lan.CertificatePath ?? Path.Combine(appDataRoot, "lan-tls.pfx");
         lanCert ??= LanCertificateStore.LoadOrCreate(certPath, Environment.MachineName);
 
@@ -487,8 +479,12 @@ public sealed class HostRuntime : IDisposable
             RunCommandWorkerAsync(queue.Reader, ct)
         };
 
+#if BACKTHREAD_LEGACY_HTTP
         LocalApi? api = config.EnableHttpApi ? new LocalApi(this, config.ApiPort, key) : null;
         Task apiTask = api is not null ? api.RunAsync(ct) : Task.Delay(Timeout.Infinite, ct);
+#else
+        Task apiTask = Task.Delay(Timeout.Infinite, ct);
+#endif
         int attempt = 0;
 
         try
@@ -594,18 +590,16 @@ public sealed class HostRuntime : IDisposable
                         Task? heartbeat = null, mediaLoop = null, audioLoop = null, notificationLoop = null, telemetryLoop = null, usbPreempt = null;
                         try
                         {
-                            var hello = await c.RequestAsync(LogicalChannel.Control, "hello", new
-                            {
-                                host = "BackThread.Host",
-                                protocol = 2,
-                                route = routeKind.ToString(),
-                                capabilities = new[]
+                            var hello = await c.RequestAsync(LogicalChannel.Control, "hello", global::BackThread.Transport.WireJson.Object(
+                                ("host", "BackThread.Host"),
+                                ("protocol", 2),
+                                ("route", routeKind.ToString()),
+                                ("capabilities", new[]
                                 {
                                     "hybrid-media", "buffered-media", "top-bar-notifications",
                                     "telemetry", "audio-modes", "sync",
                                     "wifi-tls", "adaptive-audio", "per-app-mixer", "gpu-monitor", "offload-v2", "rules"
-                                }
-                            }, session.Token);
+                                })), session.Token);
 
                             Devices.UpdateFromHello(deviceId, deviceName, routeKind, hello.Body);
 
@@ -614,7 +608,7 @@ public sealed class HostRuntime : IDisposable
                             Log?.Invoke($"Agent capabilities ({routeKind}): " + hello.Body.GetRawText());
                             attempt = 0;
 
-                            await c.RequestAsync(LogicalChannel.Control, "action.registry", new { actions = config.Actions.Select(a => new { a.Id, a.Title }) }, session.Token);
+                            await c.RequestAsync(LogicalChannel.Control, "action.registry", global::BackThread.Transport.WireJson.Object(("actions", config.Actions.Select(a => global::BackThread.Transport.WireJson.Object(("Id", a.Id), ("Title", a.Title))))), session.Token);
                             await PushDeckSnapshotToPhoneAsync(session.Token);
 
                             // 1-tap automatic Wi-Fi credential provisioning over trusted USB so unplugging fails over seamlessly!
@@ -695,7 +689,9 @@ public sealed class HostRuntime : IDisposable
             try { await Task.WhenAll(commandWorkers); } catch { }
             commandQueue = null;
             SafeRestorePcMute();
+#if BACKTHREAD_LEGACY_HTTP
             api?.Stop();
+#endif
             try { await apiTask; } catch (Exception) when (ct.IsCancellationRequested) { }
             if (mdns is not null) { await mdns.DisposeAsync(); mdns = null; }
             if (lanServer is not null) { await lanServer.DisposeAsync(); lanServer = null; }
@@ -811,7 +807,7 @@ public sealed class HostRuntime : IDisposable
         try
         {
             var syncReply = await c.RequestAsync(LogicalChannel.Media, "media.sync", Router.BuildHostSyncPayload(), ct, TimeSpan.FromSeconds(5));
-            var agentSync = syncReply.Body.Deserialize<AgentMediaSync>(Message.Json);
+            var agentSync = WireJson.Read<AgentMediaSync>(syncReply.Body);
             if (agentSync != null) Router.ApplyAgentSync(agentSync);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -838,12 +834,12 @@ public sealed class HostRuntime : IDisposable
                 float currentGain;
                 lock (stateGate) currentGain = phoneAppGain;
                 if (route is TransportRouteKind.Usb or TransportRouteKind.WifiLan or TransportRouteKind.Tailscale)
-                    await c.RequestAsync(LogicalChannel.Control, "audio.volume", new { value = currentGain }, slice.Token);
+                    await c.RequestAsync(LogicalChannel.Control, "audio.volume", global::BackThread.Transport.WireJson.Object(("value", currentGain)), slice.Token);
                 await audio.RunAsync(c, config.FixtureAudio, slice.Token, audioProfile: profile, enableSilenceSleep: !config.FixtureAudio);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested && !Router.ShouldStreamLivePcm)
             {
-                try { await c.RequestAsync(LogicalChannel.Control, "audio.stop", new { }, ct, TimeSpan.FromSeconds(3)); } catch { }
+                try { await c.RequestAsync(LogicalChannel.Control, "audio.stop", global::BackThread.Transport.WireJson.Object(), ct, TimeSpan.FromSeconds(3)); } catch { }
             }
             catch (Exception ex) when (!ct.IsCancellationRequested && (ex is IOException or OperationCanceledException))
             {
@@ -864,7 +860,7 @@ public sealed class HostRuntime : IDisposable
         {
             await Task.Delay(3000, ct);
             long started = Stopwatch.GetTimestamp();
-            await c.RequestAsync(LogicalChannel.Control, "ping", new { }, ct, TimeSpan.FromSeconds(5));
+            await c.RequestAsync(LogicalChannel.Control, "ping", global::BackThread.Transport.WireJson.Object(), ct, TimeSpan.FromSeconds(5));
             ActiveRoute.RecordRtt(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
     }
@@ -914,11 +910,9 @@ public sealed class HostRuntime : IDisposable
                 {
                     try
                     {
-                        await c.SendAsync(LogicalChannel.Control, Message.Create("offload.pip.suggest", new
-                        {
-                            cpuPercent = snap.CpuUsagePercent,
-                            reason = "Sustained high PC CPU while playing video — tap to hand off video to iPhone"
-                        }), ct);
+                        await c.SendAsync(LogicalChannel.Control, Message.Create("offload.pip.suggest", global::BackThread.Transport.WireJson.Object(
+                            ("cpuPercent", snap.CpuUsagePercent),
+                            ("reason", "Sustained high PC CPU while playing video — tap to hand off video to iPhone"))), ct);
                     }
                     catch { }
                 }
@@ -1020,14 +1014,12 @@ public sealed class HostRuntime : IDisposable
                         lastSnapState = snap?.State;
                         lastSnapPosSec = posSec;
 
-                        await c.SendAsync(LogicalChannel.Media, Message.Create("media.state", new
-                        {
-                            owner = current.Owner.ToString(),
-                            mode = current.Mode.ToString(),
-                            generation = current.Generation,
-                            provider = current.Provider,
-                            session = snap
-                        }), ct);
+                        await c.SendAsync(LogicalChannel.Media, Message.Create("media.state", global::BackThread.Transport.WireJson.Object(
+                            ("owner", current.Owner.ToString()),
+                            ("mode", current.Mode.ToString()),
+                            ("generation", current.Generation),
+                            ("provider", current.Provider),
+                            ("session", snap))), ct);
                     }
                 }
             }
@@ -1062,7 +1054,7 @@ public sealed class HostRuntime : IDisposable
             string error = m.Body.TryGetProperty("error", out var value) ? value.GetString() ?? "Receiver audio failed" : "Receiver audio failed";
             lock (stateGate) audioError = error; Log?.Invoke("Audio receiver: " + error); return;
         }
-        if (m.Type == "job.progress") { var s = m.Body.Deserialize<JobState>(Message.Json); if (s != null) JobProgress?.Invoke(s); return; }
+        if (m.Type == "job.progress") { var s = WireJson.Read<JobState>(m.Body); if (s != null) JobProgress?.Invoke(s); return; }
 
         if (m.Type == "client.viewport")
         {
@@ -1094,7 +1086,7 @@ public sealed class HostRuntime : IDisposable
                 {
                     var sessions = ListPerAppAudio();
                     if (conn != null && !string.IsNullOrEmpty(m.Id))
-                        await conn.SendAsync(f.Channel, Message.Create("ok", new { sessions }, replyTo: m.Id), ct);
+                        await conn.SendAsync(f.Channel, Message.Create("ok", global::BackThread.Transport.WireJson.Object(("sessions", sessions)), replyTo: m.Id), ct);
                 }
                 catch { }
             });
@@ -1115,7 +1107,7 @@ public sealed class HostRuntime : IDisposable
                     if (conn != null && !string.IsNullOrEmpty(m.Id))
                     {
                         if (updated is not null) await conn.SendAsync(f.Channel, Message.Create("ok", updated, replyTo: m.Id), ct);
-                        else await conn.SendAsync(f.Channel, Message.Create("error", new { error = "Audio session not found" }, replyTo: m.Id), ct);
+                        else await conn.SendAsync(f.Channel, Message.Create("error", global::BackThread.Transport.WireJson.Object(("error", "Audio session not found")), replyTo: m.Id), ct);
                     }
                 }
                 catch { }
@@ -1132,7 +1124,7 @@ public sealed class HostRuntime : IDisposable
                 {
                     var gpus = SampleGpu();
                     if (conn != null && !string.IsNullOrEmpty(m.Id))
-                        await conn.SendAsync(f.Channel, Message.Create("ok", new { gpus }, replyTo: m.Id), ct);
+                        await conn.SendAsync(f.Channel, Message.Create("ok", global::BackThread.Transport.WireJson.Object(("gpus", gpus)), replyTo: m.Id), ct);
                 }
                 catch { }
             });
@@ -1149,7 +1141,7 @@ public sealed class HostRuntime : IDisposable
                 {
                     var procs = SampleProcesses(limit);
                     if (conn != null && !string.IsNullOrEmpty(m.Id))
-                        await conn.SendAsync(f.Channel, Message.Create("ok", new { processes = procs }, replyTo: m.Id), ct);
+                        await conn.SendAsync(f.Channel, Message.Create("ok", global::BackThread.Transport.WireJson.Object(("processes", procs)), replyTo: m.Id), ct);
                 }
                 catch { }
             });
@@ -1184,9 +1176,9 @@ public sealed class HostRuntime : IDisposable
                     if (conn != null && !string.IsNullOrEmpty(m.Id))
                     {
                         if (res.Error is null)
-                            await conn.SendAsync(f.Channel, Message.Create("ok", new { status = res.StatusCode, contentType = res.ContentType, bodyBase64 = Convert.ToBase64String(res.Body) }, replyTo: m.Id), ct);
+                            await conn.SendAsync(f.Channel, Message.Create("ok", global::BackThread.Transport.WireJson.Object(("status", res.StatusCode), ("contentType", res.ContentType), ("bodyBase64", Convert.ToBase64String(res.Body))), replyTo: m.Id), ct);
                         else
-                            await conn.SendAsync(f.Channel, Message.Create("error", new { status = res.StatusCode, error = res.Error }, replyTo: m.Id), ct);
+                            await conn.SendAsync(f.Channel, Message.Create("error", global::BackThread.Transport.WireJson.Object(("status", res.StatusCode), ("error", res.Error)), replyTo: m.Id), ct);
                     }
                 }
                 catch { }
@@ -1206,7 +1198,7 @@ public sealed class HostRuntime : IDisposable
 
         if (m.Type == "media.handoff.status")
         {
-            var update = m.Body.Deserialize<HandoffStatusUpdate>(Message.Json);
+            var update = WireJson.Read<HandoffStatusUpdate>(m.Body);
             if (update != null) DispatchBounded(async () => { try { await Router.ProcessHandoffStatusAsync(update, ct); } catch { } });
             return;
         }
@@ -1238,7 +1230,7 @@ public sealed class HostRuntime : IDisposable
                     int len = m.Body.TryGetProperty("length", out var l) ? l.GetInt32() : BufferedMediaSource.MaxChunkBytes;
                     var res = await Router.ServeBufferedChunkAsync(streamId, gen, offset, len, conn, ct);
                     if (!string.IsNullOrEmpty(m.Id))
-                        await conn.SendAsync(f.Channel, Message.Create(res.Found ? "ok" : "error", res.Found ? res : new { error = res.Error }, replyTo: m.Id), ct);
+                        await conn.SendAsync(f.Channel, Message.Create(res.Found ? "ok" : "error", res.Found ? res : global::BackThread.Transport.WireJson.Object(("error", res.Error)), replyTo: m.Id), ct);
                 }
                 catch { }
                 finally { bufferedRequests.Release(); }
@@ -1292,7 +1284,7 @@ public sealed class HostRuntime : IDisposable
                     if (!Enum.TryParse<AudioOutputMode>(modeRaw, true, out var parsed) || !Enum.IsDefined(parsed))
                     {
                         if (conn != null && !string.IsNullOrEmpty(m.Id))
-                            await conn.SendAsync(f.Channel, Message.Create("error", new { error = "Invalid audio output mode" }, replyTo: m.Id), ct);
+                            await conn.SendAsync(f.Channel, Message.Create("error", global::BackThread.Transport.WireJson.Object(("error", "Invalid audio output mode")), replyTo: m.Id), ct);
                         return;
                     }
                     var ac = await SetAudioOutputModeAsync(parsed, ct);
@@ -1318,7 +1310,7 @@ public sealed class HostRuntime : IDisposable
                     if (!float.IsFinite(val) || val is < 0f or > 1f)
                     {
                         if (conn != null && !string.IsNullOrEmpty(m.Id))
-                            await conn.SendAsync(f.Channel, Message.Create("error", new { error = "Volume must be between 0 and 1" }, replyTo: m.Id), ct);
+                            await conn.SendAsync(f.Channel, Message.Create("error", global::BackThread.Transport.WireJson.Object(("error", "Volume must be between 0 and 1")), replyTo: m.Id), ct);
                         return;
                     }
                     if (string.Equals(origin, "phone", StringComparison.OrdinalIgnoreCase))
@@ -1345,7 +1337,7 @@ public sealed class HostRuntime : IDisposable
                 catch (Exception ex)
                 {
                     if (conn != null && !string.IsNullOrEmpty(m.Id))
-                        try { await conn.SendAsync(f.Channel, Message.Create("error", new { error = ex.Message }, replyTo: m.Id), ct); } catch { }
+                        try { await conn.SendAsync(f.Channel, Message.Create("error", global::BackThread.Transport.WireJson.Object(("error", ex.Message)), replyTo: m.Id), ct); } catch { }
                 }
             });
             return;
@@ -1384,7 +1376,7 @@ public sealed class HostRuntime : IDisposable
             if (string.IsNullOrWhiteSpace(tileId))
             {
                 if (conn != null && !string.IsNullOrEmpty(m.Id))
-                    await conn.SendAsync(f.Channel, Message.Create("error", new { error = "tileId is required" }, replyTo: m.Id), ct);
+                    await conn.SendAsync(f.Channel, Message.Create("error", global::BackThread.Transport.WireJson.Object(("error", "tileId is required")), replyTo: m.Id), ct);
                 return;
             }
             var exec = await StreamDeck.ExecuteTileAsync(tileId, this, OnOpenDashboardPageRequested, ct).ConfigureAwait(false);
@@ -1395,7 +1387,7 @@ public sealed class HostRuntime : IDisposable
 
         if (m.Type is not ("media.command" or "action.invoke")) return;
         // Dispatch without blocking the protocol reader, since actions can issue agent requests.
-        if (!await actions.WaitAsync(0, ct)) { await connection!.SendAsync(f.Channel, Message.Create("error", new { error = "An action is already running" }, replyTo: m.Id), ct); return; }
+        if (!await actions.WaitAsync(0, ct)) { await connection!.SendAsync(f.Channel, Message.Create("error", global::BackThread.Transport.WireJson.Object(("error", "An action is already running")), replyTo: m.Id), ct); return; }
         DispatchBounded(ExecuteAndReplyAsync);
         async Task ExecuteAndReplyAsync()
         {
@@ -1409,7 +1401,7 @@ public sealed class HostRuntime : IDisposable
                     double sec = m.Body.TryGetProperty("seconds", out var s) ? s.GetDouble() : 0;
                     string? src = m.Body.TryGetProperty("source", out var sr) ? sr.GetString() : null;
                     bool success = await ExecuteCommandDirectAsync(cmd, sec, src, ct);
-                    result = new { success };
+                    result = global::BackThread.Transport.WireJson.Object(("success", success));
                 }
                 else
                 {
@@ -1417,7 +1409,7 @@ public sealed class HostRuntime : IDisposable
                 }
                 if (c != null) await c.SendAsync(f.Channel, Message.Create("ok", result, replyTo: m.Id), ct);
             }
-            catch (Exception ex) { if (c != null) try { await c.SendAsync(f.Channel, Message.Create("error", new { error = ex.Message }, replyTo: m.Id), ct); } catch (Exception) when (ct.IsCancellationRequested) { } }
+            catch (Exception ex) { if (c != null) try { await c.SendAsync(f.Channel, Message.Create("error", global::BackThread.Transport.WireJson.Object(("error", ex.Message)), replyTo: m.Id), ct); } catch (Exception) when (ct.IsCancellationRequested) { } }
             finally { actions.Release(); }
         }
     }
@@ -1466,7 +1458,7 @@ public sealed class HostRuntime : IDisposable
         var action = config.Actions.SingleOrDefault(a => a.Id == id) ?? throw new UnauthorizedAccessException("Action is not in the local allowlist");
         switch (action.Kind)
         {
-            case "media.toggle": return new { success = await media.CommandAsync("toggle") };
+            case "media.toggle": return global::BackThread.Transport.WireJson.Object(("success", await media.CommandAsync("toggle")));
             case "microphone.toggleMute":
                 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Microphone mute requires Windows");
                 return ToggleWindowsMicrophoneMute();
@@ -1477,7 +1469,7 @@ public sealed class HostRuntime : IDisposable
                 using (var process = Process.Start(start))
                 {
                     WindowsJobObject.Track(process);
-                    return new { launched = process != null };
+                    return global::BackThread.Transport.WireJson.Object(("launched", process != null));
                 }
             default: throw new InvalidDataException("Unsupported action kind");
         }
@@ -1486,15 +1478,12 @@ public sealed class HostRuntime : IDisposable
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static object ToggleWindowsMicrophoneMute()
     {
-        using var enumerator = new MMDeviceEnumerator();
-        using var mic = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
-        mic.AudioEndpointVolume.Mute = !mic.AudioEndpointVolume.Mute;
-        return new { muted = mic.AudioEndpointVolume.Mute };
+        return global::BackThread.Transport.WireJson.Object(("muted", WindowsEndpointAudio.ToggleDefaultMicrophoneMute()));
     }
 
     public async Task<object> PublishAsync(CompanionEvent e, CancellationToken ct)
     {
-        var accepted = events.Accept(e); if (accepted is null) return new { accepted = false };
+        var accepted = events.Accept(e); if (accepted is null) return global::BackThread.Transport.WireJson.Object(("accepted", false));
         var c = connection ?? throw new IOException("Agent is not connected");
         return (await c.RequestAsync(LogicalChannel.Notifications, "event.publish", accepted, ct)).Body;
     }
@@ -1594,14 +1583,14 @@ public sealed class HostRuntime : IDisposable
             {
                 var c = connection;
                 if (c != null)
-                    await c.RequestAsync(LogicalChannel.Control, "audio.volume", new { value = clamped }, ct);
+                    await c.RequestAsync(LogicalChannel.Control, "audio.volume", global::BackThread.Transport.WireJson.Object(("value", clamped)), ct);
                 lock (stateGate) phoneAppGain = clamped;
             }
             else
             {
                 var c = connection;
                 if (c != null)
-                    await c.RequestAsync(LogicalChannel.Media, "media.volume.set", new { value = clamped }, ct);
+                    await c.RequestAsync(LogicalChannel.Media, "media.volume.set", global::BackThread.Transport.WireJson.Object(("value", clamped)), ct);
                 lock (stateGate) phonePlayerVolume = clamped;
             }
 
@@ -1683,11 +1672,9 @@ public sealed class HostRuntime : IDisposable
         int delayMs = (snap.Enabled && peer is not null) ? (int)Math.Round(peer.AppliedAdditionalDelayMs) : 0;
         try
         {
-            await conn.RequestAsync(LogicalChannel.Control, "audio.sync.config", new
-            {
-                enabled = snap.Enabled,
-                additionalDelayMs = delayMs
-            }, ct).ConfigureAwait(false);
+            await conn.RequestAsync(LogicalChannel.Control, "audio.sync.config", global::BackThread.Transport.WireJson.Object(
+                ("enabled", snap.Enabled),
+                ("additionalDelayMs", delayMs)), ct).ConfigureAwait(false);
         }
         catch { }
     }
@@ -1697,7 +1684,7 @@ public sealed class HostRuntime : IDisposable
         try
         {
             if (File.Exists(path))
-                return JsonSerializer.Deserialize<AudioSyncConfig>(File.ReadAllText(path), Message.Json) ?? new AudioSyncConfig();
+                return WireJson.Read<AudioSyncConfig>(File.ReadAllText(path)) ?? new AudioSyncConfig();
         }
         catch { }
         return new AudioSyncConfig();
@@ -1708,7 +1695,7 @@ public sealed class HostRuntime : IDisposable
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, JsonSerializer.Serialize(cfg, Message.Json));
+            File.WriteAllText(path, WireJson.String(cfg));
         }
         catch { }
     }

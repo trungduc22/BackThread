@@ -23,7 +23,7 @@
     <Resource Language="en-US" />
   </Resources>
   <Applications>
-    <Application Id="BackThreadTray" Executable="BackThread.Tray.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application Id="BackThreadTray" Executable="BackThread.Daemon.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="BackThread"
         Description="Windows to iPhone External PiP, Hybrid Media Engine, Audio, and Companion Host"

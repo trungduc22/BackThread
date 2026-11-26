@@ -14,7 +14,7 @@ public sealed record JobSpec(
     string? ExpectedSha256 = null,
     Dictionary<string, string>? Parameters = null);
 
-public sealed record JobState(string JobId, string State, double Progress, object? Result = null, string? Error = null);
+public sealed record JobState(string JobId, string State, double Progress, JsonElement? Result = null, string? Error = null);
 
 public sealed class JobScheduler : IAsyncDisposable
 {
@@ -55,7 +55,7 @@ public sealed class JobScheduler : IAsyncDisposable
         {
             try
             {
-                foreach (var s in JsonSerializer.Deserialize<JobState[]>(File.ReadAllText(journal)) ?? [])
+                foreach (var s in WireJson.Read<JobState[]>(File.ReadAllText(journal)) ?? [])
                     states[s.JobId] = s.State is "queued" or "running" ? s with { State = "interrupted", Error = "Agent restarted; submit a new job ID to retry" } : s;
             }
             catch (JsonException) { File.Move(journal, journal + ".corrupt", true); }
@@ -116,7 +116,7 @@ public sealed class JobScheduler : IAsyncDisposable
 
     private void Persist()
     {
-        File.WriteAllText(journal + ".tmp", JsonSerializer.Serialize(states.Values));
+        File.WriteAllText(journal + ".tmp", WireJson.String(states.Values));
         File.Move(journal + ".tmp", journal, true);
     }
 
@@ -144,7 +144,7 @@ public sealed class JobScheduler : IAsyncDisposable
                     while (MemoryPressure) await Task.Delay(100, linked.Token);
                     linked.Token.ThrowIfCancellationRequested(); Update(new(job.JobId, "running", 0));
                     object result = await ExecuteAsync(job, linked.Token);
-                    Update(new(job.JobId, "completed", 1, result));
+                    Update(new(job.JobId, "completed", 1, WireJson.Element(result)));
                 }
                 catch (OperationCanceledException) { Update(new(job.JobId, "cancelled", 0)); }
                 catch (Exception ex) { Update(new(job.JobId, "failed", 0, Error: ex.Message)); }
@@ -158,8 +158,8 @@ public sealed class JobScheduler : IAsyncDisposable
     {
         if (job.Kind == "diagnostic") return job.Name switch
         {
-            "memory" => new { managedBytes = GC.GetTotalMemory(false), workingSetBytes = Environment.WorkingSet },
-            "version" => new { agent = "BackThread.Simulator", protocol = 2 },
+            "memory" => global::BackThread.Transport.WireJson.Object(("managedBytes", GC.GetTotalMemory(false)), ("workingSetBytes", Environment.WorkingSet)),
+            "version" => global::BackThread.Transport.WireJson.Object(("agent", "BackThread.Simulator"), ("protocol", 2)),
             _ => throw new InvalidDataException("Only memory and version diagnostics are authorized")
         };
 
@@ -167,7 +167,7 @@ public sealed class JobScheduler : IAsyncDisposable
         {
             string feedName = job.Name;
             string url = job.Parameters?.GetValueOrDefault("url") ?? "";
-            return new { feed = feedName, url, polledUtc = DateTimeOffset.UtcNow, simulated = true, status = "ok" };
+            return global::BackThread.Transport.WireJson.Object(("feed", feedName), ("url", url), ("polledUtc", DateTimeOffset.UtcNow), ("simulated", true), ("status", "ok"));
         }
 
         string path = storage.Resolve(job.Name);
@@ -175,7 +175,7 @@ public sealed class JobScheduler : IAsyncDisposable
         {
             var f = new FileInfo(path);
             if (!f.Exists) throw new FileNotFoundException();
-            return new { name = f.Name, size = f.Length, modifiedUtc = f.LastWriteTimeUtc };
+            return global::BackThread.Transport.WireJson.Object(("name", f.Name), ("size", f.Length), ("modifiedUtc", f.LastWriteTimeUtc));
         }
 
         if (job.Kind == "compress")
@@ -191,16 +191,14 @@ public sealed class JobScheduler : IAsyncDisposable
         {
             var fi = new FileInfo(path);
             if (!fi.Exists) throw new FileNotFoundException();
-            return new
-            {
-                kind = job.Kind,
-                name = fi.Name,
-                bytes = fi.Length,
-                simulated = true,
-                text = job.Kind is "ocr.extract" or "pdf.extract" or "speech.transcribe"
+            return global::BackThread.Transport.WireJson.Object(
+                ("kind", job.Kind),
+                ("name", fi.Name),
+                ("bytes", fi.Length),
+                ("simulated", true),
+                ("text", job.Kind is "ocr.extract" or "pdf.extract" or "speech.transcribe"
                     ? $"[simulated {job.Kind} for {fi.Name} ({fi.Length} bytes)]"
-                    : null
-            };
+                    : null));
         }
 
         await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 32768, true);
@@ -221,10 +219,10 @@ public sealed class JobScheduler : IAsyncDisposable
             if (progress - lastProgress >= .1) { Update(new(job.JobId, "running", progress)); lastProgress = progress; }
             await Task.Yield();
         }
-        if (job.Kind == "text") return new { bytes = processed, lines = lines + (last is >= 0 and not 10 ? 1 : 0), words };
+        if (job.Kind == "text") return global::BackThread.Transport.WireJson.Object(("bytes", processed), ("lines", lines + (last is >= 0 and not 10 ? 1 : 0)), ("words", words));
         string sha = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
         if (job.Kind == "verify" && !sha.Equals(job.ExpectedSha256, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Integrity verification failed");
-        return new { sha256 = sha, bytes = processed, verified = job.Kind == "verify" };
+        return global::BackThread.Transport.WireJson.Object(("sha256", sha), ("bytes", processed), ("verified", job.Kind == "verify"));
     }
 
     private async Task<object> ExecuteCompressAsync(JobSpec job, string inputPath, CancellationToken ct)
@@ -260,7 +258,7 @@ public sealed class JobScheduler : IAsyncDisposable
         output.Close();
         File.Move(outputPath + ".tmp", outputPath, overwrite: true);
         double ratio = inputBytes > 0 ? Math.Round((double)outputBytes / inputBytes, 4) : 1.0;
-        return new { outputName, algorithm, inputBytes, outputBytes, ratio };
+        return global::BackThread.Transport.WireJson.Object(("outputName", outputName), ("algorithm", algorithm), ("inputBytes", inputBytes), ("outputBytes", outputBytes), ("ratio", ratio));
     }
 
     private async Task<object> ExecuteDecompressAsync(JobSpec job, string inputPath, CancellationToken ct)
@@ -294,7 +292,7 @@ public sealed class JobScheduler : IAsyncDisposable
         long inputBytes = input.Length;
         output.Close();
         File.Move(outputPath + ".tmp", outputPath, overwrite: true);
-        return new { outputName, algorithm, inputBytes, outputBytes = totalOut };
+        return global::BackThread.Transport.WireJson.Object(("outputName", outputName), ("algorithm", algorithm), ("inputBytes", inputBytes), ("outputBytes", totalOut));
     }
 
     private async Task<object> ExecuteLogScanAsync(JobSpec job, string inputPath, CancellationToken ct)
@@ -317,7 +315,7 @@ public sealed class JobScheduler : IAsyncDisposable
                     samples.Add(line.Length > 240 ? line[..240] : line);
             }
         }
-        return new { pattern, totalLines, matchedLines, samples };
+        return global::BackThread.Transport.WireJson.Object(("pattern", pattern), ("totalLines", totalLines), ("matchedLines", matchedLines), ("samples", samples));
     }
 
     public async ValueTask DisposeAsync()

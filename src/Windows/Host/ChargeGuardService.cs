@@ -6,18 +6,18 @@ namespace BackThread.Host;
 
 public sealed record ChargeGuardConfig
 {
-    public bool Enabled { get; init; }
-    public int MinPercent { get; init; } = 50;
-    public int MaxPercent { get; init; } = 80;
+    public bool Enabled { get; set; }
+    public int MinPercent { get; set; } = 50;
+    public int MaxPercent { get; set; } = 80;
     /// <summary>ha | webhook | action</summary>
-    public string Method { get; init; } = "webhook";
-    public string? HomeAssistantUrl { get; init; }
-    public string? HomeAssistantToken { get; init; }
-    public string? HomeAssistantEntity { get; init; }
-    public string? WebhookOnUrl { get; init; }
-    public string? WebhookOffUrl { get; init; }
-    public string? OnActionId { get; init; }
-    public string? OffActionId { get; init; }
+    public string Method { get; set; } = "webhook";
+    public string? HomeAssistantUrl { get; set; }
+    public string? HomeAssistantToken { get; set; }
+    public string? HomeAssistantEntity { get; set; }
+    public string? WebhookOnUrl { get; set; }
+    public string? WebhookOffUrl { get; set; }
+    public string? OnActionId { get; set; }
+    public string? OffActionId { get; set; }
 }
 
 public sealed record PhoneBatteryTelemetry(int Level, bool Charging, string? ThermalState, long ReportedAtUnixMs);
@@ -150,7 +150,7 @@ public sealed class ChargeGuardService : IDisposable
                 string endpoint = config.HomeAssistantUrl.TrimEnd('/') + $"/api/services/switch/{service}";
                 using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
                 {
-                    Content = new StringContent(JsonSerializer.Serialize(new { entity_id = config.HomeAssistantEntity }), Encoding.UTF8, "application/json")
+                    Content = new StringContent(global::BackThread.Transport.WireJson.String(global::BackThread.Transport.WireJson.Object(("entity_id", config.HomeAssistantEntity))), Encoding.UTF8, "application/json")
                 };
                 if (!string.IsNullOrWhiteSpace(config.HomeAssistantToken))
                     req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.HomeAssistantToken);

@@ -9,55 +9,55 @@ public sealed record AuthorizedAction(string Id, string Title, string Kind, stri
 
 public sealed record LanConfig
 {
-    public bool Enabled { get; init; } = true;
-    public int Port { get; init; } = 23453;
-    public string BindAddress { get; init; } = "0.0.0.0";
-    public string? CertificatePath { get; init; }
-    public string? DeviceRegistryPath { get; init; }
-    public bool AdvertiseMdns { get; init; } = true;
-    public bool AutoProvisionOverUsb { get; init; } = true;
+    public bool Enabled { get; set; } = true;
+    public int Port { get; set; } = 23453;
+    public string BindAddress { get; set; } = "0.0.0.0";
+    public string? CertificatePath { get; set; }
+    public string? DeviceRegistryPath { get; set; }
+    public bool AdvertiseMdns { get; set; } = true;
+    public bool AutoProvisionOverUsb { get; set; } = true;
 }
 
 public sealed record HostConfig
 {
-    public string KeyFile { get; init; } = "config/session.key";
+    public string KeyFile { get; set; } = "config/session.key";
     /// <summary>auto | usb | wifi | localhost</summary>
-    public string Transport { get; init; } = "auto";
-    public int DevicePort { get; init; } = 23451;
-    public string? DeviceSerial { get; init; }
-    public int ApiPort { get; init; } = 23452;
-    public bool EnableHttpApi { get; init; } = true;
-    public bool EnableHiberDeskBridge { get; init; }
-    public PowerProfile PowerProfile { get; init; } = PowerProfile.Balanced;
-    public LanConfig Lan { get; init; } = new();
-    public OffloadPolicyConfig Offload { get; init; } = new();
-    public AutomationRuleConfig[] Rules { get; init; } = [];
-    public ChargeGuardConfig ChargeGuard { get; init; } = new();
-    public FeedProxyConfig FeedProxy { get; init; } = new();
-    public DevMonitorConfig DevMonitor { get; init; } = new();
-    public bool StreamAudio { get; init; } = true;
-    public AudioOutputMode AudioOutputMode { get; init; } = AudioOutputMode.Both;
-    public float AudioGain { get; init; } = 1;
-    public bool FixtureAudio { get; init; }
-    public bool DeviceHasInternet { get; init; }
-    public bool HideSensitive { get; init; } = true;
-    public bool CollectWindowsNotifications { get; init; }
-    public bool AllowExperimentalYouTubeEmbed { get; init; }
-    public string DefaultQualityCap { get; init; } = "auto";
-    public bool KeepScreenAwakeDuringVideo { get; init; } = true;
-    public bool PauseWindowsOnConfirmedHandoff { get; init; } = true;
-    public bool PauseMediaOnCriticalNotification { get; init; }
-    public string? SpotifyClientId { get; init; }
-    public string SpotifyRedirectUri { get; init; } = "http://127.0.0.1:23452/v1/spotify/callback";
-    public string? SpotifyTokenPath { get; init; }
-    public string[] HighNotificationSources { get; init; } = [];
-    public string[] CriticalNotificationSources { get; init; } = [];
-    public string[] BlockedSources { get; init; } = [];
-    public AuthorizedAction[] Actions { get; init; } = [new("media.toggle", "Play / Pause", "media.toggle")];
+    public string Transport { get; set; } = "auto";
+    public int DevicePort { get; set; } = 23451;
+    public string? DeviceSerial { get; set; }
+    public int ApiPort { get; set; } = 23452;
+    public bool EnableHttpApi { get; set; } = true;
+    public bool EnableHiberDeskBridge { get; set; }
+    public PowerProfile PowerProfile { get; set; } = PowerProfile.Balanced;
+    public LanConfig Lan { get; set; } = new();
+    public OffloadPolicyConfig Offload { get; set; } = new();
+    public AutomationRuleConfig[] Rules { get; set; } = [];
+    public ChargeGuardConfig ChargeGuard { get; set; } = new();
+    public FeedProxyConfig FeedProxy { get; set; } = new();
+    public DevMonitorConfig DevMonitor { get; set; } = new();
+    public bool StreamAudio { get; set; } = true;
+    public AudioOutputMode AudioOutputMode { get; set; } = AudioOutputMode.Both;
+    public float AudioGain { get; set; } = 1;
+    public bool FixtureAudio { get; set; }
+    public bool DeviceHasInternet { get; set; }
+    public bool HideSensitive { get; set; } = true;
+    public bool CollectWindowsNotifications { get; set; }
+    public bool AllowExperimentalYouTubeEmbed { get; set; }
+    public string DefaultQualityCap { get; set; } = "auto";
+    public bool KeepScreenAwakeDuringVideo { get; set; } = true;
+    public bool PauseWindowsOnConfirmedHandoff { get; set; } = true;
+    public bool PauseMediaOnCriticalNotification { get; set; }
+    public string? SpotifyClientId { get; set; }
+    public string SpotifyRedirectUri { get; set; } = "http://127.0.0.1:23452/v1/spotify/callback";
+    public string? SpotifyTokenPath { get; set; }
+    public string[] HighNotificationSources { get; set; } = [];
+    public string[] CriticalNotificationSources { get; set; } = [];
+    public string[] BlockedSources { get; set; } = [];
+    public AuthorizedAction[] Actions { get; set; } = [new("media.toggle", "Play / Pause", "media.toggle")];
 
     public static HostConfig Load(string path)
     {
-        var c = JsonSerializer.Deserialize<HostConfig>(File.ReadAllText(path), Message.Json) ?? throw new InvalidDataException("Invalid configuration");
+        var c = WireJson.Read<HostConfig>(File.ReadAllText(path)) ?? throw new InvalidDataException("Invalid configuration");
         if (c.Transport is not ("auto" or "usb" or "wifi" or "localhost") || c.DevicePort is < 1024 or > 65535 || c.ApiPort is < 1024 or > 65535 || c.ApiPort == c.DevicePort || c.Actions.Length > 32)
             throw new InvalidDataException("Invalid endpoint or actions");
         if (c.Lan.Port is < 1024 or > 65535 || c.Lan.Port == c.ApiPort || c.Lan.Port == c.DevicePort)

@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
-    <PackageReference Include="QRCoder" />
+    <PackageReference Include="Net.Codecrete.QrCodeGenerator" />
     <InternalsVisibleTo Include="BackThread.Tests" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(BackThreadDaemonBuild)' != 'true'">
+    <DefineConstants>$(DefineConstants);BACKTHREAD_LEGACY_JSON</DefineConstants>
+  </PropertyGroup>
 </Project>

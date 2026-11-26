@@ -1,29 +1,30 @@
-using System.Net;
-using System.Net.Sockets;
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using BackThread.Desktop;
 using BackThread.Host;
 using BackThread.Transport;
-using NativeShellKit.Communication.Ipc;
-using NativeShellKit.Security;
+using LopitanCore.Abstractions;
+using LopitanCore.Ipc;
 
 namespace BackThread.Daemon;
 
-/// <summary>
-/// Isolated CI verification of the daemon IPC surface: HMAC handshake, allowlist coverage, real HostRuntime
-/// queries, FORBIDDEN for non-allowlisted operations, UNAUTHORIZED for a wrong key, and signed shutdown.
-/// Uses a temp data root, an explicit random HMAC key (no DPAPI), and a unique pipe name.
-/// </summary>
 public static class SmokeTest
 {
-    public static async Task<int> RunAsync(TextWriter output)
+    public static async Task<int> RunAsync(TextWriter output, bool requireNative = false)
     {
         string root = Path.Combine(Path.GetTempPath(), "backthread-daemon-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
-        var failures = new List<string>();
         try
         {
+            using Process process = Process.GetCurrentProcess();
+            bool coreClr = process.Modules.Cast<ProcessModule>().Any(module =>
+                module.ModuleName.Equals("coreclr.dll", StringComparison.OrdinalIgnoreCase));
+            if (requireNative && (coreClr || RuntimeFeature.IsDynamicCodeSupported))
+                throw new InvalidOperationException("The smoke runner must be published as Native AOT.");
+
             var identity = DaemonContract.CreateIdentity(root);
             string keyPath = Path.Combine(root, "session.key");
             Authentication.CreateKey(keyPath);
@@ -31,109 +32,128 @@ public static class SmokeTest
             {
                 KeyFile = keyPath,
                 Transport = "localhost",
-                DevicePort = FreePort(),
-                ApiPort = FreePort(),
                 EnableHttpApi = false,
                 StreamAudio = false,
                 Lan = new LanConfig
                 {
-                    Port = FreePort(),
-                    BindAddress = "127.0.0.1",
-                    AdvertiseMdns = false,
-                    CertificatePath = Path.Combine(root, "lan-tls.pfx"),
+                    Enabled = false, AdvertiseMdns = false, CertificatePath = Path.Combine(root, "lan-tls.pfx"),
                     DeviceRegistryPath = Path.Combine(root, "devices.json")
                 }
             };
 
-            using var runtime = new HostRuntime(config);
-            byte[] ipcKey = RandomNumberGenerator.GetBytes(32);
-            string pipe = "BackThread_Smoke_" + Guid.NewGuid().ToString("N");
-            bool shutdownRequested = false;
-            var log = new DaemonLog();
-            await using var ipc = new DaemonIpcHost(identity, new IpcAuthManager(identity, ipcKey), runtime, log, () => shutdownRequested = true, pipe);
-            await ipc.StartAsync().ConfigureAwait(false);
+            using var runtime = new HostRuntime(config, dataDirectory: root);
+            byte[] key = RandomNumberGenerator.GetBytes(32);
+            string pipeName = "BackThread_Smoke_" + Guid.NewGuid().ToString("N");
+            var shutdown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var codec = new PooledFrameCodec(128 * 1024);
+            await using var pipe = new DaemonIpcHost(identity, new LopitanWireAuthenticator(key), runtime, new DaemonLog(),
+                () => shutdown.TrySetResult(), pipeName);
+            pipe.Start();
 
-            var clientAuth = new IpcAuthManager(identity, ipcKey);
-            var client = new NamedPipeIpcClient(identity, clientAuth, pipe, 3000);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            var ct = deadline.Token;
+            var trustedAuth = new LopitanWireAuthenticator(key);
+            var client = Client(trustedAuth);
+            var caps = await client.RefreshCapabilitiesAsync(ct: ct);
+            Require(caps.SelectMany(c => c.SupportedTaskTypes).ToHashSet().SetEquals(DaemonOperations.All), "Operation allowlist mismatch.");
+            var health = await client.CheckHealthAsync(ct);
+            Require(health is { IsHealthy: true, ProtocolVersion: "2.0" }, "Protocol v2 health handshake failed.");
 
-            var caps = await client.HandshakeAsync().ConfigureAwait(false);
-            var missing = DaemonOperations.All.Except(caps.SupportedOperations, StringComparer.OrdinalIgnoreCase).ToArray();
-            if (missing.Length > 0)
-                failures.Add("handshake missing operations: " + string.Join(",", missing));
-
-            foreach (string op in new[]
+            foreach (string operation in new[]
             {
                 DaemonOperations.StatusGet, DaemonOperations.LanStatus, DaemonOperations.OffloadStatus,
                 DaemonOperations.RulesStatus, DaemonOperations.ChargeGuardStatus, DaemonOperations.DiagnosticsSnapshot,
-                DaemonOperations.LanDevicesList, DaemonOperations.MediaStatus, DaemonOperations.LogsTail
+                DaemonOperations.LanDevicesList, DaemonOperations.MediaStatus, DaemonOperations.LogsTail,
+                DaemonOperations.AudioState, DaemonOperations.AudioSyncStatus, DaemonOperations.DeckState
             })
             {
-                var resp = await client.SendAsync(op).ConfigureAwait(false);
-                if (resp.Operation != "OK" || !clientAuth.VerifyEnvelope(resp))
-                    failures.Add($"{op} -> {resp.Operation}: {Truncate(resp.PayloadJson)}");
+                var result = await SendAsync(client, operation);
+                Require(result.State == TaskExecutionState.Completed && result.Output?.ContainsKey("json") == true,
+                    $"{operation} failed: {result.ErrorCode} {result.Message}");
             }
 
-            var power = await client.SendAsync(DaemonOperations.PowerProfileSet, "{\"profile\":\"Eco\"}").ConfigureAwait(false);
-            if (power.Operation != "OK" || runtime.PowerProfile != BackThread.Worker.PowerProfile.Eco)
-                failures.Add("power.profile.set Eco failed: " + Truncate(power.PayloadJson));
+            Require((await SendAsync(client, DaemonOperations.PowerProfileSet, """{"profile":"Eco"}""")).State == TaskExecutionState.Completed &&
+                runtime.PowerProfile == BackThread.Worker.PowerProfile.Eco, "Profile update failed.");
+            Require((await SendAsync(client, DaemonOperations.PowerProfileSet, """{"profile":"7"}""")).ErrorCode == "INVALID_REQUEST",
+                "Numeric enum payload was accepted.");
+            Require((await SendAsync(client, DaemonOperations.MediaSubmit, """{"url":"file:///invalid"}""")).State == TaskExecutionState.Failed,
+                "A non-HTTP media URL was accepted.");
+            Require((await SendAsync(client, "unknown.operation")).ErrorCode == EcosystemErrorCodes.CapabilityUnavailable,
+                "An unrecognized operation was accepted.");
+            var wrongKey = Client(new LopitanWireAuthenticator(RandomNumberGenerator.GetBytes(32)));
+            Require((await SendAsync(wrongKey, DaemonOperations.StatusGet)).ErrorCode == EcosystemErrorCodes.Unauthorized,
+                "A wrong-key client passed verification.");
 
-            var invalid = await client.SendAsync(DaemonOperations.PowerProfileSet, "{\"profile\":\"7\"}").ConfigureAwait(false);
-            if (invalid.Operation != "ERROR" || !invalid.PayloadJson.Contains("INVALID_REQUEST", StringComparison.Ordinal))
-                failures.Add("numeric enum payload was not rejected");
-
-            var badUrl = await client.SendAsync(DaemonOperations.MediaSubmit, "{\"url\":\"file:///C:/Windows/win.ini\"}").ConfigureAwait(false);
-            if (badUrl.Operation != "ERROR")
-                failures.Add("file:// media URL was not rejected");
-
-            var forbidden = await client.SendAsync("shell.exec", "{\"cmd\":\"calc\"}").ConfigureAwait(false);
-            if (forbidden.Operation != "ERROR" || !forbidden.PayloadJson.Contains("FORBIDDEN", StringComparison.Ordinal))
-                failures.Add("non-allowlisted operation was not FORBIDDEN");
-
-            var intruder = new NamedPipeIpcClient(identity, new IpcAuthManager(identity, RandomNumberGenerator.GetBytes(32)), pipe, 3000);
-            var unauthorized = await intruder.SendAsync(DaemonOperations.StatusGet).ConfigureAwait(false);
-            if (unauthorized.Operation != "ERROR" || !unauthorized.PayloadJson.Contains("UNAUTHORIZED", StringComparison.Ordinal))
-                failures.Add("wrong-key client was not UNAUTHORIZED");
-
-            var shutdown = await client.SendAsync(DaemonOperations.DaemonShutdown).ConfigureAwait(false);
-            for (int i = 0; i < 40 && !shutdownRequested; i++)
-                await Task.Delay(25).ConfigureAwait(false);
-            if (shutdown.Operation != "OK" || !shutdownRequested)
-                failures.Add("daemon.shutdown did not complete");
-
-            await ipc.StopAsync().ConfigureAwait(false);
-
-            if (failures.Count == 0)
+            try
             {
-                output.WriteLine($"DAEMON_SMOKE_TEST_PASSED ops={caps.SupportedOperations.Length} protocol={caps.ProtocolVersion} pipe={pipe}");
-                return 0;
+                await using var invalidHost = new NamedPipeTaskHost(pipeName + "_guard", new LopitanCore.Engine.LopitanCoordinator(),
+                    currentUserOnly: false);
+                throw new InvalidOperationException("Cross-user host accepted construction without an explicit authenticator.");
             }
-            foreach (string failure in failures)
-                output.WriteLine("FAIL " + failure);
-            return 1;
+            catch (ArgumentException error) when (error.ParamName == "authenticator") { }
+
+            var query = trustedAuth.Sign(new LopitanWireMessage(EcosystemMessageKinds.HealthQuery,
+                CorrelationId: Guid.NewGuid().ToString("N"), ProtocolVersion: "2.0"));
+            Require((await RoundTripAsync(query)).Kind == EcosystemMessageKinds.HealthResult, "Signed health request was rejected.");
+            Require((await RoundTripAsync(query)).ErrorCode == EcosystemErrorCodes.ReplayDetected, "Replay was accepted.");
+            Require((await RoundTripAsync(query with { ProtocolVersion = "1.0" })).ErrorCode == EcosystemErrorCodes.UnsupportedProtocol,
+                "Protocol downgrade was accepted.");
+            var staleAuth = new LopitanWireAuthenticator(key, clock: new SmokeClock());
+            var stale = staleAuth.Sign(new LopitanWireMessage(EcosystemMessageKinds.HealthQuery,
+                CorrelationId: Guid.NewGuid().ToString("N"), ProtocolVersion: "2.0"));
+            Require((await RoundTripAsync(stale)).ErrorCode == EcosystemErrorCodes.ClockSkewExceeded, "A stale signature was accepted.");
+            var actualRequest = ControlPipe.Request(DaemonOperations.StatusGet, "{}");
+            var signedBody = trustedAuth.Sign(new LopitanWireMessage(EcosystemMessageKinds.TaskExecute,
+                CorrelationId: actualRequest.CorrelationId, Request: actualRequest, ProtocolVersion: "2.0"));
+            var altered = actualRequest with { Payload = new Dictionary<string, string>(StringComparer.Ordinal) { ["json"] = """{"different":true}""" } };
+            Require((await RoundTripAsync(signedBody with { Request = altered })).ErrorCode == EcosystemErrorCodes.Unauthorized,
+                "A modified signed task payload passed verification.");
+            Require((await RoundTripAsync(query with { CorrelationId = "modified" })).ErrorCode == EcosystemErrorCodes.Unauthorized,
+                "A modified signed envelope passed verification.");
+
+            Require((await SendAsync(client, DaemonOperations.DaemonShutdown)).State == TaskExecutionState.Completed,
+                "Signed shutdown failed.");
+            await shutdown.Task.WaitAsync(ct);
+            await output.WriteLineAsync(WireJson.String(WireJson.Object(("nativeAot", !coreClr && !RuntimeFeature.IsDynamicCodeSupported),
+                ("protocol", "2.0"), ("operations", DaemonOperations.All.Count), ("replayRejected", true),
+                ("wrongKeyRejected", true), ("clockSkewRejected", true), ("crossUserGuard", true), ("downgradeRejected", true), ("tamperRejected", true), ("shutdown", true))));
+            return 0;
+
+            NamedPipeTaskExecutor Client(LopitanWireAuthenticator auth) =>
+                new("smoke-client", "BackThread smoke", pipeName, DaemonOperations.All, codec: codec, authenticator: auth);
+
+            Task<TaskStatusUpdate> SendAsync(NamedPipeTaskExecutor from, string operation, string json = "{}") =>
+                from.ExecuteAsync(ControlPipe.Request(operation, json), null, ct);
+
+            async Task<LopitanWireMessage> RoundTripAsync(LopitanWireMessage queryFrame)
+            {
+                await using var stream = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
+                    PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
+                await stream.ConnectAsync(ct);
+                await codec.WriteFrameAsync(stream, queryFrame, ct);
+                var response = await codec.ReadFrameAsync<LopitanWireMessage>(stream, ct);
+                if (response is null || !trustedAuth.Verify(response)) throw new InvalidDataException("Unsigned control response.");
+                return response;
+            }
         }
         catch (Exception ex)
         {
-            output.WriteLine("FAIL smoke test exception: " + ex);
+            await output.WriteLineAsync("FAIL " + ex);
             return 1;
         }
         finally
         {
-            try { Directory.Delete(root, recursive: true); } catch { /* temp cleanup best effort */ }
+            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
         }
     }
 
-    private static string Truncate(string value) => value.Length <= 300 ? value : value[..300] + "…";
-
-    private static int FreePort()
+    private sealed class SmokeClock : TimeProvider
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow.AddMinutes(-5);
     }
 
-    internal static JsonElement Parse(string json)
+    private static void Require(bool condition, string message)
     {
-        using var doc = JsonDocument.Parse(json);
-        return doc.RootElement.Clone();
+        if (!condition) throw new InvalidOperationException(message);
     }
 }

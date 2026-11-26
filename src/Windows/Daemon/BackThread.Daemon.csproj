@@ -17,12 +17,20 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
-    <TieredPGO>true</TieredPGO>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PublishAot Condition="'$(BackThreadAot)' == 'true'">true</PublishAot>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
+    <UseSizeOptimizedLinq>true</UseSizeOptimizedLinq>
+    <StackTraceSupport>false</StackTraceSupport>
+    <EventSourceSupport>false</EventSourceSupport>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <ILLinkTreatWarningsAsErrors>true</ILLinkTreatWarningsAsErrors>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../Host/BackThread.Host.csproj" />
+    <ProjectReference Include="../Host/BackThread.Host.csproj" AdditionalProperties="BackThreadDaemonBuild=true" />
   </ItemGroup>
 
   <ItemGroup>
@@ -30,9 +38,8 @@
     <None Include="../../../config/example.json" CopyToOutputDirectory="PreserveNewest" Link="config/example.json" />
   </ItemGroup>
 
-  <!-- Non-UI NativeShellKit modules only (AGENTS.md rule 3). -->
   <ItemGroup>
-    <NativeShellKitModule Include="Abstractions;Hosting;Windows;Tray;Security;Communication;Diagnostics" />
+    <PackageReference Include="NativeShellKit.Core" />
+    <PackageReference Include="LopitanCore.Ipc" />
   </ItemGroup>
-  <Import Project="../BackThread.NativeShellKit.targets" />
 </Project>

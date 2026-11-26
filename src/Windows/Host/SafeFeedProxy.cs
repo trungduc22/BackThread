@@ -5,8 +5,8 @@ namespace BackThread.Host;
 
 public sealed record FeedProxyConfig
 {
-    public bool Enabled { get; init; }
-    public string[] ExtraAllowedHosts { get; init; } = [];
+    public bool Enabled { get; set; }
+    public string[] ExtraAllowedHosts { get; set; } = [];
 }
 
 public sealed record FeedProxyResult(int StatusCode, string ContentType, byte[] Body, string? Error = null);

@@ -51,9 +51,7 @@ public static class Program
                     services.AddCommunicationServices();
                     services.AddSecurityAndDiagnostics();
                     services.AddSingleton(new LocalizationService());
-                    services.AddSingleton(sp => new DaemonClient(
-                        sp.GetRequiredService<AppIdentity>(),
-                        sp.GetRequiredService<IpcAuthManager>()));
+                    services.AddSingleton(sp => new DaemonClient(sp.GetRequiredService<AppIdentity>()));
                     services.AddSingleton(_ => new UpdateManager(new UpdateOptions
                     {
                         RepositoryOwner = "trungduc22",

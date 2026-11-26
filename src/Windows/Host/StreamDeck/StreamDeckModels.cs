@@ -4,39 +4,39 @@ namespace BackThread.Host.StreamDeck;
 
 public sealed record StreamDeckConfig
 {
-    public int SchemaVersion { get; init; } = 1;
-    public string ActiveProfileId { get; init; } = "general";
-    public List<StreamDeckProfile> Profiles { get; init; } = [];
+    public int SchemaVersion { get; set; } = 1;
+    public string ActiveProfileId { get; set; } = "general";
+    public List<StreamDeckProfile> Profiles { get; set; } = [];
 }
 
 public sealed record StreamDeckProfile
 {
-    public string Id { get; init; } = Guid.NewGuid().ToString("N")[..8];
-    public string Name { get; init; } = "General";
-    public int Columns { get; init; } = 4;
-    public int Rows { get; init; } = 3;
-    public List<StreamDeckPage> Pages { get; init; } = [];
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
+    public string Name { get; set; } = "General";
+    public int Columns { get; set; } = 4;
+    public int Rows { get; set; } = 3;
+    public List<StreamDeckPage> Pages { get; set; } = [];
 }
 
 public sealed record StreamDeckPage
 {
-    public string Id { get; init; } = Guid.NewGuid().ToString("N")[..8];
-    public string Title { get; init; } = "Page 1";
-    public List<StreamDeckTile> Tiles { get; init; } = [];
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
+    public string Title { get; set; } = "Page 1";
+    public List<StreamDeckTile> Tiles { get; set; } = [];
 }
 
 public sealed record StreamDeckTile
 {
-    public string Id { get; init; } = Guid.NewGuid().ToString("N")[..8];
-    public int Row { get; init; }
-    public int Column { get; init; }
-    public string Title { get; init; } = "Action";
-    public string? Subtitle { get; init; }
-    public string IconGlyph { get; init; } = "\uE768";
-    public string? AccentHex { get; init; }
-    public string ActionType { get; init; } = "media.toggle";
-    public Dictionary<string, string> Parameters { get; init; } = new(StringComparer.OrdinalIgnoreCase);
-    public bool Enabled { get; init; } = true;
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
+    public int Row { get; set; }
+    public int Column { get; set; }
+    public string Title { get; set; } = "Action";
+    public string? Subtitle { get; set; }
+    public string IconGlyph { get; set; } = "\uE768";
+    public string? AccentHex { get; set; }
+    public string ActionType { get; set; } = "media.toggle";
+    public Dictionary<string, string> Parameters { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool Enabled { get; set; } = true;
 }
 
 public sealed record StreamDeckActionDescriptor(

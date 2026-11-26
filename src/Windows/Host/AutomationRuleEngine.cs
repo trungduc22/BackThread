@@ -1,27 +1,28 @@
+using BackThread.Transport;
 using System.Text.Json;
 
 namespace BackThread.Host;
 
 public sealed record AutomationRuleConfig
 {
-    public string Id { get; init; } = "";
-    public string Name { get; init; } = "";
-    public bool Enabled { get; init; } = true;
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public bool Enabled { get; set; } = true;
     /// <summary>cpu-above | ram-above | media-playing | battery-below | route-wifi</summary>
-    public string When { get; init; } = "cpu-above";
-    public double Threshold { get; init; } = 85;
-    public int ForSec { get; init; }
-    public int CooldownMin { get; init; } = 5;
+    public string When { get; set; } = "cpu-above";
+    public double Threshold { get; set; } = 85;
+    public int ForSec { get; set; }
+    public int CooldownMin { get; set; } = 5;
     /// <summary>Optional comma-separated days: mon,tue,wed,thu,fri,sat,sun</summary>
-    public string? Days { get; init; }
+    public string? Days { get; set; }
     /// <summary>Optional HH:mm-HH:mm local time window (supports overnight windows like 22:00-07:00).</summary>
-    public string? During { get; init; }
+    public string? During { get; set; }
     /// <summary>goto | notify | ambient | offload.suggest</summary>
-    public string Then { get; init; } = "notify";
-    public string? TargetPage { get; init; }
-    public string? Text { get; init; }
-    public int Priority { get; init; } = 1;
-    public bool WhileActive { get; init; } = true;
+    public string Then { get; set; } = "notify";
+    public string? TargetPage { get; set; }
+    public string? Text { get; set; }
+    public int Priority { get; set; } = 1;
+    public bool WhileActive { get; set; } = true;
 }
 
 public sealed record RuleEvaluationInput(
@@ -98,7 +99,7 @@ public sealed class AutomationRuleEngine
             foreach (var r in rules)
             {
                 if (!r.Enabled || string.IsNullOrWhiteSpace(r.Id)) continue;
-                enabledMap[JsonSerializer.Serialize(r)] = r;
+                enabledMap[WireJson.String(r)] = r;
             }
 
             foreach (var key in states.Keys.Where(k => paused || !enabledMap.ContainsKey(k)).ToList())

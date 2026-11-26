@@ -2,8 +2,6 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using BackThread.Transport;
-using NAudio.CoreAudioApi;
-using NAudio.Wave;
 
 namespace BackThread.Audio;
 
@@ -12,6 +10,10 @@ public sealed class LoopbackBridge
     public const long SilenceSleepThresholdMs = 10_000;
 
     // Windows WASAPI shared loopback delivers bursts up to ~100ms; give the capture ring 250ms headroom.
+    public PcmProcessor? Processor { get; init; }
+    internal Action<DeviceChangeCallback>? DiagnosticNotifications { get; init; }
+    internal int CaptureStarts => Volatile.Read(ref captureStarts);
+    private int captureStarts;
     public PcmRing Ring { get; } = new(PcmRing.BytesPer10Ms * 25);
     public string? DeviceName { get; private set; }
     public string? LastError { get; private set; }
@@ -88,15 +90,13 @@ public sealed class LoopbackBridge
         ActivePacketMs = packetMs;
         Volatile.Write(ref silenceSleepActive, 0);
 
-        await connection.RequestAsync(LogicalChannel.Control, "audio.start", new
-        {
-            sampleRate = 48000,
-            channels = 2,
-            bits = 16,
-            packetMs,
-            primeMs = profile.PrimeMs,
-            ringCapacityMs = profile.RingCapacityMs
-        }, ct);
+        await connection.RequestAsync(LogicalChannel.Control, "audio.start", global::BackThread.Transport.WireJson.Object(
+            ("sampleRate", 48000),
+            ("channels", 2),
+            ("bits", 16),
+            ("packetMs", packetMs),
+            ("primeMs", profile.PrimeMs),
+            ("ringCapacityMs", profile.RingCapacityMs)), ct);
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var captureTask = fixture ? Task.CompletedTask : CaptureLoopAsync(linked.Token);
@@ -224,34 +224,32 @@ public sealed class LoopbackBridge
         return Task.CompletedTask;
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private async Task CaptureWindowsLoopAsync(CancellationToken ct)
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            try
+    private Task CaptureWindowsLoopAsync(CancellationToken ct) =>
+        Task.Factory.StartNew(() => WasapiCapture.Run(
+            pcm =>
             {
-                using var devices = new MMDeviceEnumerator();
-                using var device = devices.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-                using var capture = new WasapiLoopbackCapture(device) { WaveFormat = new WaveFormat(48000, 16, 2) };
-                DeviceName = device.FriendlyName; string id = device.ID;
-                var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                capture.DataAvailable += (_, e) => ObserveCapturedPcm(e.Buffer.AsSpan(0, e.BytesRecorded));
-                capture.RecordingStopped += (_, e) => { if (e.Exception != null) LastError = e.Exception.Message; stopped.TrySetResult(); };
-                capture.StartRecording(); LastError = null;
-                try
+                if (Processor is { } processor)
                 {
-                    while (!ct.IsCancellationRequested && !stopped.Task.IsCompleted)
+                    byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(pcm.Length);
+                    try
                     {
-                        await Task.Delay(2000, ct);
-                        using var current = devices.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-                        if (current.ID != id) break;
+                        var destination = buffer.AsSpan(0, pcm.Length);
+                        pcm.CopyTo(destination);
+                        processor(MemoryMarshal.Cast<byte, short>(destination));
+                        ObserveCapturedPcm(destination);
                     }
+                    finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer); }
                 }
-                finally { capture.StopRecording(); await stopped.Task.WaitAsync(TimeSpan.FromSeconds(3), CancellationToken.None); Ring.Clear(); }
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
-            catch (Exception ex) { LastError = ex.Message; Ring.Clear(); try { await Task.Delay(1000, ct); } catch (OperationCanceledException) { break; } }
-        }
-    }
+                else
+                {
+                    ObserveCapturedPcm(pcm);
+                }
+            },
+            endpoint =>
+            {
+                DeviceName = endpoint;
+                if (endpoint is not null) Interlocked.Increment(ref captureStarts);
+                LastError = endpoint is null ? "Waiting for the default audio endpoint." : null;
+                Ring.Clear();
+            }, ct, DiagnosticNotifications), ct, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 }

@@ -22,13 +22,13 @@ try
         {
             bool paired = await mux.HasPairRecordAsync(device.Serial, timeout.Token); string port;
             try { using var stream = await mux.ConnectAsync(device.Id, 23451, timeout.Token); port = "open (authentication not tested)"; } catch (IOException ex) { port = ex.Message; }
-            Console.WriteLine(JsonSerializer.Serialize(new { deviceId = device.Id, connection = device.ConnectionType, localPairRecord = paired, trustValidated = false, backThreadPort = port }, Message.Json));
+            Console.WriteLine(WireJson.String(global::BackThread.Transport.WireJson.Object(("deviceId", device.Id), ("connection", device.ConnectionType), ("localPairRecord", paired), ("trustValidated", false), ("backThreadPort", port))));
         }
         if (devices.Count == 0) Console.WriteLine("No USB devices detected"); return 0;
     }
-    if (args.Contains("--media-probe")) { var media = new MediaSessions(); await media.InitializeAsync(); var s = await media.SnapshotAsync(); Console.WriteLine(JsonSerializer.Serialize(new { apiAvailable = true, activeSession = s != null, source = s?.Source, playbackState = s?.State, hasArtwork = s?.ArtworkBase64 != null }, Message.Json)); return 0; }
-    if (args.Contains("--audio-probe")) { using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15)); Console.WriteLine(JsonSerializer.Serialize(await LoopbackDiagnostics.ProbeAsync(limit.Token), Message.Json)); return 0; }
-    if (args.Contains("--media-self-test")) { using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15)); Console.WriteLine(JsonSerializer.Serialize(await MediaDiagnostics.ProbeAsync(limit.Token), Message.Json)); return 0; }
+    if (args.Contains("--media-probe")) { var media = new MediaSessions(); await media.InitializeAsync(); var s = await media.SnapshotAsync(); Console.WriteLine(WireJson.String(global::BackThread.Transport.WireJson.Object(("apiAvailable", true), ("activeSession", s != null), ("source", s?.Source), ("playbackState", s?.State), ("hasArtwork", s?.ArtworkBase64 != null)))); return 0; }
+    if (args.Contains("--audio-probe")) { using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15)); Console.WriteLine(WireJson.String(await LoopbackDiagnostics.ProbeAsync(limit.Token))); return 0; }
+    if (args.Contains("--media-self-test")) { using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15)); Console.WriteLine(WireJson.String(await MediaDiagnostics.ProbeAsync(limit.Token))); return 0; }
     using var runtime = new HostRuntime(HostConfig.Load(Value("--config") ?? "config/local.json")); runtime.Log += s => Console.WriteLine(DateTimeOffset.Now.ToString("O") + " " + s);
     await runtime.RunAsync(stop.Token); return 0;
 }

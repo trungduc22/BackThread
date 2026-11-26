@@ -1,0 +1,67 @@
+name: BackThread Native AOT
+
+on:
+  workflow_call:
+    inputs:
+      sdk-feed-run-id:
+        description: Run containing the Architect-approved phase2-sdk-feed artifact
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      sdk-feed-run-id:
+        description: Run containing the Architect-approved phase2-sdk-feed artifact
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: phase2-sdk-feed
+          path: artifacts/phase2-feed
+          run-id: ${{ inputs.sdk-feed-run-id }}
+          github-token: ${{ github.token }}
+      - name: Verify approved SDK packages
+        run: ./scripts/verify-phase2-feed.ps1
+      - name: Locked restores, dashboard build and unit tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $test = 'tests/BackThread.Tests/BackThread.Tests.csproj'
+          $app = 'src/Windows/App/BackThread.App.csproj'
+          $daemon = 'src/Windows/Daemon/BackThread.Daemon.csproj'
+          dotnet restore $test --locked-mode
+          dotnet run --project $test -c Release --no-restore
+          dotnet restore $app -r win-x64 -p:Platform=x64 --locked-mode
+          dotnet build $app -c Release -r win-x64 -p:Platform=x64 -p:TreatWarningsAsErrors=true --no-restore
+          dotnet restore $daemon -p:BackThreadDaemonBuild=true --locked-mode
+          dotnet build $daemon -c Release -p:BackThreadDaemonBuild=true --no-restore
+      - name: Locked Native AOT publish and IPC verification
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $daemon = 'src/Windows/Daemon/BackThread.Daemon.csproj'
+          $flags = @('-p:BackThreadDaemonBuild=true', '-p:BackThreadAot=true')
+          dotnet restore $daemon -r win-x64 @flags --locked-mode
+          dotnet publish $daemon -c Release -r win-x64 @flags --no-restore -o artifacts/daemon-aot
+          $exe = Resolve-Path artifacts/daemon-aot/BackThread.Daemon.exe
+          $proc = Start-Process -FilePath $exe -ArgumentList '--smoke-test', '--require-native-aot' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput artifacts/smoke.json -RedirectStandardError artifacts/smoke-errors.log
+          Get-Content artifacts/smoke.json
+          if ($proc.ExitCode -ne 0) { throw "Native AOT smoke failed with exit $($proc.ExitCode)" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: BackThread-Daemon-win-x64
+          path: |
+            artifacts/daemon-aot/**
+            !artifacts/daemon-aot/**/*.pdb
+            artifacts/smoke.json
+          if-no-files-found: error

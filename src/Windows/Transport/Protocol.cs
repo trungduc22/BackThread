@@ -9,12 +9,13 @@ public sealed record Frame(LogicalChannel Channel, uint Sequence, ulong Timestam
 public sealed record Message(string Type, string? Id, string? ReplyTo, JsonElement Body)
 {
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { MaxDepth = 16 };
+    private static readonly TransportJsonContext Context = new(new JsonSerializerOptions(Json));
     public static Message Create(string type, object? body = null, string? id = null, string? replyTo = null)
-        => new(type, id, replyTo, JsonSerializer.SerializeToElement(body ?? new { }, Json));
-    public byte[] Encode() => JsonSerializer.SerializeToUtf8Bytes(this, Json);
+        => new(type, id, replyTo, WireJson.Element(body ?? WireJson.Object()));
+    public byte[] Encode() => WireJson.Bytes(this);
     public static Message Decode(byte[] bytes)
     {
-        var m = JsonSerializer.Deserialize<Message>(bytes, Json) ?? throw new InvalidDataException("Empty message");
+        var m = JsonSerializer.Deserialize(bytes, Context.Message) ?? throw new InvalidDataException("Empty message");
         if (string.IsNullOrWhiteSpace(m.Type) || m.Type.Length > 80 || m.Id?.Length > 64 || m.ReplyTo?.Length > 64 || m.Body.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("Invalid message envelope");
         return m;

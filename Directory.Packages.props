@@ -1,24 +1,16 @@
 <Project>
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
-    <!-- NativeShellKit synchronized package train -->
-    <PackageVersion Include="NativeShellKit.Abstractions" Version="0.3.0-alpha.4" />
-    <PackageVersion Include="NativeShellKit.Hosting" Version="0.3.0-alpha.4" />
-    <PackageVersion Include="NativeShellKit.Windows" Version="0.3.0-alpha.4" />
-    <PackageVersion Include="NativeShellKit.WinUI" Version="0.3.0-alpha.4" />
-    <PackageVersion Include="NativeShellKit.DesignSystem" Version="0.3.0-alpha.4" />
-    <PackageVersion Include="NativeShellKit.Notifications" Version="0.3.0-alpha.4" />
-    <PackageVersion Include="NativeShellKit.Tray" Version="0.3.0-alpha.4" />
-    <PackageVersion Include="NativeShellKit.Security" Version="0.3.0-alpha.4" />
-    <PackageVersion Include="NativeShellKit.Communication" Version="0.3.0-alpha.4" />
-    <PackageVersion Include="NativeShellKit.Diagnostics" Version="0.3.0-alpha.4" />
-    <PackageVersion Include="NativeShellKit.Updating" Version="0.3.0-alpha.4" />
+    <!-- Architect-approved Phase 2 packages -->
+    <PackageVersion Include="NativeShellKit.UI" Version="[0.3.0-alpha.4]" />
+    <PackageVersion Include="NativeShellKit.Core" Version="[0.3.0-alpha.4]" />
+    <PackageVersion Include="LopitanCore.Ipc" Version="[0.3.0-alpha.1]" />
 
     <!-- BackThread dependencies -->
-    <PackageVersion Include="Microsoft.WindowsAppSDK" Version="2.6.4" />
-    <PackageVersion Include="NAudio.Wasapi" Version="2.2.1" />
-    <PackageVersion Include="QRCoder" Version="1.6.0" />
+    <PackageVersion Include="Microsoft.WindowsAppSDK.WinUI" Version="[2.7.0]" />
+    <PackageVersion Include="Net.Codecrete.QrCodeGenerator" Version="[3.2.1]" />
   </ItemGroup>
 </Project>

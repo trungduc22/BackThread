@@ -32,8 +32,8 @@ public sealed class RemoteWorker(Connection connection)
         }
     }
     public Task<Message> SubmitAsync(JobSpec job, CancellationToken ct) => connection.RequestAsync(LogicalChannel.Jobs, "job.submit", job, ct);
-    public Task<Message> CancelAsync(string id, CancellationToken ct) => connection.RequestAsync(LogicalChannel.Jobs, "job.cancel", new { jobId = id }, ct);
-    public Task<Message> QueryAsync(string id, CancellationToken ct) => connection.RequestAsync(LogicalChannel.Jobs, "job.query", new { jobId = id }, ct);
+    public Task<Message> CancelAsync(string id, CancellationToken ct) => connection.RequestAsync(LogicalChannel.Jobs, "job.cancel", global::BackThread.Transport.WireJson.Object(("jobId", id)), ct);
+    public Task<Message> QueryAsync(string id, CancellationToken ct) => connection.RequestAsync(LogicalChannel.Jobs, "job.query", global::BackThread.Transport.WireJson.Object(("jobId", id)), ct);
     public async Task<Message> UploadAsync(string path, string name, CancellationToken ct)
     {
         await uploadGate.WaitAsync(ct);
@@ -56,7 +56,7 @@ public sealed class RemoteWorker(Connection connection)
                 }
                 finally { acknowledgements.TryRemove(id, out _); }
             }
-            return await connection.RequestAsync(LogicalChannel.Jobs, "file.commit", new { transferId = id }, ct, TimeSpan.FromMinutes(5));
+            return await connection.RequestAsync(LogicalChannel.Jobs, "file.commit", global::BackThread.Transport.WireJson.Object(("transferId", id)), ct, TimeSpan.FromMinutes(5));
         }
         finally { uploadGate.Release(); }
     }
@@ -68,7 +68,7 @@ public sealed class RemoteWorker(Connection connection)
         string id = Guid.NewGuid().ToString("N"); var tcs = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously); downloads[id] = new(tcs, offset, count);
         try
         {
-            var response = await connection.RequestAsync(LogicalChannel.Jobs, "file.read", new { name, offset, count, transferId = id }, ct);
+            var response = await connection.RequestAsync(LogicalChannel.Jobs, "file.read", global::BackThread.Transport.WireJson.Object(("name", name), ("offset", offset), ("count", count), ("transferId", id)), ct);
             byte[] data = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
             if (!response.Body.TryGetProperty("length", out var length) || !length.TryGetInt32(out int declared) || declared != data.Length)
                 throw new InvalidDataException("Artifact reply length does not match received data");

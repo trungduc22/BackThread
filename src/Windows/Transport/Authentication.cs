@@ -42,7 +42,7 @@ public static class Authentication
         var challenge = Message.Decode(challengeFrame.Payload);
         if (challengeFrame.Channel != LogicalChannel.Control || challenge.Type != "auth.challenge") throw new InvalidDataException("Expected challenge");
         string server = Nonce(challenge, "serverNonce"), client = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
-        await Wire.WriteAsync(stream, new(LogicalChannel.Control, 0, 0, Message.Create("auth.response", new { clientNonce = client, proof = Proof(key, "host", server, client) }).Encode()), timeout.Token);
+        await Wire.WriteAsync(stream, new(LogicalChannel.Control, 0, 0, Message.Create("auth.response", global::BackThread.Transport.WireJson.Object(("clientNonce", client), ("proof", Proof(key, "host", server, client)))).Encode()), timeout.Token);
         var reply = await Wire.ReadAsync(stream, timeout.Token);
         var ok = Message.Decode(reply.Payload);
         if (reply.Channel != LogicalChannel.Control || ok.Type != "auth.ok" || !Verify(ok.Body.GetProperty("proof").GetString() ?? "", Proof(key, "agent", server, client)))
@@ -52,12 +52,12 @@ public static class Authentication
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(5));
         string server = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
-        await Wire.WriteAsync(stream, new(LogicalChannel.Control, 0, 0, Message.Create("auth.challenge", new { serverNonce = server }).Encode()), timeout.Token);
+        await Wire.WriteAsync(stream, new(LogicalChannel.Control, 0, 0, Message.Create("auth.challenge", global::BackThread.Transport.WireJson.Object(("serverNonce", server))).Encode()), timeout.Token);
         var frame = await Wire.ReadAsync(stream, timeout.Token);
         var auth = Message.Decode(frame.Payload);
         if (frame.Channel != LogicalChannel.Control || auth.Type != "auth.response") throw new UnauthorizedAccessException("Expected authentication");
         string client = Nonce(auth, "clientNonce");
         if (!Verify(auth.Body.GetProperty("proof").GetString() ?? "", Proof(key, "host", server, client))) throw new UnauthorizedAccessException("Host authentication failed");
-        await Wire.WriteAsync(stream, new(LogicalChannel.Control, 0, 0, Message.Create("auth.ok", new { proof = Proof(key, "agent", server, client), protocol = 1 }).Encode()), timeout.Token);
+        await Wire.WriteAsync(stream, new(LogicalChannel.Control, 0, 0, Message.Create("auth.ok", global::BackThread.Transport.WireJson.Object(("proof", Proof(key, "agent", server, client)), ("protocol", 1))).Encode()), timeout.Token);
     }
 }

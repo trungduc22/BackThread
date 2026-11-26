@@ -1,3 +1,4 @@
+using BackThread.Transport;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -11,7 +12,6 @@ namespace BackThread.Host.StreamDeck;
 /// </summary>
 public sealed class StreamDeckService
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     private static readonly IReadOnlyList<StreamDeckActionDescriptor> Catalog =
     [
@@ -374,7 +374,7 @@ public sealed class StreamDeckService
         {
             if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
             {
-                var loaded = JsonSerializer.Deserialize<StreamDeckConfig>(File.ReadAllText(path), Json);
+                var loaded = WireJson.Read<StreamDeckConfig>(File.ReadAllText(path));
                 if (loaded is not null && loaded.Profiles.Count > 0)
                     return NormalizeConfig(loaded);
             }
@@ -417,14 +417,14 @@ public sealed class StreamDeckService
             string full = Path.GetFullPath(persistPath);
             Directory.CreateDirectory(Path.GetDirectoryName(full)!);
             string tmp = full + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(cfg, Json));
+            File.WriteAllText(tmp, WireJson.String(cfg));
             File.Move(tmp, full, overwrite: true);
         }
         catch { }
     }
 
     private static StreamDeckConfig Clone(StreamDeckConfig src) =>
-        JsonSerializer.Deserialize<StreamDeckConfig>(JsonSerializer.Serialize(src, Json), Json) ?? StreamDeckPresets.CreateDefaultConfig();
+        WireJson.Read<StreamDeckConfig>(WireJson.String(src)) ?? StreamDeckPresets.CreateDefaultConfig();
 
     private static void SendAllowlistedHotkey(string hotkey)
     {

@@ -1,3 +1,4 @@
+using BackThread.Transport;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
@@ -34,7 +35,7 @@ public sealed class Storage
         string part = Part(spec.TransferId), meta = part + ".json";
         if (File.Exists(meta))
         {
-            var old = JsonSerializer.Deserialize<TransferSpec>(await File.ReadAllTextAsync(meta, ct));
+            var old = WireJson.Read<TransferSpec>(await File.ReadAllTextAsync(meta, ct));
             if (old != spec) throw new InvalidDataException("Transfer identifier is already bound to different content");
         }
         else
@@ -44,14 +45,14 @@ public sealed class Storage
             foreach (string path in Directory.EnumerateFiles(root))
             {
                 string name = Path.GetFileName(path);
-                if (name.EndsWith(".part.json", StringComparison.Ordinal)) { var existing = JsonSerializer.Deserialize<TransferSpec>(await File.ReadAllTextAsync(path, ct)) ?? throw new InvalidDataException("Invalid transfer journal"); reserved = checked(reserved + existing.Size); }
+                if (name.EndsWith(".part.json", StringComparison.Ordinal)) { var existing = WireJson.Read<TransferSpec>(await File.ReadAllTextAsync(path, ct)) ?? throw new InvalidDataException("Invalid transfer journal"); reserved = checked(reserved + existing.Size); }
                 else if (!name.StartsWith('.')) { reserved = checked(reserved + new FileInfo(path).Length); completed++; }
             }
             if (reserved > quota - spec.Size) throw new IOException("Application storage quota exceeded (2 GiB by default), including reserved partial transfers");
             if (completed >= 256 && !File.Exists(Resolve(spec.Name))) throw new IOException("Stored file count limit reached");
             var drive = new DriveInfo(Path.GetPathRoot(root)!);
             if (drive.AvailableFreeSpace < spec.Size + 64L * 1024 * 1024) throw new IOException("Insufficient storage: preserve at least 64 MiB free");
-            await File.WriteAllTextAsync(meta + ".tmp", JsonSerializer.Serialize(spec), ct); File.Move(meta + ".tmp", meta, true);
+            await File.WriteAllTextAsync(meta + ".tmp", WireJson.String(spec), ct); File.Move(meta + ".tmp", meta, true);
         }
         using var file = new FileStream(part, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read);
         if (file.Length > spec.Size) throw new InvalidDataException("Partial transfer exceeds declared length");
@@ -62,7 +63,7 @@ public sealed class Storage
         if (payload.Length is < 40 or > 32808) throw new InvalidDataException("Invalid file chunk");
         string id = Encoding.ASCII.GetString(payload, 0, 32), part = Part(id);
         long offset = BinaryPrimitives.ReadInt64LittleEndian(payload.AsSpan(32));
-        var spec = JsonSerializer.Deserialize<TransferSpec>(await File.ReadAllTextAsync(part + ".json", ct)) ?? throw new InvalidDataException("Missing transfer");
+        var spec = WireJson.Read<TransferSpec>(await File.ReadAllTextAsync(part + ".json", ct)) ?? throw new InvalidDataException("Missing transfer");
         await using var file = new FileStream(part, FileMode.Open, FileAccess.Write, FileShare.Read, 32768, true);
         if (offset < 0 || offset > file.Length || offset + payload.Length - 40 > spec.Size) throw new InvalidDataException("Invalid transfer offset");
         if (offset < file.Length)
@@ -76,7 +77,7 @@ public sealed class Storage
     public async Task<object> CommitAsync(string id, CancellationToken ct)
     {
         string part = Part(id), meta = part + ".json";
-        var spec = JsonSerializer.Deserialize<TransferSpec>(await File.ReadAllTextAsync(meta, ct)) ?? throw new InvalidDataException("Missing transfer");
+        var spec = WireJson.Read<TransferSpec>(await File.ReadAllTextAsync(meta, ct)) ?? throw new InvalidDataException("Missing transfer");
         string hash;
         await using (var file = new FileStream(part, FileMode.Open, FileAccess.Read, FileShare.Read, 32768, true))
         {
@@ -85,11 +86,11 @@ public sealed class Storage
         }
         if (!hash.Equals(spec.Sha256, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Checksum mismatch; partial file retained for diagnosis");
         File.Move(part, Resolve(spec.Name), true); File.Delete(meta);
-        return new { name = spec.Name, size = spec.Size, sha256 = hash };
+        return global::BackThread.Transport.WireJson.Object(("name", spec.Name), ("size", spec.Size), ("sha256", hash));
     }
     public static byte[] Chunk(string id, long offset, ReadOnlySpan<byte> data)
     {
         byte[] b = new byte[40 + data.Length]; Encoding.ASCII.GetBytes(id, b); BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(32), offset); data.CopyTo(b.AsSpan(40)); return b;
     }
-    public IEnumerable<object> List() => Directory.EnumerateFiles(root).Where(p => !Path.GetFileName(p).StartsWith('.')).Take(256).Select(p => { var f = new FileInfo(p); return new { name = f.Name, size = f.Length, modifiedUtc = f.LastWriteTimeUtc }; });
+    public IEnumerable<object> List() => Directory.EnumerateFiles(root).Where(p => !Path.GetFileName(p).StartsWith('.')).Take(256).Select(p => { var f = new FileInfo(p); return global::BackThread.Transport.WireJson.Object(("name", f.Name), ("size", f.Length), ("modifiedUtc", f.LastWriteTimeUtc)); });
 }

@@ -198,7 +198,7 @@ public static class LopitanTaskAdapter
                         $"Action '{actionId}' invoked.",
                         Output: new Dictionary<string, string>(StringComparer.Ordinal)
                         {
-                            ["resultJson"] = JsonSerializer.Serialize(actionRes, Message.Json)
+                            ["resultJson"] = WireJson.String(actionRes)
                         },
                         UpdatedUtc: DateTimeOffset.UtcNow);
                 }

@@ -30,20 +30,20 @@ public sealed record AudioSyncConfig
     public const int MaxCalibrationOffsetMs = 300;
 
     /// <summary>Adaptive Audio Sync toggle. Default is OFF so ordinary low-latency behavior is preserved.</summary>
-    public bool Enabled { get; init; }
-    public int MinTargetLatencyMs { get; init; } = DefaultMinLatencyMs;
-    public int MaxTargetLatencyMs { get; init; } = DefaultMaxLatencyMs;
-    public double HysteresisMs { get; init; } = 15.0;
-    public double JitterHeadroomMultiplier { get; init; } = 2.0;
+    public bool Enabled { get; set; }
+    public int MinTargetLatencyMs { get; set; } = DefaultMinLatencyMs;
+    public int MaxTargetLatencyMs { get; set; } = DefaultMaxLatencyMs;
+    public double HysteresisMs { get; set; } = 15.0;
+    public double JitterHeadroomMultiplier { get; set; } = 2.0;
 
     /// <summary>
     /// True only when an explicit user-authorized delayable PC render route is configured.
     /// Standard WASAPI loopback cannot postpone already-rendered PC speaker audio and must keep this false.
     /// </summary>
-    public bool PcDelayCapable { get; init; }
+    public bool PcDelayCapable { get; set; }
 
     /// <summary>Manual per-device, per-route calibration offsets in milliseconds, keyed by "{deviceId}|{route}".</summary>
-    public Dictionary<string, double> CalibrationOffsetsMs { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, double> CalibrationOffsetsMs { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     public static string CalibrationKey(string deviceId, string route) =>
         $"{(deviceId ?? string.Empty).Trim()}|{(route ?? "default").Trim()}";

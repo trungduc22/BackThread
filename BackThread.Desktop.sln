@@ -1,4 +1,4 @@
-
+﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.0.31903.59
@@ -19,8 +19,6 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BackThread.Media", "src\Win
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BackThread.Transport", "src\Windows\Transport\BackThread.Transport.csproj", "{33326B7C-0E25-43CA-81DA-FDC6E52D0620}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BackThread.Tray", "src\Windows\Tray\BackThread.Tray.csproj", "{A328B67E-574C-4AD5-ACB1-F3C11BC6617C}"
-EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BackThread.Worker", "src\Windows\Worker\BackThread.Worker.csproj", "{09978ECE-E5EF-4AE6-9C39-E2BF24AB9530}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BackThread.Daemon", "src\Windows\Daemon\BackThread.Daemon.csproj", "{4C8E71D2-92A1-4F7D-8A11-3E6B90D52C41}"
@@ -37,9 +35,6 @@ Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
 		Release|x64 = Release|x64
-	EndGlobalSection
-	GlobalSection(SolutionProperties) = preSolution
-		HideSolutionNode = FALSE
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
 		{F8AC86C7-0950-408B-A073-15BC2E6D7832}.Debug|x64.ActiveCfg = Debug|Any CPU
@@ -66,10 +61,6 @@ Global
 		{33326B7C-0E25-43CA-81DA-FDC6E52D0620}.Debug|x64.Build.0 = Debug|Any CPU
 		{33326B7C-0E25-43CA-81DA-FDC6E52D0620}.Release|x64.ActiveCfg = Release|Any CPU
 		{33326B7C-0E25-43CA-81DA-FDC6E52D0620}.Release|x64.Build.0 = Release|Any CPU
-		{A328B67E-574C-4AD5-ACB1-F3C11BC6617C}.Debug|x64.ActiveCfg = Debug|Any CPU
-		{A328B67E-574C-4AD5-ACB1-F3C11BC6617C}.Debug|x64.Build.0 = Debug|Any CPU
-		{A328B67E-574C-4AD5-ACB1-F3C11BC6617C}.Release|x64.ActiveCfg = Release|Any CPU
-		{A328B67E-574C-4AD5-ACB1-F3C11BC6617C}.Release|x64.Build.0 = Release|Any CPU
 		{09978ECE-E5EF-4AE6-9C39-E2BF24AB9530}.Debug|x64.ActiveCfg = Debug|Any CPU
 		{09978ECE-E5EF-4AE6-9C39-E2BF24AB9530}.Debug|x64.Build.0 = Debug|Any CPU
 		{09978ECE-E5EF-4AE6-9C39-E2BF24AB9530}.Release|x64.ActiveCfg = Release|Any CPU
@@ -91,6 +82,9 @@ Global
 		{93DF7CC9-60E9-4D0B-8BFE-8994610EF16F}.Release|x64.ActiveCfg = Release|Any CPU
 		{93DF7CC9-60E9-4D0B-8BFE-8994610EF16F}.Release|x64.Build.0 = Release|Any CPU
 	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{F8AC86C7-0950-408B-A073-15BC2E6D7832} = {397475FC-9DD3-4DAA-9141-9D96F81C6A31}
 		{630BA6E0-9CC0-49D7-8A1B-8727700BB177} = {397475FC-9DD3-4DAA-9141-9D96F81C6A31}
@@ -99,7 +93,6 @@ Global
 		{07924BEF-201F-4505-80DD-C5D3B78C92CE} = {630BA6E0-9CC0-49D7-8A1B-8727700BB177}
 		{C01192A8-B436-4215-B6B5-70E758EBF286} = {630BA6E0-9CC0-49D7-8A1B-8727700BB177}
 		{33326B7C-0E25-43CA-81DA-FDC6E52D0620} = {630BA6E0-9CC0-49D7-8A1B-8727700BB177}
-		{A328B67E-574C-4AD5-ACB1-F3C11BC6617C} = {630BA6E0-9CC0-49D7-8A1B-8727700BB177}
 		{09978ECE-E5EF-4AE6-9C39-E2BF24AB9530} = {630BA6E0-9CC0-49D7-8A1B-8727700BB177}
 		{4C8E71D2-92A1-4F7D-8A11-3E6B90D52C41} = {630BA6E0-9CC0-49D7-8A1B-8727700BB177}
 		{8B2F1D93-5E4A-4C81-9F22-7A1E4D3C8B50} = {630BA6E0-9CC0-49D7-8A1B-8727700BB177}

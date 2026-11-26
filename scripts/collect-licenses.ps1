@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $repoRoot=Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
 try {
- $assets=Get-Content src/Windows/Tray/obj/project.assets.json -Raw | ConvertFrom-Json
+ $assets=Get-Content src/Windows/Host/obj/project.assets.json -Raw | ConvertFrom-Json
  $packageRoot=@($assets.packageFolders.PSObject.Properties.Name)[0]
  New-Item -ItemType Directory -Force $Destination | Out-Null
  $paths=@($assets.libraries.PSObject.Properties | Where-Object { $_.Value.type -eq 'package' } | ForEach-Object { Join-Path $packageRoot $_.Value.path })
