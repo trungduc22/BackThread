@@ -19,7 +19,6 @@ Windows 10/11 and iOS 12–18. No account, no cloud service and no .NET install 
 
 <p align="center">
   <a href="https://github.com/trungduc22/BackThread/actions/workflows/ci.yml"><img src="https://github.com/trungduc22/BackThread/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/trungduc22/BackThread/releases"><img src="https://img.shields.io/github/v/release/trungduc22/BackThread?include_prereleases&label=release&style=flat-square" alt="Release"></a>
   <img src="https://img.shields.io/badge/Windows%2010%2F11-Native%20AOT-0078D4?style=flat-square" alt="Windows 10/11 Native AOT">
   <img src="https://img.shields.io/badge/iOS-12%E2%80%9318%20ARM64-333333?style=flat-square" alt="iOS 12 to 18 ARM64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT license"></a>
@@ -55,8 +54,12 @@ You need a **Windows 10 or 11 PC** and an **iPhone running iOS 12–18** (such a
 
 ### 1. Open BackThread on Windows
 
-- Download the Windows package from [**Releases**](https://github.com/trungduc22/BackThread/releases) (`BackThread-Setup-x64.exe` or the portable `.zip` — or extract the latest V2 Native AOT Portable build).
-- Open **`BackThread.App.exe`**. The lightweight background service (`BackThread.Daemon.exe`) runs quietly in the tray and closes dashboard memory down when you close the window.
+*(V2 builds are currently unreleased on GitHub while fixes and new modules are batched together.)* When published under [**Releases**](https://github.com/trungduc22/BackThread/releases), two Windows options are provided:
+
+- **Installer:** download and run **`BackThread-Setup-x64.exe`**
+- **Portable:** extract **`BackThread-Portable-win-x64.zip`** and open **`BackThread.App.exe`**
+
+The lightweight background service (`BackThread.Daemon.exe`) runs quietly in the tray and closes dashboard memory down when you close the window.
 
 ### 2. Connect your iPhone
 

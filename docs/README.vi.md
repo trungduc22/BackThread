@@ -17,12 +17,12 @@ Hỗ trợ Windows 10/11 và iOS 12–18. Không cần tài khoản, không clou
   <a href="#bạn-làm-được-gì"><b>Tính năng</b></a>
 </p>
 
-<p align="center"><img src="images/hero-v2-dark.png" width="860" alt="Giao diện BackThread Calm Mica nền tối"><br>
+<p align="center"><img src="images/hero-v2-dark-vi.png" width="860" alt="Giao diện BackThread Calm Mica nền tối"><br>
 <sub>Ảnh xem trước giao diện với dữ liệu mẫu (nền tối Calm Mica &amp; nền sáng bên dưới).</sub></p>
 
 | Giao diện sáng | Mô-đun &amp; Cài đặt |
 | :---: | :---: |
-| ![BackThread nền sáng](images/hero-v2-light.png) | ![BackThread mô-đun](images/modules-v2-dark.png) |
+| ![BackThread nền sáng](images/hero-v2-light-vi.png) | ![BackThread mô-đun](images/modules-v2-dark-vi.png) |
 
 **BackThread** kết nối máy tính Windows với một chiếc iPhone đặt ngay trên bàn. Bạn có thể nghe âm thanh PC qua loa/tai nghe iPhone, điều khiển nhạc từ xa, chuyển video sang màn hình phụ hoặc bấm nhanh các nút công việc — mọi dữ liệu chạy thẳng trong mạng nội bộ của riêng bạn.
 
@@ -47,8 +47,12 @@ Bạn chỉ cần một máy **Windows 10/11** và một chiếc **iPhone chạy
 
 ### 1. Mở BackThread trên Windows
 
-- Tải bộ cài từ trang [**Releases**](https://github.com/trungduc22/BackThread/releases) (hoặc giải nén bản Portable V2 Native AOT).
-- Bấm chạy **`BackThread.App.exe`**. Tiến trình nền gọn nhẹ (`BackThread.Daemon.exe`) giữ kết nối ở khay hệ thống và giải phóng giao diện khi bạn đóng cửa sổ.
+*(Bản V2 hiện chưa phát hành tag riêng vì đang gom đủ sửa lỗi và module mới thành một đợt.)* Khi phát hành trên [**Releases**](https://github.com/trungduc22/BackThread/releases) sẽ có đúng 2 lựa chọn:
+
+- **Bản cài đặt:** tải và chạy **`BackThread-Setup-x64.exe`**
+- **Bản chạy ngay (Portable):** giải nén **`BackThread-Portable-win-x64.zip`** và mở **`BackThread.App.exe`**
+
+Tiến trình nền gọn nhẹ (`BackThread.Daemon.exe`) giữ kết nối ở khay hệ thống và giải phóng giao diện khi bạn đóng cửa sổ.
 
 ### 2. Kết nối iPhone
 
