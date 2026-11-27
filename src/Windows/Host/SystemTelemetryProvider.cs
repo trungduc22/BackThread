@@ -34,7 +34,7 @@ public interface ISystemTelemetryProvider
 /// Power via GetSystemPowerStatus, Wi-Fi via Wireless80211 interface, and event-driven WinRT Bluetooth
 /// radio + Aep.IsConnected DeviceWatcher with 30s fallback refresh so weak PCs avoid 2s PnP query storms).
 /// </summary>
-public sealed class SystemTelemetryProvider : ISystemTelemetryProvider, IDisposable
+public sealed partial class SystemTelemetryProvider : ISystemTelemetryProvider, IDisposable
 {
     private const string AqsConnectedBt =
         "System.Devices.Aep.IsConnected:=System.StructuredQueryType.Boolean#True " +
@@ -386,12 +386,15 @@ public sealed class SystemTelemetryProvider : ISystemTelemetryProvider, IDisposa
         public ulong ullAvailExtendedVirtual;
     }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetSystemTimes(out FILETIME idleTime, out FILETIME kernelTime, out FILETIME userTime);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetSystemTimes(out FILETIME idleTime, out FILETIME kernelTime, out FILETIME userTime);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
 }

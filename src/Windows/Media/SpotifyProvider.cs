@@ -30,19 +30,21 @@ public sealed class InMemorySpotifyTokenStore : ISpotifyTokenStore
     public void Clear() => token = null;
 }
 
-public sealed class LocalSpotifyTokenStore(string path) : ISpotifyTokenStore
+public sealed partial class LocalSpotifyTokenStore(string path) : ISpotifyTokenStore
 {
     [StructLayout(LayoutKind.Sequential)]
     private struct DataBlob { public int cbData; public nint pbData; }
 
-    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern bool CryptProtectData(ref DataBlob pDataIn, string? szDataDescr, nint pOptionalEntropy, nint pvReserved, nint pPromptStruct, int dwFlags, out DataBlob pDataOut);
+    [LibraryImport("crypt32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CryptProtectData(ref DataBlob pDataIn, string? szDataDescr, nint pOptionalEntropy, nint pvReserved, nint pPromptStruct, int dwFlags, out DataBlob pDataOut);
 
-    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern bool CryptUnprotectData(ref DataBlob pDataIn, nint ppszDataDescr, nint pOptionalEntropy, nint pvReserved, nint pPromptStruct, int dwFlags, out DataBlob pDataOut);
+    [LibraryImport("crypt32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CryptUnprotectData(ref DataBlob pDataIn, nint ppszDataDescr, nint pOptionalEntropy, nint pvReserved, nint pPromptStruct, int dwFlags, out DataBlob pDataOut);
 
-    [DllImport("kernel32.dll")]
-    private static extern nint LocalFree(nint hMem);
+    [LibraryImport("kernel32.dll")]
+    private static partial nint LocalFree(nint hMem);
 
     public SpotifyTokenSet? Load()
     {

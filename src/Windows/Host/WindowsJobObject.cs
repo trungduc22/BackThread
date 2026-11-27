@@ -8,7 +8,7 @@ namespace BackThread.Host;
 /// terminates cleanly with BackThread instead of leaking zombie processes on weak PCs.
 /// Safe no-op on non-Windows platforms.
 /// </summary>
-public static class WindowsJobObject
+public static partial class WindowsJobObject
 {
     private static readonly Lazy<nint> JobHandle = new(CreateJob);
 
@@ -79,14 +79,14 @@ public static class WindowsJobObject
         public nuint ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
     }
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    private static extern nint CreateJobObjectW(nint attributes, string? name);
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial nint CreateJobObjectW(nint attributes, string? name);
 
-    [DllImport("kernel32.dll")]
+    [LibraryImport("kernel32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetInformationJobObject(nint job, int infoClass, nint info, uint length);
+    private static partial bool SetInformationJobObject(nint job, int infoClass, nint info, uint length);
 
-    [DllImport("kernel32.dll")]
+    [LibraryImport("kernel32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool AssignProcessToJobObject(nint job, nint process);
+    private static partial bool AssignProcessToJobObject(nint job, nint process);
 }

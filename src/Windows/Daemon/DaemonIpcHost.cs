@@ -28,6 +28,7 @@ public sealed class DaemonIpcHost : IAsyncDisposable
     public static readonly JsonSerializerOptions Json = WireJson.Named;
 
     private readonly NamedPipeTaskHost server;
+    private readonly NamedPipeTaskHost? canonicalServer;
     private readonly ResourceOwner resource = new(ControlPipe.Resource, 8, 16, TimeSpan.FromMinutes(2));
     private readonly Dictionary<string, Func<JsonElement, CancellationToken, Task<object?>>> operations = new(StringComparer.Ordinal);
     private readonly HostRuntime runtime;
@@ -43,7 +44,8 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         DaemonLog log,
         Action onShutdownRequested,
         string? pipeNameOverride = null,
-        NotificationPreviewBuffer? isolatedPreviews = null)
+        NotificationPreviewBuffer? isolatedPreviews = null,
+        bool serveCanonical = false)
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(auth);
@@ -57,15 +59,24 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         coordinator.RegisterExecutor(new ControlExecutor(this));
         server = new NamedPipeTaskHost(pipeNameOverride ?? ControlPipe.GetName(identity), coordinator, identity.AppId,
             codec: new PooledFrameCodec(128 * 1024), currentUserOnly: true, authenticator: auth);
+        if (serveCanonical)
+            canonicalServer = new NamedPipeTaskHost(EcosystemWireProtocol.GetCurrentUserV2PipeName(identity.AppId),
+                coordinator, identity.AppId, codec: new PooledFrameCodec(128 * 1024), currentUserOnly: true, authenticator: auth);
     }
 
     public string PipeName => server.PipeName;
     public IReadOnlyCollection<string> AllowedOperations => operations.Keys;
 
-    public void Start() => server.Start();
+    public void Start()
+    {
+        server.Start();
+        canonicalServer?.Start();
+    }
 
     public async ValueTask DisposeAsync()
     {
+        if (canonicalServer is not null)
+            await canonicalServer.DisposeAsync().ConfigureAwait(false);
         await server.DisposeAsync().ConfigureAwait(false);
         await resource.DisposeAsync().ConfigureAwait(false);
     }
@@ -127,11 +138,38 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             string profileId = RequireString(p, "profileId", 128);
             return Done(global::BackThread.Transport.WireJson.Object(("config", runtime.StreamDeck.SetActiveProfile(profileId))));
         });
-        Register(DaemonOperations.DeckPresetApply, (p, _) =>
+        Register(DaemonOperations.DeckPresetApply, async (p, ct) =>
         {
             string presetId = RequireString(p, "presetId", 64);
             bool replaceActive = OptionalBool(p, "replaceActive") ?? false;
-            return Done(global::BackThread.Transport.WireJson.Object(("config", runtime.StreamDeck.ApplyPreset(presetId, replaceActive))));
+            if (presetId is "media" or "everyday" or "companion")
+                return WireJson.Object(("config", runtime.StreamDeck.ApplyPreset(presetId, replaceActive)));
+            string path = Path.Combine(AppContext.BaseDirectory, "packs", "streamdeck-presets.v1.json");
+            var validation = await new NativeShellKit.Core.Modules.Tier1PackCatalog(DaemonContract.AppId, new Version(1, 1, 2))
+                .LoadAsync(path, ct);
+            if (validation.Pack is not { PackId: "backthread.streamdeck.presets" } pack)
+                throw new InvalidDataException("The Stream Deck pack did not validate.");
+            var item = pack.Items.SingleOrDefault(candidate => candidate.GetProperty("id").GetString() == presetId);
+            if (item.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("Unknown Stream Deck preset.");
+            var tiles = item.GetProperty("actions").EnumerateArray().Select((action, index) =>
+            {
+                string actionId = action.GetString() ?? "";
+                var descriptor = BackThread.Host.StreamDeck.StreamDeckService.ActionCatalog.SingleOrDefault(candidate =>
+                    candidate.ActionType == actionId) ?? throw new InvalidDataException("Unknown Stream Deck action.");
+                return new StreamDeckTile
+                {
+                    Id = presetId + "-" + index, Row = index / 4, Column = index % 4, Title = descriptor.DisplayName,
+                    IconGlyph = descriptor.DefaultGlyph, ActionType = actionId,
+                    Parameters = actionId == "app.open.page" ? new() { ["page"] = "overview" } : new()
+                };
+            }).ToList();
+            var profile = new StreamDeckProfile
+            {
+                Id = presetId, Name = item.GetProperty("title").GetString() ?? presetId, Columns = 4, Rows = 3,
+                Pages = [new StreamDeckPage { Id = presetId + "-page", Title = "Presets", Tiles = tiles }]
+            };
+            return WireJson.Object(("config", runtime.StreamDeck.ApplyPreset(profile, replaceActive)));
         });
 
         Register(DaemonOperations.AudioState, (_, _) => Done(runtime.CurrentAudioControlState()));
@@ -252,6 +290,18 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         });
         Register(DaemonOperations.ChargeGuardStatus, (_, _) => Done(runtime.GetChargeGuardStatus()));
         Register(DaemonOperations.NotificationsStatus, (_, _) => Done(NotificationStatus()));
+        Register(DaemonOperations.CompatibilityProbe, (_, _) => Done(WireJson.Object(("protocolVersion", "2.0"), ("sdkVersion", "1.1.2"))));
+        Register(DaemonOperations.LiveActivityQuery, (_, _) =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            int connected = runtime.ListPeers().Length;
+            var mode = runtime.CurrentAudioControlState().Mode;
+            LiveActivityItem[] items = connected == 0 ? [] :
+                [new(DaemonContract.AppId, "audio", mode.ToString(), connected.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + " connected", DaemonOperations.AudioModeSet, now, now.AddMinutes(1), 0)];
+            return Done(JsonSerializer.SerializeToElement(new LiveActivitySnapshot(DaemonContract.AppId, now, items),
+                ThinModuleJsonContext.Default.LiveActivitySnapshot));
+        });
 
         Register(DaemonOperations.DiagnosticsSnapshot, (_, _) => Done(CaptureDiagnostics()));
         Register(DaemonOperations.LogsTail, (p, _) =>
@@ -339,7 +389,8 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             throw new InvalidOperationException("Operation is not part of the shared allowlist: " + operation);
 
         if (isolatedPreviews is not null && operation is not (DaemonOperations.StatusGet or DaemonOperations.PeersList
-            or DaemonOperations.NotificationsStatus or DaemonOperations.DaemonShutdown))
+            or DaemonOperations.NotificationsStatus or DaemonOperations.DaemonShutdown
+            or DaemonOperations.LiveActivityQuery or DaemonOperations.CompatibilityProbe or DaemonOperations.AudioModeSet))
             return;
 
         operations.Add(operation, handler);

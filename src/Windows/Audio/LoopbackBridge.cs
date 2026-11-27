@@ -85,7 +85,8 @@ public sealed class LoopbackBridge
         AdaptiveAudioProfile? audioProfile = null,
         bool enableSilenceSleep = true,
         object? startPayload = null,
-        Func<(float Gain, bool Muted)>? localMixer = null)
+        Func<(float Gain, bool Muted)>? localMixer = null,
+        PcmProcessor? captureProcessor = null)
     {
         var profile = audioProfile ?? AdaptiveAudioProfile.ForRoute(TransportRouteKind.Usb);
         int packetMs = profile.PacketMs == 20 ? 20 : 10;
@@ -101,7 +102,7 @@ public sealed class LoopbackBridge
             ("ringCapacityMs", profile.RingCapacityMs)), ct);
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var captureTask = fixture ? Task.CompletedTask : CaptureLoopAsync(linked.Token);
+        var captureTask = fixture ? Task.CompletedTask : CaptureLoopAsync(linked.Token, captureProcessor ?? Processor);
         try
         {
             await Task.Factory.StartNew(
@@ -231,18 +232,18 @@ public sealed class LoopbackBridge
         }
     }
 
-    private Task CaptureLoopAsync(CancellationToken ct)
+    private Task CaptureLoopAsync(CancellationToken ct, PcmProcessor? processor)
     {
-        if (OperatingSystem.IsWindows()) return CaptureWindowsLoopAsync(ct);
+        if (OperatingSystem.IsWindows()) return CaptureWindowsLoopAsync(ct, processor);
         LastError = "WASAPI loopback capture requires Windows";
         return Task.CompletedTask;
     }
 
-    private Task CaptureWindowsLoopAsync(CancellationToken ct) =>
+    private Task CaptureWindowsLoopAsync(CancellationToken ct, PcmProcessor? processor) =>
         Task.Factory.StartNew(() => WasapiCapture.Run(
             pcm =>
             {
-                if (Processor is { } processor)
+                if (processor is not null)
                 {
                     byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(pcm.Length);
                     try

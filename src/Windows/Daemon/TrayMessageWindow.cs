@@ -9,7 +9,7 @@ namespace BackThread.Daemon;
 /// WinForms, WPF, or WinUI into the background daemon.
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class TrayMessageWindow : IDisposable
+public sealed partial class TrayMessageWindow : IDisposable
 {
     private const uint WM_DESTROY = 0x0002;
     private const uint WM_CLOSE = 0x0010;
@@ -70,11 +70,17 @@ public sealed class TrayMessageWindow : IDisposable
             {
                 cbSize = (uint)Marshal.SizeOf<WNDCLASSEXW>(),
                 lpfnWndProc = Marshal.GetFunctionPointerForDelegate(wndProc),
-                hInstance = hInstance,
-                lpszClassName = className
+                hInstance = hInstance
             };
-            if (RegisterClassExW(ref wc) == 0)
-                throw new InvalidOperationException($"RegisterClassExW failed (Win32Error={Marshal.GetLastWin32Error()})");
+            unsafe
+            {
+                fixed (char* name = className)
+                {
+                    wc.lpszClassName = (nint)name;
+                    if (RegisterClassExW(ref wc) == 0)
+                        throw new InvalidOperationException($"RegisterClassExW failed (Win32Error={Marshal.GetLastPInvokeError()})");
+                }
+            }
 
             // A real (hidden, zero-size, tool) top-level window: message-only windows do not receive the
             // broadcast TaskbarCreated message needed to restore the tray icon after Explorer restarts.
@@ -146,8 +152,8 @@ public sealed class TrayMessageWindow : IDisposable
         public nint hIcon;
         public nint hCursor;
         public nint hbrBackground;
-        public string? lpszMenuName;
-        public string lpszClassName;
+        public nint lpszMenuName;
+        public nint lpszClassName;
         public nint hIconSm;
     }
 
@@ -164,40 +170,45 @@ public sealed class TrayMessageWindow : IDisposable
         public uint lPrivate;
     }
 
-    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern ushort RegisterClassExW(ref WNDCLASSEXW wc);
+    [LibraryImport("user32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial ushort RegisterClassExW(ref WNDCLASSEXW wc);
 
-    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern bool UnregisterClassW(string className, nint hInstance);
+    [LibraryImport("user32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool UnregisterClassW(string className, nint hInstance);
 
-    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern nint CreateWindowExW(uint exStyle, string className, string windowName, uint style,
+    [LibraryImport("user32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial nint CreateWindowExW(uint exStyle, string className, string windowName, uint style,
         int x, int y, int width, int height, nint parent, nint menu, nint instance, nint param);
 
-    [DllImport("user32.dll")]
-    private static extern nint DefWindowProcW(nint hWnd, uint msg, nint wParam, nint lParam);
+    [LibraryImport("user32.dll")]
+    private static partial nint DefWindowProcW(nint hWnd, uint msg, nint wParam, nint lParam);
 
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool DestroyWindow(nint hWnd);
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool DestroyWindow(nint hWnd);
 
-    [DllImport("user32.dll")]
-    private static extern void PostQuitMessage(int exitCode);
+    [LibraryImport("user32.dll")]
+    private static partial void PostQuitMessage(int exitCode);
 
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool PostMessageW(nint hWnd, uint msg, nint wParam, nint lParam);
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool PostMessageW(nint hWnd, uint msg, nint wParam, nint lParam);
 
-    [DllImport("user32.dll")]
-    private static extern int GetMessageW(out MSG msg, nint hWnd, uint min, uint max);
+    [LibraryImport("user32.dll")]
+    private static partial int GetMessageW(out MSG msg, nint hWnd, uint min, uint max);
 
-    [DllImport("user32.dll")]
-    private static extern bool TranslateMessage(ref MSG msg);
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool TranslateMessage(ref MSG msg);
 
-    [DllImport("user32.dll")]
-    private static extern nint DispatchMessageW(ref MSG msg);
+    [LibraryImport("user32.dll")]
+    private static partial nint DispatchMessageW(ref MSG msg);
 
-    [DllImport("user32.dll")]
-    private static extern bool ShowWindow(nint hWnd, int cmd);
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ShowWindow(nint hWnd, int cmd);
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    private static extern nint GetModuleHandleW(string? moduleName);
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial nint GetModuleHandleW(string? moduleName);
 }

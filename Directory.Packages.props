@@ -5,10 +5,10 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- Architect-approved SDK packages -->
-    <PackageVersion Include="NativeShellKit.UI" Version="[1.1.1]" />
-    <PackageVersion Include="NativeShellKit.Core" Version="[1.1.1]" />
-    <PackageVersion Include="LopitanCore.Engine" Version="[0.3.0-alpha.1]" />
-    <PackageVersion Include="LopitanCore.Ipc" Version="[0.3.0-alpha.1]" />
+    <PackageVersion Include="NativeShellKit.UI" Version="[1.1.2]" />
+    <PackageVersion Include="NativeShellKit.Core" Version="[1.1.2]" />
+    <PackageVersion Include="LopitanCore.Engine" Version="[0.4.0-alpha.1]" />
+    <PackageVersion Include="LopitanCore.Ipc" Version="[0.4.0-alpha.1]" />
 
     <!-- BackThread dependencies -->
     <PackageVersion Include="Microsoft.WindowsAppSDK.WinUI" Version="[2.7.0]" />

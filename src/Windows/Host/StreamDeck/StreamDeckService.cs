@@ -10,7 +10,7 @@ namespace BackThread.Host.StreamDeck;
 /// Explicit, allowlisted Stream Deck action registry, versioned configuration store,
 /// and non-blocking execution engine. Never executes arbitrary shell strings or unvalidated paths.
 /// </summary>
-public sealed class StreamDeckService
+public sealed partial class StreamDeckService
 {
 
     private static readonly IReadOnlyList<StreamDeckActionDescriptor> Catalog =
@@ -94,9 +94,11 @@ public sealed class StreamDeckService
         }
     }
 
-    public StreamDeckConfig ApplyPreset(string presetId, bool replaceActive = false)
+    public StreamDeckConfig ApplyPreset(string presetId, bool replaceActive = false) =>
+        ApplyPreset(StreamDeckPresets.CreatePreset(presetId), replaceActive);
+
+    public StreamDeckConfig ApplyPreset(StreamDeckProfile preset, bool replaceActive = false)
     {
-        var preset = StreamDeckPresets.CreatePreset(presetId);
         lock (gate)
         {
             var profiles = new List<StreamDeckProfile>(config.Profiles);
@@ -450,6 +452,6 @@ public sealed class StreamDeckService
         for (int i = keys.Length - 1; i >= 0; i--) keybd_event((byte)keys[i], 0, 0x0002 /* KEYEVENTF_KEYUP */, nuint.Zero);
     }
 
-    [DllImport("user32.dll")]
-    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, nuint dwExtraInfo);
+    [LibraryImport("user32.dll")]
+    private static partial void keybd_event(byte bVk, byte bScan, uint dwFlags, nuint dwExtraInfo);
 }

@@ -119,6 +119,8 @@ internal static class AppIpcContract
         [DaemonOperations.DiagnosticsSnapshot] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.LogsTail] = new(Json.LogsRequest, Json.LogsResponse),
         [DaemonOperations.DaemonShutdown] = new(Json.EmptyRequest, Json.JsonElement),
+        [DaemonOperations.LiveActivityQuery] = new(Json.EmptyRequest, Json.JsonElement),
+        [DaemonOperations.CompatibilityProbe] = new(Json.EmptyRequest, Json.JsonElement),
     };
 
     internal static string Encode<T>(string operation, T request) =>
@@ -133,7 +135,7 @@ internal static class AppIpcContract
 
     internal static int Verify(bool requireReflectionDisabled)
     {
-        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 42 ||
+        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 44 ||
             DaemonOperations.All.Distinct(StringComparer.Ordinal).Count() != Operations.Count ||
             !DaemonOperations.All.All(Operations.ContainsKey))
             throw new InvalidOperationException("App IPC metadata or reflection configuration differs from the daemon allowlist.");

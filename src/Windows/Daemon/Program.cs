@@ -101,7 +101,8 @@ public static class Program
             runtime.Log += log.Write;
             runtime.OnOpenDashboardPageRequested = page => DashboardLauncher.Open(log, page);
             var auth = ControlPipe.CreateAuthenticator(identity);
-            await using var ipc = new DaemonIpcHost(identity, auth, runtime, log, () => stop.Cancel(), pipeName);
+            await using var ipc = new DaemonIpcHost(identity, auth, runtime, log, () => stop.Cancel(), pipeName,
+                serveCanonical: dataDirectory is null);
             ipc.Start();
             log.Write($"IPC listening on pipe {ipc.PipeName} ({ipc.AllowedOperations.Count} allowlisted operations)");
 

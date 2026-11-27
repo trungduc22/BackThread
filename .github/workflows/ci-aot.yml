@@ -4,13 +4,13 @@ on:
   workflow_call:
     inputs:
       sdk-feed-run-id:
-        description: Run containing the Architect-approved phase5-sdk-feed-1.1.1 artifact
+        description: Run containing the Architect-approved phase7-sdk-feed-1.1.2 artifact
         type: string
         required: true
   workflow_dispatch:
     inputs:
       sdk-feed-run-id:
-        description: Run containing the Architect-approved phase5-sdk-feed-1.1.1 artifact
+        description: Run containing the Architect-approved phase7-sdk-feed-1.1.2 artifact
         type: string
         required: true
 
@@ -28,8 +28,8 @@ jobs:
           global-json-file: global.json
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: phase5-sdk-feed-1.1.1
-          path: artifacts/phase5-feed
+          name: phase7-sdk-feed-1.1.2
+          path: artifacts/phase7-feed
           run-id: ${{ inputs.sdk-feed-run-id }}
           github-token: ${{ github.token }}
       - name: Verify approved SDK packages

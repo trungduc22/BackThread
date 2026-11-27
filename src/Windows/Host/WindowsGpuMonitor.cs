@@ -301,12 +301,12 @@ public sealed partial class WindowsGpuMonitor : IGpuMonitor
     [StructLayout(LayoutKind.Sequential)] private struct QueryAdapterInfo { public uint hAdapter; public int Type; public nint pPrivateDriverData; public uint PrivateDriverDataSize; }
     [StructLayout(LayoutKind.Sequential)] private struct FmtItem { public nint Name; public uint CStatus; public double Value; }
 
-    [DllImport("gdi32.dll")] private static extern uint D3DKMTEnumAdapters2(ref EnumAdapters2 e);
-    [DllImport("gdi32.dll")] private static extern uint D3DKMTQueryAdapterInfo(ref QueryAdapterInfo q);
-    [DllImport("gdi32.dll")] private static extern uint D3DKMTCloseAdapter(ref uint handle);
-    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhOpenQueryW(string? source, nint userData, out nint query);
-    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhAddEnglishCounterW(nint query, string path, nint userData, out nint counter);
-    [DllImport("pdh.dll")] private static extern uint PdhCollectQueryData(nint query);
-    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhGetFormattedCounterArrayW(nint counter, uint format, ref uint bufferSize, ref uint itemCount, nint buffer);
-    [DllImport("pdh.dll")] private static extern uint PdhCloseQuery(nint query);
+    [LibraryImport("gdi32.dll")] private static partial uint D3DKMTEnumAdapters2(ref EnumAdapters2 e);
+    [LibraryImport("gdi32.dll")] private static partial uint D3DKMTQueryAdapterInfo(ref QueryAdapterInfo q);
+    [LibraryImport("gdi32.dll")] private static partial uint D3DKMTCloseAdapter(ref uint handle);
+    [LibraryImport("pdh.dll", StringMarshalling = StringMarshalling.Utf16)] private static partial uint PdhOpenQueryW(string? source, nint userData, out nint query);
+    [LibraryImport("pdh.dll", StringMarshalling = StringMarshalling.Utf16)] private static partial uint PdhAddEnglishCounterW(nint query, string path, nint userData, out nint counter);
+    [LibraryImport("pdh.dll")] private static partial uint PdhCollectQueryData(nint query);
+    [LibraryImport("pdh.dll", StringMarshalling = StringMarshalling.Utf16)] private static partial uint PdhGetFormattedCounterArrayW(nint counter, uint format, ref uint bufferSize, ref uint itemCount, nint buffer);
+    [LibraryImport("pdh.dll")] private static partial uint PdhCloseQuery(nint query);
 }

@@ -21,6 +21,9 @@ public sealed record LanConfig
 public sealed record HostConfig
 {
     public string KeyFile { get; set; } = "config/session.key";
+    public string? SoundBubbleDirectory { get; init; }
+    public string? SoundBubbleSignerSpkiBase64 { get; init; }
+    public float SoundBubbleDucking { get; init; }
     /// <summary>auto | usb | wifi | localhost</summary>
     public string Transport { get; set; } = "auto";
     public int MaxPeerSessions { get; set; } = 4;

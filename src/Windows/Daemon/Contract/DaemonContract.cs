@@ -88,6 +88,8 @@ public static class DaemonOperations
     public const string DiagnosticsSnapshot = "diagnostics.snapshot";
     public const string LogsTail = "logs.tail";
     public const string DaemonShutdown = "daemon.shutdown";
+    public const string LiveActivityQuery = "live.activity.query";
+    public const string CompatibilityProbe = "compat.probe";
 
     public static readonly IReadOnlyList<string> All =
     (string[])[
@@ -100,7 +102,7 @@ public static class DaemonOperations
         OffloadStatus, OffloadEvaluate, PowerProfileSet,
         GpuSample, ProcessesSample, DevSample,
         RulesStatus, RulesPause, ChargeGuardStatus, NotificationsStatus,
-        DiagnosticsSnapshot, LogsTail, DaemonShutdown
+        DiagnosticsSnapshot, LogsTail, DaemonShutdown, LiveActivityQuery, CompatibilityProbe
     ];
 
     /// <summary>Media transport commands the dashboard may forward (no free-form strings reach the router).</summary>

@@ -31,7 +31,7 @@ async Task Test(string name, Func<Task> action)
 }
 await Test("dashboard.generated-json-allowlist", async () =>
 {
-    Check.Equal(42, AppIpcContract.Verify(requireReflectionDisabled: false));
+    Check.Equal(44, AppIpcContract.Verify(requireReflectionDisabled: false));
     Check.True(AppJsonContext.Default.GetTypeInfo(typeof(UriBuilder)) is null);
     await Check.Throws<ArgumentException>(() => Task.FromResult(
         AppIpcContract.Encode(DaemonOperations.PeersAudioGainSet, new PeerTargetRequest("peer", 7))));
@@ -42,6 +42,39 @@ await Test("dashboard.native-aot-qr-matrix", () =>
     Check.True(DashboardSelfTest.CheckQr() >= 21);
     return Task.CompletedTask;
 });
+if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("BACKTHREAD_TEST_SOUNDBUBBLE") is { } dll)
+{
+    await Test("soundbubble.signed-c11-limiter-and-quiesce", () =>
+    {
+        if (!OperatingSystem.IsWindows())
+            return Task.CompletedTask;
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        string path = Path.Combine(root, "soundbubble.dll");
+        File.Copy(dll, path);
+        var manifest = new LopitanCore.Engine.NativeModuleManifest(1, "soundbubble.dll",
+            Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))), "");
+        var sign = signer.SignData(LopitanCore.Engine.NativeModuleVerifier.GetSigningPayload(manifest),
+            HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        manifest = manifest with { SignatureBase64 = Convert.ToBase64String(sign) };
+        Check.Equal(LopitanCore.Engine.NativeModuleError.None,
+            LopitanCore.Engine.NativeModuleVerifier.Verify(path, manifest, signer));
+        Check.Equal(LopitanCore.Engine.NativeModuleError.None,
+            LopitanCore.Engine.NativeAudioProcessorHost.Open(path, manifest, signer, 48000, 2, out var audio));
+        using (audio)
+        {
+            Check.True(audio is not null);
+            float[] samples = [2, -2];
+            Check.Equal(0, audio!.Process(samples, 0));
+            Check.True(samples.SequenceEqual([1f, -1f]));
+            Check.Equal(0, audio.BeginQuiesce());
+        }
+        using (var file = File.Open(path, FileMode.Append))
+            file.WriteByte(0);
+        Check.Equal(LopitanCore.Engine.NativeModuleError.HashMismatch,
+            LopitanCore.Engine.NativeModuleVerifier.Verify(path, manifest, signer));
+        return Task.CompletedTask;
+    });
+}
 await Test("notifications.preview-ring-capacity-expiry-and-redaction", () =>
 {
     var clock = new PreviewTestClock();

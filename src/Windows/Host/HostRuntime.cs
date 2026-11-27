@@ -849,6 +849,7 @@ public sealed class HostRuntime : IDisposable
             var profile = AdaptiveAudioProfile.ForRoute(peer.Route) with { PacketMs = packetMs, BytesPerPacket = packetMs * 192 };
             using var slice = CancellationTokenSource.CreateLinkedTokenSource(ct);
             Task? streaming = null;
+            using var soundBubble = OperatingSystem.IsWindows() && !config.FixtureAudio ? SoundBubble.TryOpen(config, Log) : null;
             try
             {
                 float gain;
@@ -862,7 +863,8 @@ public sealed class HostRuntime : IDisposable
                     profile.RingCapacityMs, peer.Id, peer.PcId, peer.Generation, mixer.Gain, mixer.Muted) : null;
                 streaming = peer.Bridge.RunAsync(conn, config.FixtureAudio, slice.Token, audioProfile: profile,
                     enableSilenceSleep: !config.FixtureAudio, startPayload: start,
-                    localMixer: peer.SupportsMixer ? null : () => (peer.Mixer.Gain, peer.Mixer.Muted));
+                    localMixer: peer.SupportsMixer ? null : () => (peer.Mixer.Gain, peer.Mixer.Muted),
+                    captureProcessor: soundBubble is null ? null : soundBubble.Process);
                 while (!streaming.IsCompleted && Router.ShouldStreamLivePcm && packetMs == peers.PacketMs(peer))
                 {
                     var changed = peer.AudioChanged.WaitAsync(slice.Token);

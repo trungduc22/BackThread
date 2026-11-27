@@ -4,7 +4,7 @@
     Intentionally has ZERO dependency on Microsoft.WindowsAppSDK / WinUI so it stays tiny on weak PCs;
     the WinUI 3 dashboard (BackThread.App) is launched on demand and exits completely when closed.
   -->
-  <PropertyGroup>
+  <PropertyGroup><AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
@@ -34,6 +34,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="../../../packs/streamdeck-presets.v1.json" Link="packs/streamdeck-presets.v1.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Assets/backthread.ico" CopyToOutputDirectory="PreserveNewest" Link="Assets/backthread.ico" />
     <None Include="../../../config/example.json" CopyToOutputDirectory="PreserveNewest" Link="config/example.json" />
   </ItemGroup>
