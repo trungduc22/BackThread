@@ -38,15 +38,15 @@
       },
       "NativeShellKit.UI": {
         "type": "Direct",
-        "requested": "[1.1.0, 1.1.0]",
-        "resolved": "1.1.0",
-        "contentHash": "mB5CXgkIxn8anfP2Z7d2cZrZ8ZCXX/rsKLPpi0jGXrDYhejEYjKin4+fjyUDzIvAcic1PV7FNfRzjTu/WhmonQ==",
+        "requested": "[1.1.1, 1.1.1]",
+        "resolved": "1.1.1",
+        "contentHash": "B9zqfHuV1+MwcbdK7jjx3P5etMgW3KgWPK/IX3FK7g2E5UeQdm2v9c01CNF1BKbSfMYmAHTn8xSHggPWKgCCCw==",
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection": "10.0.0",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.0",
           "Microsoft.Win32.SystemEvents": "10.0.0",
           "Microsoft.WindowsAppSDK.WinUI": "[2.7.0]",
-          "NativeShellKit.Core": "1.1.0",
+          "NativeShellKit.Core": "1.1.1",
           "System.Security.Cryptography.ProtectedData": "10.0.0"
         }
       },
@@ -136,9 +136,9 @@
       },
       "NativeShellKit.Core": {
         "type": "CentralTransitive",
-        "requested": "[1.1.0, 1.1.0]",
-        "resolved": "1.1.0",
-        "contentHash": "laW7O+vznfCDpKgJwgOYJMRHRX7cigFnY7LO/RB2i6moxZVCo1UEF5acXO6gJv1LBrPOv6vTuS93Hqv6cfKAgw==",
+        "requested": "[1.1.1, 1.1.1]",
+        "resolved": "1.1.1",
+        "contentHash": "VNn/xUtQNbkhc9kuKCGu+iRuD464IIeS4CwuEU3DDsfekjThKRrffMH0n0FSOhDx1JrAzFe6Ycyp1U6M/MfUkQ==",
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection": "10.0.0",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.0",

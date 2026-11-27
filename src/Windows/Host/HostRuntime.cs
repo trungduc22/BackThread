@@ -22,6 +22,7 @@ public sealed class HostRuntime : IDisposable
     private readonly byte[] key;
     private readonly MediaSessions media = new();
     private readonly EventRouter events = new();
+    private readonly NotificationPreviewBuffer notificationPreviews = new();
     private readonly NotificationCollector collector = new();
     private readonly IMultimediaAudioController endpointAudio;
     private readonly VolumeSyncCoordinator volumeSync = new();
@@ -279,7 +280,7 @@ public sealed class HostRuntime : IDisposable
                     ("handoffStage", m.Stage.ToString()),
                     ("shouldStreamLivePcm", m.ShouldStreamLivePcm),
                     ("spotifyConnected", Spotify.IsAuthenticated),
-                    ("notificationAccess", collector.GetAccessStatus()),
+                    ("notificationAccess", NotificationAccessStatus()),
                     ("offload", offloadSnap),
                     ("rulesActive", Rules.ActiveRuleIds),
                     ("rulesPausedUntilUnixMs", Rules.PausedUntilUnixMs),
@@ -1574,7 +1575,10 @@ public sealed class HostRuntime : IDisposable
     {
         var accepted = events.Accept(e); if (accepted is null) return global::BackThread.Transport.WireJson.Object(("accepted", false));
         var c = connection ?? throw new IOException("Agent is not connected");
-        return (await c.RequestAsync(LogicalChannel.Notifications, "event.publish", accepted, ct)).Body;
+        var reply = await c.RequestAsync(LogicalChannel.Notifications, "event.publish", accepted, ct);
+        if (reply.Body.TryGetProperty("accepted", out var acknowledged) && acknowledged.ValueKind == JsonValueKind.True)
+            notificationPreviews.Add(accepted);
+        return reply.Body;
     }
 
     public CompanionEvent[] History() => events.History();
@@ -1693,8 +1697,11 @@ public sealed class HostRuntime : IDisposable
     }
 
     public Task<string> RequestNotificationAccessAsync() => collector.RequestAccessAsync();
-    public string NotificationAccessStatus() => collector.GetAccessStatus();
+    public string NotificationAccessStatus() =>
+        config.Transport == "localhost" && !config.CollectWindowsNotifications ? "Disabled" : collector.GetAccessStatus();
     public NotificationCollectorDiagnostics NotificationDiagnostics() => collector.GetDiagnostics(config.CollectWindowsNotifications);
+    public NotificationPreview[] RecentNotificationPreviews() =>
+        config.Transport == "localhost" || connection is null ? [] : notificationPreviews.Read();
 
     public AudioSyncSnapshot GetAudioSyncSnapshot()
     {

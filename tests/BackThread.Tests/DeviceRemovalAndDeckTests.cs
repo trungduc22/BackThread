@@ -123,7 +123,7 @@ internal static class DeviceRemovalAndDeckTests
                     EnableHttpApi = false,
                     StreamAudio = false,
                     Lan = new LanConfig { Enabled = false, DeviceRegistryPath = Path.Combine(dir, "devices.json") }
-                });
+                }, dataDirectory: dir);
                 string? openedPage = null;
                 var statusRes = await reloaded.ExecuteTileAsync("t-status", runtime, p => openedPage = p);
                 Check.True(statusRes.Success);

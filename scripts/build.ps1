@@ -13,7 +13,7 @@ try {
    & $Dotnet publish $project -c Release -r win-x64 --self-contained true -o $publishPath --nologo
    if ($LASTEXITCODE -ne 0) { throw "Publish failed: $project" }
   }
-  & ./scripts/verify-phase2-feed.ps1
+  & ./scripts/verify-sdk-feed.ps1
   $daemon = 'src/Windows/Daemon/BackThread.Daemon.csproj'
   $flags = @('-p:BackThreadDaemonBuild=true', '-p:BackThreadAot=true')
   & $Dotnet restore $daemon -r win-x64 @flags --locked-mode

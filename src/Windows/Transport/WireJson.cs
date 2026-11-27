@@ -53,9 +53,10 @@ public static class WireJson
         {
             lock (Gate)
             {
-                foreach (IJsonTypeInfoResolver resolver in Resolvers)
+                // Resolving metadata can load a module that registers another context on this thread.
+                for (int index = 0; index < Resolvers.Count; index++)
                 {
-                    JsonTypeInfo? contract = resolver.GetTypeInfo(type, options);
+                    JsonTypeInfo? contract = Resolvers[index].GetTypeInfo(type, options);
                     if (contract is not null)
                         return contract;
                 }

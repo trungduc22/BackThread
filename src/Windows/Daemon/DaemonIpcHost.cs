@@ -31,6 +31,7 @@ public sealed class DaemonIpcHost : IAsyncDisposable
     private readonly ResourceOwner resource = new(ControlPipe.Resource, 8, 16, TimeSpan.FromMinutes(2));
     private readonly Dictionary<string, Func<JsonElement, CancellationToken, Task<object?>>> operations = new(StringComparer.Ordinal);
     private readonly HostRuntime runtime;
+    private readonly NotificationPreviewBuffer? isolatedPreviews;
     private readonly DaemonLog log;
     private readonly Action onShutdownRequested;
     private readonly DateTimeOffset startedUtc = DateTimeOffset.UtcNow;
@@ -41,13 +42,15 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         HostRuntime runtime,
         DaemonLog log,
         Action onShutdownRequested,
-        string? pipeNameOverride = null)
+        string? pipeNameOverride = null,
+        NotificationPreviewBuffer? isolatedPreviews = null)
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(auth);
         this.runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         this.log = log ?? throw new ArgumentNullException(nameof(log));
         this.onShutdownRequested = onShutdownRequested ?? throw new ArgumentNullException(nameof(onShutdownRequested));
+        this.isolatedPreviews = isolatedPreviews;
         var coordinator = new LopitanCoordinator();
         coordinator.RegisterResourceOwner(resource);
         RegisterOperations();
@@ -248,9 +251,7 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             return Done(runtime.GetRulesStatus());
         });
         Register(DaemonOperations.ChargeGuardStatus, (_, _) => Done(runtime.GetChargeGuardStatus()));
-        Register(DaemonOperations.NotificationsStatus, (_, _) => Done(global::BackThread.Transport.WireJson.Object(
-            ("status", runtime.NotificationAccessStatus()),
-            ("diagnostics", runtime.NotificationDiagnostics()))));
+        Register(DaemonOperations.NotificationsStatus, (_, _) => Done(NotificationStatus()));
 
         Register(DaemonOperations.DiagnosticsSnapshot, (_, _) => Done(CaptureDiagnostics()));
         Register(DaemonOperations.LogsTail, (p, _) =>
@@ -269,6 +270,29 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             });
             return Done(global::BackThread.Transport.WireJson.Object(("stopping", true)));
         });
+    }
+
+    private object NotificationStatus()
+    {
+        var previews = isolatedPreviews?.Read() ?? runtime.RecentNotificationPreviews();
+        var diagnostics = isolatedPreviews is null
+            ? runtime.NotificationDiagnostics()
+            : new NotificationCollectorDiagnostics("Disabled", false, false, 0, 0, null, "Isolated IPC fixture.");
+        var json = NotificationPreviewJsonContext.Default.NotificationPreviewArray;
+        // Keep room for diagnostics and the signed envelope, even if each string needs escaping.
+        const int previewBudget = 36 * 1024;
+        byte[] encoded = JsonSerializer.SerializeToUtf8Bytes(previews, json);
+        while (encoded.Length > previewBudget && previews.Length > 1)
+        {
+            int count = Math.Max(1, (int)((long)previews.Length * previewBudget / encoded.Length));
+            previews = previews[..count];
+            encoded = JsonSerializer.SerializeToUtf8Bytes(previews, json);
+        }
+        using var payload = JsonDocument.Parse(encoded);
+        return WireJson.Object(
+            ("status", diagnostics.AccessStatus),
+            ("diagnostics", diagnostics),
+            ("notifications", payload.RootElement.Clone()));
     }
 
     private object StartPairing()
@@ -313,6 +337,10 @@ public sealed class DaemonIpcHost : IAsyncDisposable
     {
         if (!DaemonOperations.All.Contains(operation))
             throw new InvalidOperationException("Operation is not part of the shared allowlist: " + operation);
+
+        if (isolatedPreviews is not null && operation is not (DaemonOperations.StatusGet or DaemonOperations.PeersList
+            or DaemonOperations.NotificationsStatus or DaemonOperations.DaemonShutdown))
+            return;
 
         operations.Add(operation, handler);
     }
@@ -417,3 +445,7 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         return value;
     }
 }
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(NotificationPreview[]))]
+internal sealed partial class NotificationPreviewJsonContext : JsonSerializerContext;

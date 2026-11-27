@@ -42,6 +42,36 @@ await Test("dashboard.native-aot-qr-matrix", () =>
     Check.True(DashboardSelfTest.CheckQr() >= 21);
     return Task.CompletedTask;
 });
+await Test("notifications.preview-ring-capacity-expiry-and-redaction", () =>
+{
+    var clock = new PreviewTestClock();
+    var buffer = new NotificationPreviewBuffer(clock);
+    var router = new EventRouter();
+    DateTimeOffset utc = clock.GetUtcNow();
+    var source = new CompanionEvent("0", "windows.toast", "Private title", "Private body", 1, utc.AddHours(1),
+        Sensitive: true, AppName: "Mail", CreatedUtc: utc);
+    Check.True(buffer.Read().Length == 0);
+    buffer.Add(router.Accept(source, utc)!);
+    var preview = buffer.Read().Single();
+    Check.Equal("Mail", preview.Sender);
+    Check.Equal("Private notification", preview.Title);
+    Check.Equal("Open the source application on Windows", preview.Preview);
+    Check.Equal(utc, preview.TimestampUtc);
+    for (int i = 1; i <= 50; i++)
+        buffer.Add(source with { Id = i.ToString() });
+    var recent = buffer.Read();
+    Check.Equal(50, recent.Length);
+    Check.Equal("50", recent[0].Id);
+    Check.Equal("1", recent[^1].Id);
+    clock.Tick(TimeSpan.FromMinutes(14));
+    Check.Equal(50, buffer.Read().Length);
+    clock.Tick(TimeSpan.FromMinutes(1));
+    buffer.Add(source with { Id = "fresh", Sensitive = false });
+    Check.Equal("fresh", buffer.Read().Single().Id);
+    clock.Tick(TimeSpan.FromMinutes(15));
+    Check.True(buffer.Read().Length == 0);
+    return Task.CompletedTask;
+});
 await Test("dashboard.peer-mixer-generation-fence", async () =>
 {
     var state = new PeerMixerState();
@@ -380,7 +410,7 @@ await Test("host.receiver-audio-error-preserves-session", async () =>
         }catch(Exception)when(peerStop.IsCancellationRequested){}
     },ct);
     string keyPath=Path.Combine(root,"audio-error-host.key");await File.WriteAllTextAsync(keyPath,Convert.ToHexString(key),ct);
-    var host=new HostRuntime(new HostConfig{KeyFile=keyPath,Transport="localhost",DevicePort=port,ApiPort=apiPort,StreamAudio=failStartup,FixtureAudio=true});
+    var host=new HostRuntime(new HostConfig{KeyFile=keyPath,Transport="localhost",DevicePort=port,ApiPort=apiPort,StreamAudio=failStartup,FixtureAudio=true}, dataDirectory: Path.Combine(root, "receiver-audio"));
     using var hostStop=CancellationTokenSource.CreateLinkedTokenSource(ct);Task running=host.RunAsync(hostStop.Token);
     try{
         await Check.Eventually(()=>{var state=JsonSerializer.SerializeToElement(host.Status,Message.Json);return Task.FromResult(state.GetProperty("state").GetString()=="connected"&&state.GetProperty("audioError").GetString()=="injected receiver failure");});
@@ -395,7 +425,7 @@ await Test("host.local-api-authentication-and-auto-reconnect", async () =>
     await using var server = new AgentServer(0, key, Path.Combine(root, "host")) { DisconnectAfterAudioPackets = 40 }; server.Start();
     var reservation = new TcpListener(IPAddress.Loopback, 0); reservation.Start(); int apiPort = ((IPEndPoint)reservation.LocalEndpoint).Port; reservation.Stop();
     string keyPath = Path.Combine(root, "host.key"); await File.WriteAllTextAsync(keyPath, Convert.ToHexString(key), ct);
-    var host = new HostRuntime(new HostConfig { KeyFile = keyPath, Transport = "localhost", DevicePort = server.Port, ApiPort = apiPort, StreamAudio = true, FixtureAudio = true });
+    var host = new HostRuntime(new HostConfig { KeyFile = keyPath, Transport = "localhost", DevicePort = server.Port, ApiPort = apiPort, StreamAudio = true, FixtureAudio = true }, dataDirectory: Path.Combine(root, "fixture-audio"));
     using var hostStop = CancellationTokenSource.CreateLinkedTokenSource(ct); var running = host.RunAsync(hostStop.Token);
     using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{apiPort}"), Timeout = TimeSpan.FromSeconds(5) };
     try
@@ -469,7 +499,7 @@ if (OperatingSystem.IsWindows())
         string keyPath = Path.Combine(root, "hiberdesk-bridge.key");
         await File.WriteAllTextAsync(keyPath, Convert.ToHexString(key), ct);
         var config = new HostConfig { KeyFile = keyPath, Transport = "localhost", ApiPort = apiPort, EnableHiberDeskBridge = true, StreamAudio = false };
-        using var host = new HostRuntime(config);
+        using var host = new HostRuntime(config, dataDirectory: Path.Combine(root, "hiberdesk"));
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var handler = new SocketsHttpHandler
         {

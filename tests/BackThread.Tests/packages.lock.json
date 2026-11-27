@@ -4,9 +4,9 @@
     "net10.0-windows10.0.19041": {
       "NativeShellKit.Core": {
         "type": "Direct",
-        "requested": "[1.1.0, 1.1.0]",
-        "resolved": "1.1.0",
-        "contentHash": "laW7O+vznfCDpKgJwgOYJMRHRX7cigFnY7LO/RB2i6moxZVCo1UEF5acXO6gJv1LBrPOv6vTuS93Hqv6cfKAgw==",
+        "requested": "[1.1.1, 1.1.1]",
+        "resolved": "1.1.1",
+        "contentHash": "VNn/xUtQNbkhc9kuKCGu+iRuD464IIeS4CwuEU3DDsfekjThKRrffMH0n0FSOhDx1JrAzFe6Ycyp1U6M/MfUkQ==",
         "dependencies": {
           "Microsoft.Extensions.DependencyInjection": "10.0.0",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.0",

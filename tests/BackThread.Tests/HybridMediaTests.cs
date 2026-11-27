@@ -205,7 +205,7 @@ internal static class HybridMediaTests
                 CollectWindowsNotifications = false
             };
 
-            using (var host = new HostRuntime(cfg))
+            using (var host = new HostRuntime(cfg, dataDirectory: Path.Combine(root, "hybrid")))
             {
                 using var hostStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 var running = host.RunAsync(hostStop.Token);
@@ -236,7 +236,7 @@ internal static class HybridMediaTests
             }
 
             // Fresh host connection reconciles independent playback over media.sync without restarting playback.
-            using var host2 = new HostRuntime(cfg);
+            using var host2 = new HostRuntime(cfg, dataDirectory: Path.Combine(root, "hybrid"));
             using var host2Stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var running2 = host2.RunAsync(host2Stop.Token);
             try
@@ -308,7 +308,7 @@ internal static class HybridMediaTests
                 StreamAudio = false,
                 CollectWindowsNotifications = false
             };
-            using var host = new HostRuntime(cfg);
+            using var host = new HostRuntime(cfg, dataDirectory: Path.Combine(root, "hybrid"));
             using var hostStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
             Task hostTask = host.RunAsync(hostStop.Token);
             try
@@ -572,7 +572,7 @@ internal static class HybridMediaTests
                 SpotifyClientId = "cid-1",
                 SpotifyRedirectUri = $"http://127.0.0.1:{apiPort}/v1/spotify/callback"
             };
-            using var host = new HostRuntime(cfg, new InMemorySpotifyTokenStore(), mockHttp);
+            using var host = new HostRuntime(cfg, new InMemorySpotifyTokenStore(), mockHttp, dataDirectory: Path.Combine(root, "spotify"));
             using var hostStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var running = host.RunAsync(hostStop.Token);
 
@@ -682,7 +682,7 @@ internal static class HybridMediaTests
                 AudioOutputMode = AudioOutputMode.Both
             };
 
-            using (var host = new HostRuntime(cfg, audioController: mockAudio))
+            using (var host = new HostRuntime(cfg, audioController: mockAudio, dataDirectory: Path.Combine(root, "mock-audio")))
             {
                 using var hostStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 var running = host.RunAsync(hostStop.Token);
@@ -760,7 +760,7 @@ internal static class HybridMediaTests
                 CollectWindowsNotifications = false
             };
 
-            using var host = new HostRuntime(cfg, audioController: mockAudio);
+            using var host = new HostRuntime(cfg, audioController: mockAudio, dataDirectory: Path.Combine(root, "mock-audio"));
             using var hostStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var running = host.RunAsync(hostStop.Token);
             using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{apiPort}"), Timeout = TimeSpan.FromSeconds(5) };
@@ -843,7 +843,7 @@ internal static class HybridMediaTests
                 CollectWindowsNotifications = false
             };
 
-            using var host = new HostRuntime(cfg, telemetryProvider: telemetry);
+            using var host = new HostRuntime(cfg, telemetryProvider: telemetry, dataDirectory: Path.Combine(root, "telemetry"));
             using var hostStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var running = host.RunAsync(hostStop.Token);
             using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{apiPort}"), Timeout = TimeSpan.FromSeconds(5) };
@@ -926,7 +926,7 @@ internal static class HybridMediaTests
             }
             string keyPath = Path.Combine(root, "notif-diag.key");
             await File.WriteAllTextAsync(keyPath, Convert.ToHexString(key), ct);
-            using var host = new HostRuntime(new HostConfig { KeyFile = keyPath, Transport = "localhost", DevicePort = server.Port, ApiPort = apiPort, StreamAudio = false, CollectWindowsNotifications = true });
+            using var host = new HostRuntime(new HostConfig { KeyFile = keyPath, Transport = "localhost", DevicePort = server.Port, ApiPort = apiPort, StreamAudio = false, CollectWindowsNotifications = true }, dataDirectory: Path.Combine(root, "notification-diagnostics"));
             using var hostStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var running = host.RunAsync(hostStop.Token);
             using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{apiPort}"), Timeout = TimeSpan.FromSeconds(5) };

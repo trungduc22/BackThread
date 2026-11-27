@@ -392,7 +392,7 @@ internal static class UpgradeFeaturesTests
                 }
             };
 
-            using var host = new HostRuntime(cfg, audioMixer: mixer);
+            using var host = new HostRuntime(cfg, audioMixer: mixer, dataDirectory: Path.Combine(root, "wifi-e2e"));
             using var hostStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var hostTask = host.RunAsync(hostStop.Token);
 

@@ -18,6 +18,11 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args.Contains("--integration-test-host", StringComparer.OrdinalIgnoreCase))
+            return await IntegrationTestHost.RunAsync(Value(args, "--data-directory"),
+                args.Contains("--seed-notification", StringComparer.OrdinalIgnoreCase)).ConfigureAwait(false);
+        if (args.Contains("--seed-notification", StringComparer.OrdinalIgnoreCase))
+            return 2;
         if (args.Contains("--smoke-test", StringComparer.OrdinalIgnoreCase))
             return await SmokeTest.RunAsync(Console.Out, args.Contains("--require-native-aot", StringComparer.Ordinal)).ConfigureAwait(false);
         if (args.Contains("--audio-probe", StringComparer.OrdinalIgnoreCase))

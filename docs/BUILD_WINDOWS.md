@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-Use Windows 10 build 19041 or newer on x64 with the .NET SDK pinned in global.json. Install MSVC and a Windows SDK for Native AOT linking. Extract the approved Phase 2 SDK feed to artifacts/phase2-feed and run scripts/verify-phase2-feed.ps1 before publishing. A matching .NET runtime alone is insufficient for building. Install the SDK normally or keep an official, checksum-verified portable SDK in a separate directory and pass its executable to the scripts.
+Use Windows 10 build 19041 or newer on x64 with the .NET SDK pinned in global.json. Install MSVC and a Windows SDK for Native AOT linking. Extract the approved SDK 1.1.1 feed to artifacts/phase5-feed and run scripts/verify-sdk-feed.ps1 before publishing. A matching .NET runtime alone is insufficient for building. Install the SDK normally or keep an official, checksum-verified portable SDK in a separate directory and pass its executable to the scripts.
 
 ```powershell
 ./scripts/build.ps1 -Dotnet 'C:\Tools\dotnet\dotnet.exe'
