@@ -7,6 +7,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, nullable) void (^onScanQrTapped)(void);
 @property(nonatomic, copy, nullable) void (^onEvictCacheTapped)(void);
 @property(nonatomic, copy, nullable) void (^onClearHistoryTapped)(void);
+@property(nonatomic, copy, nullable) void (^onSensorPodChanged)(BOOL enabled);
 
 - (void)updateDiagnosticsWithConnection:(NSString *)connection
                                pcmStats:(NSDictionary *)pcmStats

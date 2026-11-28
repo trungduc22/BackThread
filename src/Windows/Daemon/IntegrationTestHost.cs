@@ -10,7 +10,7 @@ namespace BackThread.Daemon;
 
 internal static class IntegrationTestHost
 {
-    internal static async Task<int> RunAsync(string? directory, bool seed)
+    internal static async Task<int> RunAsync(string? directory, bool seed, string? senseDirectory)
     {
         try
         {
@@ -27,12 +27,19 @@ internal static class IntegrationTestHost
                 throw new InvalidOperationException("Expected a fresh backthread-t6-<guid> directory directly under Temp.");
 
             Directory.CreateDirectory(root);
+            if (senseDirectory is not null && (!Path.IsPathFullyQualified(senseDirectory) ||
+                !string.Equals(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(senseDirectory))),
+                    Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())), StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("Isolate the test DSP immediately below Temp.");
             string keyPath = Path.Combine(root, "session.key");
             Authentication.CreateKey(keyPath);
             var config = new HostConfig
             {
                 KeyFile = keyPath, Transport = "localhost", StreamAudio = false,
-                EnableHttpApi = false, CollectWindowsNotifications = false
+                EnableHttpApi = false, CollectWindowsNotifications = false,
+                EnableWorldSenses = senseDirectory is not null, SenseDspDirectory = senseDirectory,
+                SenseDspSignerSpkiBase64 = senseDirectory is null ? null :
+                    File.ReadAllText(Path.Combine(senseDirectory, "sense_dsp.public.spki.txt")).Trim()
             };
             var identity = DaemonContract.CreateIdentity(root);
             identity.EnsureDirectoriesExist();
@@ -45,9 +52,22 @@ internal static class IntegrationTestHost
             }
 
             using var runtime = new HostRuntime(config, audioController: new NoAudioEndpoint(), dataDirectory: root);
+            if (senseDirectory is not null)
+            {
+                if (runtime.Senses.LoadError != LopitanCore.Engine.NativeModuleError.None)
+                    throw new InvalidOperationException("The isolated DSP did not validate: " + runtime.Senses.LoadError);
+                short[] fixture = new short[1920];
+                for (int i = 0; i < fixture.Length; i++)
+                    fixture[i] = (short)(i / 20 % 2 == 0 ? 1024 : -1024);
+                runtime.Senses.ObserveAudio(fixture);
+                Array.Clear(fixture);
+                if (runtime.Senses.Snapshot()[0].Availability != LopitanCore.Abstractions.SenseAvailability.Ready)
+                    throw new InvalidOperationException("The isolated DSP did not produce metrics.");
+            }
             using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             await using var pipe = new DaemonIpcHost(identity, ControlPipe.CreateAuthenticator(identity),
-                runtime, new DaemonLog(), () => stop.Cancel(), ControlPipe.GetName(identity, ControlPipe.InstanceSuffix(root)), buffer);
+                runtime, new DaemonLog(), () => stop.Cancel(), ControlPipe.GetName(identity, ControlPipe.InstanceSuffix(root)),
+                buffer, senseFixture: senseDirectory is not null);
             pipe.Start();
             using var process = Process.GetCurrentProcess();
             bool native = !RuntimeFeature.IsDynamicCodeSupported && process.Modules.Cast<ProcessModule>().All(

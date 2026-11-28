@@ -20,7 +20,8 @@ public static class Program
     {
         if (args.Contains("--integration-test-host", StringComparer.OrdinalIgnoreCase))
             return await IntegrationTestHost.RunAsync(Value(args, "--data-directory"),
-                args.Contains("--seed-notification", StringComparer.OrdinalIgnoreCase)).ConfigureAwait(false);
+                args.Contains("--seed-notification", StringComparer.OrdinalIgnoreCase),
+                Value(args, "--sense-fixture")).ConfigureAwait(false);
         if (args.Contains("--seed-notification", StringComparer.OrdinalIgnoreCase))
             return 2;
         if (args.Contains("--smoke-test", StringComparer.OrdinalIgnoreCase))

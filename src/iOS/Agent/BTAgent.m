@@ -2,6 +2,7 @@
 #import "../AudioReceiver/BTAudioReceiver.h"
 #import "../Transport/BTWifiClient.h"
 #import "../Worker/BTWorkerEngine.h"
+#import "../Sensors/BTSensorPod.h"
 #import "../../Shared/Protocol/bt_wire.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CommonCrypto/CommonHMAC.h>
@@ -137,6 +138,7 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
 
 @implementation BTAgent {
     NSData *_key;
+    BTSensorPod *_sensorPod;
     NSString *_root;
     NSString *_configDir;
     NSString *_deviceId;
@@ -332,7 +334,8 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
     if ([type isEqual:@"media.command"] || [type isEqual:@"action.invoke"] || [type isEqual:@"deck.invoke"] || [type isEqual:@"deck.profile.set"] || [type isEqual:@"deck.snapshot.get"] || [type isEqual:@"job.cancel"] || [type isEqual:@"audio.output.set"] || [type isEqual:@"audio.volume.set"] || [type isEqual:@"audio.control.get"])
         m[@"id"] = [[[NSUUID UUID] UUIDString] lowercaseString];
     NSData *data = [NSJSONSerialization dataWithJSONObject:m options:0 error:nil];
-    return data && data.length <= 65536 && [self writeFrame:data channel:channel peer:peer];
+    return data && data.length <= ([type isEqualToString:@"sensor.pod.frame"] ? 256u : 65536u)
+        && [self writeFrame:data channel:channel peer:peer];
 }
 
 - (NSDictionary *)readFromFd:(int)fd wifiStream:(BTTlsStream *)wifiStream header:(BTHeader *)h payload:(NSData **)payload timeout:(NSTimeInterval)timeout {
@@ -639,6 +642,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
 }
 
 - (void)stop {
+    [self setSensorPodEnabled:NO];
     [_tx lock];
     _stopping = YES;
     if (_listener >= 0) shutdown(_listener, SHUT_RDWR);
@@ -669,6 +673,26 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
 
 - (void)sendMediaMessage:(NSString *)type body:(NSDictionary *)body {
     [self sendControlMessage:type body:body channel:3];
+}
+
+- (BOOL)isSensorPodEnabled { return _sensorPod != nil; }
+
+- (void)setSensorPodEnabled:(BOOL)enabled {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self setSensorPodEnabled:enabled]; });
+        return;
+    }
+    if (!enabled) {
+        [_sensorPod stop];
+        _sensorPod = nil;
+        return;
+    }
+    if (_sensorPod) return;
+    _sensorPod = [BTSensorPod new];
+    __weak BTAgent *weakSelf = self;
+    [_sensorPod startWithPublish:^(NSDictionary<NSString *, NSNumber *> *frame) {
+        [weakSelf sendControlMessage:@"sensor.pod.frame" body:frame channel:1];
+    }];
 }
 
 - (void)sendControlMessage:(NSString *)type body:(NSDictionary *)body channel:(uint16_t)channel {

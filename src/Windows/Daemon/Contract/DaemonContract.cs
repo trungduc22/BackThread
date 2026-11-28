@@ -1,4 +1,5 @@
 using NativeShellKit.Abstractions.Identity;
+using LopitanCore.Abstractions;
 
 namespace BackThread.Desktop;
 
@@ -102,7 +103,8 @@ public static class DaemonOperations
         OffloadStatus, OffloadEvaluate, PowerProfileSet,
         GpuSample, ProcessesSample, DevSample,
         RulesStatus, RulesPause, ChargeGuardStatus, NotificationsStatus,
-        DiagnosticsSnapshot, LogsTail, DaemonShutdown, LiveActivityQuery, CompatibilityProbe
+        DiagnosticsSnapshot, LogsTail, DaemonShutdown, LiveActivityQuery, CompatibilityProbe,
+        InterAppOperations.SenseSnapshotQuery, InterAppOperations.SenseCapabilitiesQuery
     ];
 
     /// <summary>Media transport commands the dashboard may forward (no free-form strings reach the router).</summary>

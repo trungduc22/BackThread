@@ -31,7 +31,7 @@ async Task Test(string name, Func<Task> action)
 }
 await Test("dashboard.generated-json-allowlist", async () =>
 {
-    Check.Equal(44, AppIpcContract.Verify(requireReflectionDisabled: false));
+    Check.Equal(46, AppIpcContract.Verify(requireReflectionDisabled: false));
     Check.True(AppJsonContext.Default.GetTypeInfo(typeof(UriBuilder)) is null);
     await Check.Throws<ArgumentException>(() => Task.FromResult(
         AppIpcContract.Encode(DaemonOperations.PeersAudioGainSet, new PeerTargetRequest("peer", 7))));
@@ -42,6 +42,37 @@ await Test("dashboard.native-aot-qr-matrix", () =>
     Check.True(DashboardSelfTest.CheckQr() >= 21);
     return Task.CompletedTask;
 });
+await Test("sense.pod.defaults-off", async () =>
+{
+    await using var pod = new BackThreadSensePod(new HostConfig());
+    Check.True(pod.Snapshot().All(sample => sample.Availability == LopitanCore.Abstractions.SenseAvailability.OptedOut));
+});
+if (Environment.GetEnvironmentVariable("BACKTHREAD_TEST_SENSE_DSP") is { } signedDsp)
+{
+    await Test("sense.pod.signed-dsp-and-tamper", async () =>
+    {
+        string island = Directory.CreateDirectory(Path.Combine(root, "sense-dsp")).FullName;
+        foreach (string file in new[] { "sense_dsp.dll", "sense_dsp.manifest.json" })
+            File.Copy(Path.Combine(signedDsp, file), Path.Combine(island, file));
+        var config = new HostConfig
+        {
+            EnableWorldSenses = true,
+            SenseDspDirectory = island,
+            SenseDspSignerSpkiBase64 = File.ReadAllText(Path.Combine(signedDsp, "sense_dsp.public.spki.txt"))
+        };
+        await using (var pod = new BackThreadSensePod(config))
+        {
+            Check.Equal(LopitanCore.Engine.NativeModuleError.None, pod.LoadError);
+            short[] synthetic = new short[1920];
+            Array.Fill(synthetic, (short)1024);
+            pod.ObserveAudio(synthetic);
+            Check.True(pod.Snapshot()[0].Metrics?.ContainsKey("rmsDbfs") == true);
+        }
+        using (var image = File.Open(Path.Combine(island, "sense_dsp.dll"), FileMode.Append)) image.WriteByte(1);
+        await using var modified = new BackThreadSensePod(config);
+        Check.Equal(LopitanCore.Engine.NativeModuleError.HashMismatch, modified.LoadError);
+    });
+}
 if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("BACKTHREAD_TEST_SOUNDBUBBLE") is { } dll)
 {
     await Test("soundbubble.signed-c11-limiter-and-quiesce", () =>

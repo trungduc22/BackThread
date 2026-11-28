@@ -526,6 +526,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     _settingsView = [BTSettingsView new];
     _settingsView.onPairTapped = ^{ [weakSelf pair]; };
     _settingsView.onScanQrTapped = ^{ [weakSelf scanQrCode]; };
+    _settingsView.onSensorPodChanged = ^(BOOL enabled) { weakSelf.agent.sensorPodEnabled = enabled; };
     _settingsView.onEvictCacheTapped = ^{
         BTViewController *strong = weakSelf;
         BTDirectMediaPlayer *p = strong ? strong->_directPlayer : nil;
@@ -1160,14 +1161,16 @@ static UIColor *BTSubtleConnectedDotColor(void) {
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions options))completionHandler {
     (void)center;
     (void)notification;
+#if defined(__IPHONE_14_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_14_0
     if (@available(iOS 14.0, *)) {
         completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound);
-    } else {
+        return;
+    }
+#endif
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        completionHandler(UNNotificationPresentationOptionAlert | UNNotificationPresentationOptionSound);
+    completionHandler(UNNotificationPresentationOptionAlert | UNNotificationPresentationOptionSound);
 #pragma clang diagnostic pop
-    }
 }
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center

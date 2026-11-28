@@ -33,6 +33,7 @@ public sealed class DaemonIpcHost : IAsyncDisposable
     private readonly Dictionary<string, Func<JsonElement, CancellationToken, Task<object?>>> operations = new(StringComparer.Ordinal);
     private readonly HostRuntime runtime;
     private readonly NotificationPreviewBuffer? isolatedPreviews;
+    private readonly bool senseFixture;
     private readonly DaemonLog log;
     private readonly Action onShutdownRequested;
     private readonly DateTimeOffset startedUtc = DateTimeOffset.UtcNow;
@@ -45,7 +46,8 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         Action onShutdownRequested,
         string? pipeNameOverride = null,
         NotificationPreviewBuffer? isolatedPreviews = null,
-        bool serveCanonical = false)
+        bool serveCanonical = false,
+        bool senseFixture = false)
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(auth);
@@ -53,6 +55,7 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         this.log = log ?? throw new ArgumentNullException(nameof(log));
         this.onShutdownRequested = onShutdownRequested ?? throw new ArgumentNullException(nameof(onShutdownRequested));
         this.isolatedPreviews = isolatedPreviews;
+        this.senseFixture = senseFixture;
         var coordinator = new LopitanCoordinator();
         coordinator.RegisterResourceOwner(resource);
         RegisterOperations();
@@ -83,6 +86,25 @@ public sealed class DaemonIpcHost : IAsyncDisposable
 
     private void RegisterOperations()
     {
+        Register(InterAppOperations.SenseSnapshotQuery, (_, _) =>
+        {
+            SenseSignal[] signals = runtime.Senses.Snapshot();
+            if (signals.Any(signal => SensePrivacyGuard.Validate(signal) != SensePrivacyResult.Accepted))
+                throw new SensePrivacyException();
+            return Done(JsonSerializer.SerializeToElement(signals, WorldSensesJsonContext.Default.SenseSignalArray));
+        });
+        Register(InterAppOperations.SenseCapabilitiesQuery, (_, _) =>
+            Done(JsonSerializer.SerializeToElement(runtime.Senses.Snapshot().Select(signal => new SenseCapabilityDescriptor(
+                signal.SourceAppId, signal.Kind, signal.PrivacyClass, signal.Availability)).ToArray(),
+                WorldSensesJsonContext.Default.SenseCapabilityDescriptorArray)));
+        if (senseFixture)
+            Register(InterAppOperations.SenseSignalPublish, (payload, ct) =>
+            {
+                ct.ThrowIfCancellationRequested();
+                if (SensePrivacyGuard.TryRead(Encoding.UTF8.GetBytes(payload.GetRawText()), out _) != SensePrivacyResult.Accepted)
+                    throw new SensePrivacyException();
+                return Done(WireJson.Object(("validated", true)));
+            });
         Register(DaemonOperations.StatusGet, (_, _) => Done(runtime.Status));
         Register(DaemonOperations.TelemetryGet, (_, _) => Done(runtime.LatestTelemetry));
         Register(DaemonOperations.LanStatus, (_, _) => Done(runtime.LanStatus));
@@ -290,7 +312,7 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         });
         Register(DaemonOperations.ChargeGuardStatus, (_, _) => Done(runtime.GetChargeGuardStatus()));
         Register(DaemonOperations.NotificationsStatus, (_, _) => Done(NotificationStatus()));
-        Register(DaemonOperations.CompatibilityProbe, (_, _) => Done(WireJson.Object(("protocolVersion", "2.0"), ("sdkVersion", "1.1.2"))));
+        Register(DaemonOperations.CompatibilityProbe, (_, _) => Done(WireJson.Object(("protocolVersion", "2.0"), ("sdkVersion", "1.1.3"))));
         Register(DaemonOperations.LiveActivityQuery, (_, _) =>
         {
             var now = DateTimeOffset.UtcNow;
@@ -390,7 +412,8 @@ public sealed class DaemonIpcHost : IAsyncDisposable
 
         if (isolatedPreviews is not null && operation is not (DaemonOperations.StatusGet or DaemonOperations.PeersList
             or DaemonOperations.NotificationsStatus or DaemonOperations.DaemonShutdown
-            or DaemonOperations.LiveActivityQuery or DaemonOperations.CompatibilityProbe or DaemonOperations.AudioModeSet))
+            or DaemonOperations.LiveActivityQuery or DaemonOperations.CompatibilityProbe or DaemonOperations.AudioModeSet
+            or InterAppOperations.SenseSnapshotQuery or InterAppOperations.SenseCapabilitiesQuery or InterAppOperations.SenseSignalPublish))
             return;
 
         operations.Add(operation, handler);
@@ -422,6 +445,7 @@ public sealed class DaemonIpcHost : IAsyncDisposable
                 return Result(TaskExecutionState.Completed, null, null, json);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (SensePrivacyException) { return Result(TaskExecutionState.Failed, SensePrivacyGuard.ErrorCode, "Signal rejected."); }
             catch (Exception ex) when (ex is InvalidDataException or ArgumentException or JsonException or FormatException)
             {
                 return Result(TaskExecutionState.Failed, "INVALID_REQUEST", ex.Message);
@@ -445,6 +469,7 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         WireJson.Read<T>(body, Json) ?? throw new InvalidDataException("Invalid peer payload.");
 
     private static Task<object?> Done(object? value) => Task.FromResult(value);
+    private sealed class SensePrivacyException : Exception;
 
     private static string RequireString(JsonElement p, string name, int maxLength)
     {

@@ -52,7 +52,15 @@
         btnRow.spacing = 8;
         btnRow.distribution = UIStackViewDistributionFillEqually;
 
-        UIStackView *diagStack = [[UIStackView alloc] initWithArrangedSubviews:@[diagTitle, _diagLabel, _audioLabel, _cacheFeedbackLabel, btnRow]];
+        UILabel *podLabel = [BTTheme labelWithSize:13 weight:UIFontWeightRegular color:[BTTheme textPrimary]];
+        podLabel.text = @"Share motion with the paired PC";
+        UISwitch *pod = [UISwitch new];
+        pod.accessibilityLabel = podLabel.text;
+        [pod addTarget:self action:@selector(sensorPodChanged:) forControlEvents:UIControlEventValueChanged];
+        UIStackView *podRow = [[UIStackView alloc] initWithArrangedSubviews:@[podLabel, pod]];
+        podRow.spacing = 8;
+        podRow.alignment = UIStackViewAlignmentCenter;
+        UIStackView *diagStack = [[UIStackView alloc] initWithArrangedSubviews:@[diagTitle, _diagLabel, _audioLabel, _cacheFeedbackLabel, btnRow, podRow]];
         diagStack.axis = UILayoutConstraintAxisVertical;
         diagStack.spacing = 8;
         diagStack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -139,6 +147,10 @@
         ]];
     }
     return self;
+}
+
+- (void)sensorPodChanged:(UISwitch *)sender {
+    if (self.onSensorPodChanged) self.onSensorPodChanged(sender.isOn);
 }
 
 - (void)pairTapped { if (self.onPairTapped) self.onPairTapped(); }

@@ -24,6 +24,9 @@ public sealed record HostConfig
     public string? SoundBubbleDirectory { get; init; }
     public string? SoundBubbleSignerSpkiBase64 { get; init; }
     public float SoundBubbleDucking { get; init; }
+    public bool EnableWorldSenses { get; init; }
+    public string? SenseDspDirectory { get; init; }
+    public string? SenseDspSignerSpkiBase64 { get; init; }
     /// <summary>auto | usb | wifi | localhost</summary>
     public string Transport { get; set; } = "auto";
     public int MaxPeerSessions { get; set; } = 4;

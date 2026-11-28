@@ -12,6 +12,7 @@
 @property(nonatomic, copy, readonly) NSString *activeRoute;
 @property(atomic, copy) NSString *deviceName;
 @property(atomic) BOOL memoryPressure;
+@property(nonatomic, getter=isSensorPodEnabled) BOOL sensorPodEnabled;
 
 - (instancetype)initWithKey:(NSData *)key storage:(NSString *)storage;
 - (void)updateKey:(NSData *)key;
