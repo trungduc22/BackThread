@@ -407,7 +407,7 @@ public sealed class DaemonIpcHost : IAsyncDisposable
 
     private void Register(string operation, Func<JsonElement, CancellationToken, Task<object?>> handler)
     {
-        if (!DaemonOperations.All.Contains(operation))
+        if (!DaemonOperations.All.Contains(operation) && !(senseFixture && operation == InterAppOperations.SenseSignalPublish))
             throw new InvalidOperationException("Operation is not part of the shared allowlist: " + operation);
 
         if (isolatedPreviews is not null && operation is not (DaemonOperations.StatusGet or DaemonOperations.PeersList
