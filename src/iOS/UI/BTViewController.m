@@ -527,6 +527,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     _settingsView.onPairTapped = ^{ [weakSelf pair]; };
     _settingsView.onScanQrTapped = ^{ [weakSelf scanQrCode]; };
     _settingsView.onSensorPodChanged = ^(BOOL enabled) { weakSelf.agent.sensorPodEnabled = enabled; };
+    _settingsView.onTactileTrigger = ^{ [weakSelf.agent sendTactileTrigger]; };
     _settingsView.onEvictCacheTapped = ^{
         BTViewController *strong = weakSelf;
         BTDirectMediaPlayer *p = strong ? strong->_directPlayer : nil;

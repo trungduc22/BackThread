@@ -259,7 +259,7 @@ public sealed partial class MainWindow : Window
             typeof(NskIcon).Assembly.GetName().Version?.ToString(3) ?? "—",
             assembly.GetName().Version?.ToString() ?? "—", parts.Length == 2 ? parts[1] : "—",
             updater.Options.Channel.ToString(), "MIT", new Uri("https://github.com/trungduc22/BackThread"),
-            LopitanCoreVersion: "0.5.0-alpha.1", ModuleSummary: modules.ListModules().Count.ToString()));
+            LopitanCoreVersion: "0.6.0-alpha.1", ModuleSummary: modules.ListModules().Count.ToString()));
     }
 
     private ScrollViewer CreateUpdates()

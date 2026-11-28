@@ -33,11 +33,17 @@ internal static class IntegrationTestHost
                 throw new InvalidOperationException("Isolate the test DSP immediately below Temp.");
             string keyPath = Path.Combine(root, "session.key");
             Authentication.CreateKey(keyPath);
+            string? ring = senseDirectory is null ? null : Path.Combine(senseDirectory, "trusted-module-keyring.json");
+            if (ring is not null && !File.Exists(ring)) ring = null;
+            bool useGestures = ring is not null && File.Exists(Path.Combine(senseDirectory!, "acoustic_gesture.dll"));
             var config = new HostConfig
             {
                 KeyFile = keyPath, Transport = "localhost", StreamAudio = false,
                 EnableHttpApi = false, CollectWindowsNotifications = false,
                 EnableWorldSenses = senseDirectory is not null, SenseDspDirectory = senseDirectory,
+                TrustedModuleKeyringPath = ring, EnableAcousticGestures = useGestures, AcousticGestureDirectory = senseDirectory,
+                AcousticGestureSignerSpkiBase64 = useGestures
+                    ? File.ReadAllText(Path.Combine(senseDirectory!, "signer.public.spki.txt")).Trim() : null,
                 SenseDspSignerSpkiBase64 = senseDirectory is null ? null :
                     File.ReadAllText(Path.Combine(senseDirectory, "sense_dsp.public.spki.txt")).Trim()
             };
@@ -63,6 +69,21 @@ internal static class IntegrationTestHost
                 Array.Clear(fixture);
                 if (runtime.Senses.Snapshot()[0].Availability != LopitanCore.Abstractions.SenseAvailability.Ready)
                     throw new InvalidOperationException("The isolated DSP did not produce metrics.");
+            }
+            if (useGestures)
+            {
+                Span<short> impulse = stackalloc short[1920];
+                impulse.Clear();
+                for (int i = 0; i < 64; ++i) impulse[i * 2] = (short)((i % 2 == 0 ? 27_000 : -27_000) * (64 - i) / 64);
+                runtime.Gestures.ObserveAudio(impulse);
+                Span<short> silence = stackalloc short[1920];
+                silence.Clear();
+                for (int i = 0; i < 8; ++i) runtime.Gestures.ObserveAudio(silence);
+                runtime.Gestures.ObserveAudio(impulse);
+                impulse.Clear();
+                if (runtime.Gestures.LoadError != LopitanCore.Engine.NativeModuleError.None ||
+                    runtime.Gestures.Snapshot().Kind != LopitanCore.Abstractions.AcousticGestureKind.DoubleClap)
+                    throw new InvalidOperationException("Isolated gesture fixture failed: " + runtime.Gestures.LoadError);
             }
             using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             await using var pipe = new DaemonIpcHost(identity, ControlPipe.CreateAuthenticator(identity),

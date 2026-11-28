@@ -45,6 +45,14 @@
     }];
 }
 
+- (void)confirmTactileTrigger {
+    if (@available(iOS 10.0, *)) {
+        UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [haptic prepare];
+        [haptic impactOccurred];
+    }
+}
+
 - (void)stop {
     [_motion stopDeviceMotionUpdates];
     _motion = nil;

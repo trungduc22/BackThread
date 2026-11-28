@@ -24,6 +24,10 @@ public sealed record HostConfig
     public string? SoundBubbleDirectory { get; init; }
     public string? SoundBubbleSignerSpkiBase64 { get; init; }
     public float SoundBubbleDucking { get; init; }
+    public bool EnableAcousticGestures { get; init; }
+    public string? AcousticGestureDirectory { get; init; }
+    public string? AcousticGestureSignerSpkiBase64 { get; init; }
+    public string? TrustedModuleKeyringPath { get; init; }
     public bool EnableWorldSenses { get; init; }
     public string? SenseDspDirectory { get; init; }
     public string? SenseDspSignerSpkiBase64 { get; init; }

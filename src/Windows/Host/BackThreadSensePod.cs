@@ -49,7 +49,12 @@ public sealed class BackThreadSensePod : ISenseSignalSource
             byte[] publicKey = Convert.FromBase64String(trust);
             signer.ImportSubjectPublicKeyInfo(publicKey, out int read);
             if (read != publicKey.Length) { LoadError = NativeModuleError.InvalidTrustKey; return; }
-            LoadError = NativeSenseProcessorHost.Open(path, manifest, signer, 48_000, 2, out processor);
+            var keyring = ModuleTrust.ReadKeyring(settings.TrustedModuleKeyringPath);
+            LoadError = keyring is not null
+                ? NativeSenseProcessorHost.Open(path, manifest, keyring, signer, 48_000, 2, out processor)
+                : settings.TrustedModuleKeyringPath is null
+                    ? NativeSenseProcessorHost.Open(path, manifest, signer, 48_000, 2, out processor)
+                    : NativeModuleError.UntrustedKey;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or FormatException or CryptographicException)
         { LoadError = NativeModuleError.FileUnavailable; }

@@ -4,12 +4,12 @@
     "net10.0-windows10.0.19041": {
       "LopitanCore.Ipc": {
         "type": "Direct",
-        "requested": "[0.5.0-alpha.1, 0.5.0-alpha.1]",
-        "resolved": "0.5.0-alpha.1",
-        "contentHash": "kHReHItPxtjq8x048MFL7cDfoqC31NJ7gGu2lIR1L4Om0jgSfTQHOcp3yCXdxkouEZqFAyXBYfcFr/B5j0d/cg==",
+        "requested": "[0.6.0-alpha.1, 0.6.0-alpha.1]",
+        "resolved": "0.6.0-alpha.1",
+        "contentHash": "Y3E6maecTxxF2QKfdKa9daaGvdCF78L5DKhO4LZSAYNZYU3lG9En8KBho6eUotg3vTsO8+U8vbvQfmk1s1GgFQ==",
         "dependencies": {
-          "LopitanCore.Abstractions": "0.5.0-alpha.1",
-          "LopitanCore.Engine": "0.5.0-alpha.1"
+          "LopitanCore.Abstractions": "0.6.0-alpha.1",
+          "LopitanCore.Engine": "0.6.0-alpha.1"
         }
       },
       "Microsoft.DotNet.ILCompiler": {
@@ -47,19 +47,19 @@
       },
       "NativeShellKit.UI": {
         "type": "Direct",
-        "requested": "[1.1.3, 1.1.3]",
-        "resolved": "1.1.3",
-        "contentHash": "zESgGMZyQjeF6bDYdYWQwiHLNWSF10a1y01ogGd8w2XqDiziUxIba6DMnyQLBA2sKQDAHiFD0BM1SyMZNh+PMg==",
+        "requested": "[1.1.4, 1.1.4]",
+        "resolved": "1.1.4",
+        "contentHash": "eXsVZmSaLfR0NY9jsqpVxMc+zZDfC2aFNk6635RJUCh4JtG5qmr+0vh4ASqALAII3wJeYNIA1cscvvhgoJEEYA==",
         "dependencies": {
-          "LopitanCore.Abstractions": "[0.5.0-alpha.1]",
-          "LopitanCore.Engine": "[0.5.0-alpha.1]",
-          "LopitanCore.Ipc": "[0.5.0-alpha.1]",
+          "LopitanCore.Abstractions": "[0.6.0-alpha.1]",
+          "LopitanCore.Engine": "[0.6.0-alpha.1]",
+          "LopitanCore.Ipc": "[0.6.0-alpha.1]",
           "Microsoft.Extensions.DependencyInjection": "10.0.0",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.0",
           "Microsoft.Win32.SystemEvents": "10.0.0",
           "Microsoft.WindowsAppSDK.WinUI": "[2.7.0]",
-          "NativeShellKit.Core": "1.1.3",
-          "System.Security.Cryptography.ProtectedData": "10.0.0"
+          "NativeShellKit.Core": "1.1.4",
+          "System.Security.Cryptography.ProtectedData": "10.0.15"
         }
       },
       "Net.Codecrete.QrCodeGenerator": {
@@ -70,8 +70,8 @@
       },
       "LopitanCore.Abstractions": {
         "type": "Transitive",
-        "resolved": "0.5.0-alpha.1",
-        "contentHash": "8rCa8KyX8cuoCTE5ZtIP/DjM2EKEz89ue3NKnrONVUmYuf7LRIMUWwhoP0X9sc/BD4kAH4i0N7MXmxHon63Geg=="
+        "resolved": "0.6.0-alpha.1",
+        "contentHash": "Uj306mwlghcBs/YNPHnBbqWUmJ/6897cERoS1xk7ppSXdJZCEY9O3RwNBtCXw6i+7CP4n/izbL0dO5sVAeRZxA=="
       },
       "Microsoft.Extensions.DependencyInjection": {
         "type": "Transitive",
@@ -134,31 +134,32 @@
       },
       "System.Security.Cryptography.ProtectedData": {
         "type": "Transitive",
-        "resolved": "10.0.0",
-        "contentHash": "qy6C3gQRTrfhFfuiIYU1jNwWfFdJpBVo1BARW7jgMm1zTEm3LRzLLyOLJGaAuKE+nZCGkEP71y4rj9NWjqLGdQ=="
+        "resolved": "10.0.15",
+        "contentHash": "AG49oTxB0R4YQJzeIIHRgqyaI3SOT8Q8vEfGUcju2WxOvsBkDJU4FKTQ8gYQAYCxmHOHqyJL0UDGcCf8nzRoiw=="
       },
       "LopitanCore.Engine": {
         "type": "CentralTransitive",
-        "requested": "[0.5.0-alpha.1, 0.5.0-alpha.1]",
-        "resolved": "0.5.0-alpha.1",
-        "contentHash": "ZHVS6KdsmLb2OiaWsA1iEUrrJ5nkwPrXY+be2bVjQMiN6OML/v906Ixeeap5O8z+x5JDQ8Q67ZPo8kNHoqNhQw==",
+        "requested": "[0.6.0-alpha.1, 0.6.0-alpha.1]",
+        "resolved": "0.6.0-alpha.1",
+        "contentHash": "KnXmV06Kp9GZvIgDvzJ8W0WeW87DVYrf54SHZUpf8jLAcv3KlpEp+iRjkZ90H3i2PHoDe31066VH39G2g9/GWg==",
         "dependencies": {
-          "LopitanCore.Abstractions": "0.5.0-alpha.1"
+          "LopitanCore.Abstractions": "0.6.0-alpha.1",
+          "System.Security.Cryptography.ProtectedData": "10.0.15"
         }
       },
       "NativeShellKit.Core": {
         "type": "CentralTransitive",
-        "requested": "[1.1.3, 1.1.3]",
-        "resolved": "1.1.3",
-        "contentHash": "ssg0HlijIAUol7aSDCV3nNQ42v8IJQAROmjmfiugRgCyomj/Fz6/xS5pMcbsHCha+0aHZrmt9P/iZFesDxdqog==",
+        "requested": "[1.1.4, 1.1.4]",
+        "resolved": "1.1.4",
+        "contentHash": "obWQutBZ2q3YF3JQAmrU1oaxdQaW8yiUUU5q5Vz1gboTGE2cwBVzBBAISPB05AUn/wT/n583X4PnsqsBmhF1IA==",
         "dependencies": {
-          "LopitanCore.Abstractions": "[0.5.0-alpha.1]",
-          "LopitanCore.Engine": "[0.5.0-alpha.1]",
-          "LopitanCore.Ipc": "[0.5.0-alpha.1]",
+          "LopitanCore.Abstractions": "[0.6.0-alpha.1]",
+          "LopitanCore.Engine": "[0.6.0-alpha.1]",
+          "LopitanCore.Ipc": "[0.6.0-alpha.1]",
           "Microsoft.Extensions.DependencyInjection": "10.0.0",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.0",
           "Microsoft.Win32.SystemEvents": "10.0.0",
-          "System.Security.Cryptography.ProtectedData": "10.0.0"
+          "System.Security.Cryptography.ProtectedData": "10.0.15"
         }
       }
     },

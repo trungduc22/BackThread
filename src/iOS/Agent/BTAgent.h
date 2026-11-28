@@ -21,6 +21,7 @@
 - (void)triggerWifiReconnect;
 - (void)setNativePlaybackActive:(BOOL)active;
 - (void)command:(NSString *)type body:(NSDictionary *)body;
+- (void)sendTactileTrigger;
 - (void)sendMediaMessage:(NSString *)type body:(NSDictionary *)body;
 - (void)sendControlMessage:(NSString *)type body:(NSDictionary *)body channel:(uint16_t)channel;
 - (void)sendViewportTab:(NSString *)tab awake:(BOOL)awake dimmed:(BOOL)dimmed;

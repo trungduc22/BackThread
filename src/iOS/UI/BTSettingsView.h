@@ -9,6 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, nullable) void (^onClearHistoryTapped)(void);
 @property(nonatomic, copy, nullable) void (^onSensorPodChanged)(BOOL enabled);
 
+@property(nonatomic, copy, nullable) void (^onTactileTrigger)(void);
+
 - (void)updateDiagnosticsWithConnection:(NSString *)connection
                                pcmStats:(NSDictionary *)pcmStats
                           sessionStatus:(NSDictionary *)sessionStatus;

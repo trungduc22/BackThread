@@ -53,14 +53,21 @@
         btnRow.distribution = UIStackViewDistributionFillEqually;
 
         UILabel *podLabel = [BTTheme labelWithSize:13 weight:UIFontWeightRegular color:[BTTheme textPrimary]];
-        podLabel.text = @"Share motion with the paired PC";
+        podLabel.text = @"Share motion and tactile triggers with the paired PC";
         UISwitch *pod = [UISwitch new];
         pod.accessibilityLabel = podLabel.text;
         [pod addTarget:self action:@selector(sensorPodChanged:) forControlEvents:UIControlEventValueChanged];
         UIStackView *podRow = [[UIStackView alloc] initWithArrangedSubviews:@[podLabel, pod]];
         podRow.spacing = 8;
         podRow.alignment = UIStackViewAlignmentCenter;
-        UIStackView *diagStack = [[UIStackView alloc] initWithArrangedSubviews:@[diagTitle, _diagLabel, _audioLabel, _cacheFeedbackLabel, btnRow, podRow]];
+        UILabel *tactile = [BTTheme labelWithSize:13 weight:UIFontWeightSemibold color:[BTTheme textPrimary]];
+        tactile.text = @"Double-tap here to send a desk trigger";
+        tactile.numberOfLines = 0;
+        tactile.userInteractionEnabled = YES;
+        UITapGestureRecognizer *quick = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tactileTapped:)];
+        quick.numberOfTapsRequired = 2;
+        [tactile addGestureRecognizer:quick];
+        UIStackView *diagStack = [[UIStackView alloc] initWithArrangedSubviews:@[diagTitle, _diagLabel, _audioLabel, _cacheFeedbackLabel, btnRow, podRow, tactile]];
         diagStack.axis = UILayoutConstraintAxisVertical;
         diagStack.spacing = 8;
         diagStack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -147,6 +154,11 @@
         ]];
     }
     return self;
+}
+
+- (void)tactileTapped:(UITapGestureRecognizer *)gesture {
+    if (gesture.state == UIGestureRecognizerStateRecognized && self.onTactileTrigger)
+        self.onTactileTrigger();
 }
 
 - (void)sensorPodChanged:(UISwitch *)sender {

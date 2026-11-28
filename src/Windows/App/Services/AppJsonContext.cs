@@ -121,6 +121,8 @@ internal static class AppIpcContract
         [DaemonOperations.DaemonShutdown] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.LiveActivityQuery] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.CompatibilityProbe] = new(Json.EmptyRequest, Json.JsonElement),
+        [LopitanCore.Abstractions.InterAppOperations.GestureSnapshotQuery] = new(Json.EmptyRequest,
+            LopitanCore.Abstractions.CognitiveJsonContext.Default.GestureSnapshot),
         [LopitanCore.Abstractions.InterAppOperations.SenseSnapshotQuery] = new(Json.EmptyRequest,
             LopitanCore.Abstractions.WorldSensesJsonContext.Default.SenseSignalArray),
         [LopitanCore.Abstractions.InterAppOperations.SenseCapabilitiesQuery] = new(Json.EmptyRequest,
@@ -139,7 +141,7 @@ internal static class AppIpcContract
 
     internal static int Verify(bool requireReflectionDisabled)
     {
-        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 46 ||
+        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 47 ||
             DaemonOperations.All.Distinct(StringComparer.Ordinal).Count() != Operations.Count ||
             !DaemonOperations.All.All(Operations.ContainsKey))
             throw new InvalidOperationException("App IPC metadata or reflection configuration differs from the daemon allowlist.");

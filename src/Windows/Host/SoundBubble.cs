@@ -27,7 +27,14 @@ internal sealed class SoundBubble(NativeAudioProcessorHost host, float ducking) 
             signer.ImportSubjectPublicKeyInfo(key, out int read);
             if (read != key.Length)
                 return null;
-            var state = NativeAudioProcessorHost.Open(Path.Combine(directory, "soundbubble.dll"), manifest, signer, 48000, 2, out var host);
+            var modulePath = Path.Combine(directory, "soundbubble.dll");
+            var keyring = ModuleTrust.ReadKeyring(config.TrustedModuleKeyringPath);
+            NativeAudioProcessorHost? host = null;
+            var state = keyring is not null
+                ? NativeAudioProcessorHost.Open(modulePath, manifest, keyring, signer, 48_000, 2, out host)
+                : config.TrustedModuleKeyringPath is null
+                    ? NativeAudioProcessorHost.Open(modulePath, manifest, signer, 48_000, 2, out host)
+                    : NativeModuleError.UntrustedKey;
             if (state == NativeModuleError.None && host is not null)
                 return new(host, float.IsFinite(config.SoundBubbleDucking) ? Math.Clamp(config.SoundBubbleDucking, 0, 1) : 0);
             log?.Invoke("SoundBubble bypassed: " + state);

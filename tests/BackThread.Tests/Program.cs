@@ -31,7 +31,7 @@ async Task Test(string name, Func<Task> action)
 }
 await Test("dashboard.generated-json-allowlist", async () =>
 {
-    Check.Equal(46, AppIpcContract.Verify(requireReflectionDisabled: false));
+    Check.Equal(47, AppIpcContract.Verify(requireReflectionDisabled: false));
     Check.True(AppJsonContext.Default.GetTypeInfo(typeof(UriBuilder)) is null);
     await Check.Throws<ArgumentException>(() => Task.FromResult(
         AppIpcContract.Encode(DaemonOperations.PeersAudioGainSet, new PeerTargetRequest("peer", 7))));
@@ -46,6 +46,14 @@ await Test("sense.pod.defaults-off", async () =>
 {
     await using var pod = new BackThreadSensePod(new HostConfig());
     Check.True(pod.Snapshot().All(sample => sample.Availability == LopitanCore.Abstractions.SenseAvailability.OptedOut));
+});
+await Test("gesture.defaults-off", () =>
+{
+    using var pod = new BackThreadGesturePod(new HostConfig());
+    short[] synthetic = new short[1920];
+    pod.ObserveAudio(synthetic);
+    Check.Equal(LopitanCore.Abstractions.SenseAvailability.OptedOut, pod.Snapshot().Availability);
+    return Task.CompletedTask;
 });
 if (Environment.GetEnvironmentVariable("BACKTHREAD_TEST_SENSE_DSP") is { } signedDsp)
 {

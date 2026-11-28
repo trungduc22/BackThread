@@ -63,6 +63,7 @@ public sealed class HostRuntime : IDisposable
     public SpotifyProvider Spotify { get; }
     public HostConfig Config => config;
     public BackThreadSensePod Senses { get; }
+    public BackThreadGesturePod Gestures { get; }
     public DeviceRegistry Devices { get; }
     public ActiveRouteManager ActiveRoute { get; } = new();
     public QrPairingService Pairing { get; } = new();
@@ -91,6 +92,7 @@ public sealed class HostRuntime : IDisposable
     {
         this.config = config;
         Senses = new(config);
+        Gestures = new(config);
         if (config.MaxPeerSessions is < 1 or > 4)
             throw new InvalidDataException("maxPeerSessions must be between 1 and 4.");
         peers = new PeerSessions(config.MaxPeerSessions, TimeSpan.FromSeconds(20));
@@ -866,9 +868,10 @@ public sealed class HostRuntime : IDisposable
                 streaming = peer.Bridge.RunAsync(conn, config.FixtureAudio, slice.Token, audioProfile: profile,
                     enableSilenceSleep: !config.FixtureAudio, startPayload: start,
                     localMixer: peer.SupportsMixer ? null : () => (peer.Mixer.Gain, peer.Mixer.Muted),
-                    captureProcessor: config.EnableWorldSenses ? samples =>
+                    captureProcessor: config.EnableWorldSenses || config.EnableAcousticGestures ? samples =>
                     {
                         Senses.ObserveAudio(samples);
+                        Gestures.ObserveAudio(samples);
                         soundBubble?.Process(samples);
                     } : soundBubble is null ? null : soundBubble.Process);
                 while (!streaming.IsCompleted && Router.ShouldStreamLivePcm && packetMs == peers.PacketMs(peer))
@@ -1165,6 +1168,13 @@ public sealed class HostRuntime : IDisposable
             if (ReferenceEquals(peers.Selected, peer) && bat is int lv && chg is bool isChg)
                 ChargeGuard.RecordPhoneBattery(lv, isChg, thermal);
             Devices.UpdateHealth(peer.DeviceId, thermal, bat, chg);
+            return;
+        }
+
+        if (m.Type == "sensor.pod.gesture")
+        {
+            if (f.Channel == LogicalChannel.Control && f.Payload.Length <= 256 && peers.IsCurrent(peer, PeerSessions.Media))
+                Gestures.ObserveTactile(m.Body);
             return;
         }
 
@@ -1813,6 +1823,7 @@ public sealed class HostRuntime : IDisposable
 
     public void Dispose()
     {
+        Gestures.Dispose();
         Senses.DisposeAsync().GetAwaiter().GetResult();
         media.Changed -= SignalMediaChanged;
         SafeRestorePcMute();

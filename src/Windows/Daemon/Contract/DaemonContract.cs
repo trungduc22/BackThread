@@ -104,7 +104,7 @@ public static class DaemonOperations
         GpuSample, ProcessesSample, DevSample,
         RulesStatus, RulesPause, ChargeGuardStatus, NotificationsStatus,
         DiagnosticsSnapshot, LogsTail, DaemonShutdown, LiveActivityQuery, CompatibilityProbe,
-        InterAppOperations.SenseSnapshotQuery, InterAppOperations.SenseCapabilitiesQuery
+        InterAppOperations.SenseSnapshotQuery, InterAppOperations.SenseCapabilitiesQuery, InterAppOperations.GestureSnapshotQuery
     ];
 
     /// <summary>Media transport commands the dashboard may forward (no free-form strings reach the router).</summary>

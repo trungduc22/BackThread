@@ -86,6 +86,8 @@ public sealed class DaemonIpcHost : IAsyncDisposable
 
     private void RegisterOperations()
     {
+        Register(InterAppOperations.GestureSnapshotQuery, (_, _) =>
+            Done(JsonSerializer.SerializeToElement(runtime.Gestures.Snapshot(), CognitiveJsonContext.Default.GestureSnapshot)));
         Register(InterAppOperations.SenseSnapshotQuery, (_, _) =>
         {
             SenseSignal[] signals = runtime.Senses.Snapshot();
@@ -312,7 +314,7 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         });
         Register(DaemonOperations.ChargeGuardStatus, (_, _) => Done(runtime.GetChargeGuardStatus()));
         Register(DaemonOperations.NotificationsStatus, (_, _) => Done(NotificationStatus()));
-        Register(DaemonOperations.CompatibilityProbe, (_, _) => Done(WireJson.Object(("protocolVersion", "2.0"), ("sdkVersion", "1.1.3"))));
+        Register(DaemonOperations.CompatibilityProbe, (_, _) => Done(WireJson.Object(("protocolVersion", "2.0"), ("sdkVersion", "1.1.4"))));
         Register(DaemonOperations.LiveActivityQuery, (_, _) =>
         {
             var now = DateTimeOffset.UtcNow;
@@ -413,7 +415,8 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         if (isolatedPreviews is not null && operation is not (DaemonOperations.StatusGet or DaemonOperations.PeersList
             or DaemonOperations.NotificationsStatus or DaemonOperations.DaemonShutdown
             or DaemonOperations.LiveActivityQuery or DaemonOperations.CompatibilityProbe or DaemonOperations.AudioModeSet
-            or InterAppOperations.SenseSnapshotQuery or InterAppOperations.SenseCapabilitiesQuery or InterAppOperations.SenseSignalPublish))
+            or InterAppOperations.SenseSnapshotQuery or InterAppOperations.SenseCapabilitiesQuery or InterAppOperations.SenseSignalPublish
+            or InterAppOperations.GestureSnapshotQuery))
             return;
 
         operations.Add(operation, handler);

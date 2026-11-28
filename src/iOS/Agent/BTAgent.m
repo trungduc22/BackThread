@@ -139,6 +139,7 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
 @implementation BTAgent {
     NSData *_key;
     BTSensorPod *_sensorPod;
+    NSTimeInterval _lastTactileTrigger;
     NSString *_root;
     NSString *_configDir;
     NSString *_deviceId;
@@ -693,6 +694,16 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
     [_sensorPod startWithPublish:^(NSDictionary<NSString *, NSNumber *> *frame) {
         [weakSelf sendControlMessage:@"sensor.pod.frame" body:frame channel:1];
     }];
+}
+
+- (void)sendTactileTrigger {
+    NSAssert(NSThread.isMainThread, @"Tactile triggers come from the explicit settings gesture.");
+    if (!_sensorPod || ![self selectedPeer]) return;
+    NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
+    if (_lastTactileTrigger && now - _lastTactileTrigger < 1.0) return;
+    _lastTactileTrigger = now;
+    [self sendControlMessage:@"sensor.pod.gesture" body:@{@"kind": @"DoubleDeskKnock"} channel:1];
+    [_sensorPod confirmTactileTrigger];
 }
 
 - (void)sendControlMessage:(NSString *)type body:(NSDictionary *)body channel:(uint16_t)channel {

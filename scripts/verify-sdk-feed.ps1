@@ -1,12 +1,12 @@
-param([string]$Feed = (Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts/phase9-feed'))
+param([string]$Feed = (Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts/phase10-feed'))
 
 $ErrorActionPreference = 'Stop'
 $approved = @{
-    'LopitanCore.Abstractions.0.5.0-alpha.1.nupkg' = 'F2074581EC9C18E4FE957FBD32AFCF078A308B0C785EB295EC2F7BBB4672B27D'
-    'LopitanCore.Engine.0.5.0-alpha.1.nupkg' = 'FBFEA70F329E6CF0384F2115DCCF15B1DCB9023BF508E9A4046C5C9F5E1948F4'
-    'LopitanCore.Ipc.0.5.0-alpha.1.nupkg' = '65778D3BAC6ED85ADCAD159028D64215C2A10042241A870736868CEE5E13E914'
-    'NativeShellKit.Core.1.1.3.nupkg' = '9D0FE28940F9B55A24FE2A3C6A4D6053775A12623824D5E4AC63E912E398B6E4'
-    'NativeShellKit.UI.1.1.3.nupkg' = '1CC4CCC129F31C2DD54DB103C54F95DD81B5E0C5A656B30E343F19AC0FC13CCF'
+    'LopitanCore.Abstractions.0.6.0-alpha.1.nupkg' = '8674F9C102CAA46EBB48097E66FDC60AF06B394A56A5E7E08F5697C617F5FC94'
+    'LopitanCore.Engine.0.6.0-alpha.1.nupkg' = '094B17348999899B95B788B5247325E45A94ED562C6AE8CF3A72BBF290FE9CD0'
+    'LopitanCore.Ipc.0.6.0-alpha.1.nupkg' = '93E2D9F10EBA37C17156D76D2B9C47CCA89D713334F3D2F741CF1D62F7B7CB58'
+    'NativeShellKit.Core.1.1.4.nupkg' = '3832EDC99D4D857D37033CB01E35E4BB1829FA5E48FB397CBF8D5B9BDE0979A1'
+    'NativeShellKit.UI.1.1.4.nupkg' = '5CCF194B29372700143E714FF56B4E8E69C59571EBC72CB70CF20ECC1251C3EA'
 }
 $files = @(Get-ChildItem -LiteralPath $Feed -Filter '*.nupkg' -File)
 if ($files.Count -ne $approved.Count) { throw 'Unexpected SDK feed package count.' }
