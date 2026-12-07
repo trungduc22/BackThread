@@ -297,9 +297,9 @@ static NSString *BTNotifStr(id val, NSString *fallback) {
         self.backgroundColor = [BTTheme groupedBackgroundColor];
         _events = @[];
 
-        UILabel *header = [BTTheme labelWithSize:13 weight:UIFontWeightSemibold color:[BTTheme textSecondary]];
-        header.text = @"RECENT NOTIFICATIONS";
-        UIButton *clearBtn = [BTTheme pillButtonWithTitle:@"Clear" target:self action:@selector(clearTapped)];
+        UILabel *header = [BTTheme labelWithSize:12 weight:UIFontWeightSemibold color:[BTTheme textSecondary]];
+        header.text = @"HISTORY";
+        UIButton *clearBtn = [BTTheme compactPillButtonWithTitle:@"Clear" target:self action:@selector(clearTapped)];
 
         UIStackView *top = [[UIStackView alloc] initWithArrangedSubviews:@[header, clearBtn]];
         top.axis = UILayoutConstraintAxisHorizontal;
@@ -429,9 +429,9 @@ static NSString *BTNotifStr(id val, NSString *fallback) {
         bodyLbl.numberOfLines = 3;
         bodyLbl.text = BTNotifStr(ev[@"body"], @"");
 
-        UIButton *inspectBtn = [BTTheme pillButtonWithTitle:@"Open" target:self action:@selector(replayTapped:)];
+        UIButton *inspectBtn = [BTTheme compactPillButtonWithTitle:@"Open" target:self action:@selector(replayTapped:)];
         inspectBtn.tag = i;
-        UIButton *delBtn = [BTTheme pillButtonWithTitle:@"Delete" target:self action:@selector(deleteTapped:)];
+        UIButton *delBtn = [BTTheme compactPillButtonWithTitle:@"Delete" target:self action:@selector(deleteTapped:)];
         delBtn.tag = i;
         UIStackView *btnRow = [[UIStackView alloc] initWithArrangedSubviews:@[inspectBtn, delBtn]];
         btnRow.axis = UILayoutConstraintAxisHorizontal;

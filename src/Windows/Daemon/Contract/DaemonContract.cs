@@ -72,6 +72,7 @@ public static class DaemonOperations
     public const string AudioSyncStatus = "audio.sync.status";
     public const string AudioSyncSet = "audio.sync.set";
     public const string AudioSyncCalibrate = "audio.sync.calibrate";
+    public const string AudioSyncBeep = "audio.sync.beep";
     public const string MediaStatus = "media.status";
     public const string MediaSubmit = "media.submit";
     public const string MediaCommand = "media.command";
@@ -101,7 +102,7 @@ public static class DaemonOperations
         PeersList, PeersSelect, PeersAudioGainSet, PeersAudioMuteSet, PeersLeaseStatus,
         DeckState, DeckSave, DeckInvoke, DeckProfileSet, DeckPresetApply,
         AudioState, AudioModeSet, AudioVolumeSet, AudioMixerList, AudioMixerSet,
-        AudioSyncStatus, AudioSyncSet, AudioSyncCalibrate,
+        AudioSyncStatus, AudioSyncSet, AudioSyncCalibrate, AudioSyncBeep,
         MediaStatus, MediaSubmit, MediaCommand, MediaReturn,
         OffloadStatus, OffloadEvaluate, PowerProfileSet,
         GpuSample, ProcessesSample, DevSample,

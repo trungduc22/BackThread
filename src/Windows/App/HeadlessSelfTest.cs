@@ -34,7 +34,7 @@ internal static partial class HeadlessSelfTest
             ];
             string[] missing = resources.Where(path => !File.Exists(Path.Combine(AppContext.BaseDirectory, path))).ToArray();
             string[] windows = GetWindows(process);
-            bool passed = (!requireAot || native) && windows.Length == 0 && sdk == "1.1.4" && icons == 58 && missing.Length == 0;
+            bool passed = (!requireAot || native) && windows.Length == 0 && sdk == "1.1.6" && icons == 58 && missing.Length == 0;
             Write(new(passed, native, clrModules, windows.Length, operations, qrSize, sdk, icons, missing, WindowClasses: windows));
             return passed ? 0 : 2;
         }

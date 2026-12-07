@@ -63,9 +63,9 @@
         _titleLabel = [BTTheme labelWithSize:14 weight:UIFontWeightSemibold color:[BTTheme textPrimary]];
         _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
 
-        _aspectButton = [BTTheme pillButtonWithTitle:@"Fill" target:self action:@selector(toggleAspect)];
-        _returnButton = [BTTheme pillButtonWithTitle:@"To Windows" target:self action:@selector(returnToWindows)];
-        _collapseButton = [BTTheme pillButtonWithTitle:@"Studio" target:self action:@selector(collapseFocus)];
+        _aspectButton = [BTTheme compactPillButtonWithTitle:@"Fill" target:self action:@selector(toggleAspect)];
+        _returnButton = [BTTheme compactPillButtonWithTitle:@"To Windows" target:self action:@selector(returnToWindows)];
+        _collapseButton = [BTTheme compactPillButtonWithTitle:@"Done" target:self action:@selector(collapseFocus)];
 
         [_modeBadge setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         [_aspectButton setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];

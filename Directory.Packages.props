@@ -5,7 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- Architect-approved SDK packages -->
-    <PackageVersion Include="NativeShellKit.UI" Version="[1.1.4]" />
+    <PackageVersion Include="NativeShellKit.UI" Version="[1.1.6]" />
     <PackageVersion Include="NativeShellKit.Core" Version="[1.1.4]" />
     <PackageVersion Include="LopitanCore.Engine" Version="[0.6.0-alpha.1]" />
     <PackageVersion Include="LopitanCore.Ipc" Version="[0.6.0-alpha.1]" />

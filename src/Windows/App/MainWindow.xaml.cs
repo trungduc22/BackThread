@@ -19,6 +19,7 @@ using NativeShellKit.Updating;
 using NativeShellKit.Windows.SingleInstance;
 using NativeShellKit.Windows.Startup;
 using NativeShellKit.WinUI.Shell;
+using NativeShellKit.WinUI.Theming;
 
 namespace BackThread.App;
 
@@ -70,7 +71,6 @@ public sealed partial class MainWindow : Window
         sdkText = new SdkText(localization.EffectiveLanguageCode);
         logger = new RedactingFileLogger(host.Services.GetRequiredService<AppIdentity>());
         logger.Log(SdkLogLevel.Info, "Dashboard", "BackThread dashboard opened.");
-        theme.ApplyTheme(appearance.Current.Theme);
         effects.Enabled = appearance.Current.VisualEffects;
         ShellFrame.NavigationAnimationsEnabled = effects.Enabled;
         effects.Changed += (_, _) => ShellFrame.NavigationAnimationsEnabled = effects.Enabled;
@@ -92,6 +92,15 @@ public sealed partial class MainWindow : Window
             windowService,
             window: this,
             appTitle: localization.T("app.title"));
+        if (theme is WinUiThemeService wts)
+        {
+            wts.ApplyTheme(appearance.Current.Theme, AccentSourceMode.System, null, ShellBackdropKind.MicaAlt);
+            wts.TryApplyBackdrop(this, ShellBackdropKind.MicaAlt);
+        }
+        else
+        {
+            theme.ApplyTheme(appearance.Current.Theme);
+        }
 
         if (windowService is ShellWindowService sws)
         {
@@ -126,7 +135,10 @@ public sealed partial class MainWindow : Window
 
     private async void SetThemeMode(AppThemeMode mode)
     {
-        theme.ApplyTheme(mode);
+        if (theme is WinUiThemeService wts)
+            wts.ApplyTheme(mode, AccentSourceMode.System, null, ShellBackdropKind.MicaAlt);
+        else
+            theme.ApplyTheme(mode);
         try
         {
             var prefs = appearance.Current;
@@ -166,21 +178,23 @@ public sealed partial class MainWindow : Window
         Add("overview", localization.T("nav.overview"), "home",
             () => new OverviewPage(daemon, NavigateTo, this, effects, localization), 0);
         Add("devices", localization.T("nav.devices"), "phone_laptop", () => new DevicesPairingPage(daemon, localization), 1);
-        Add("connection", localization.T("nav.connection"), "wifi_1", () => new ConnectionPage(daemon, NavigateTo, localization), 2);
-        Add("audio", localization.T("nav.audio"), "speaker_2", () => new AudioPage(daemon, localization), 3);
-        Add("media", localization.T("nav.media"), "play", () => new MediaPipPage(daemon), 4);
-        Add("notifications", localization.T("nav.notifications"), "alert", () => new NotificationsIntegrationsPage(daemon, notifications), 5);
-        Add("deck", localization.T("nav.deck"), "grid", () => new StreamDeckPage(daemon, localization), 6);
-        Add("workers", localization.T("nav.workers"), "bot", () => new WorkersRulesPage(daemon), 7);
-        Add("modules", sdkText["Modules"], "apps", CreateModules, 8);
+        Add("audio", localization.T("nav.audio"), "speaker_2", () => new AudioPage(daemon, localization), 2);
+        Add("deck", localization.T("nav.deck"), "grid", () => new StreamDeckPage(daemon, localization), 3);
+
+        // Secondary & specialized routes live inside Settings / Quick Actions so the rail stays compact (4 top + Settings).
+        Add("connection", localization.T("nav.connection"), "wifi_1", () => new ConnectionPage(daemon, NavigateTo, localization), 10, hidden: true);
+        Add("media", localization.T("nav.media"), "play", () => new MediaPipPage(daemon), 11, hidden: true);
+        Add("notifications", localization.T("nav.notifications"), "alert", () => new NotificationsIntegrationsPage(daemon, notifications), 12, hidden: true);
+        Add("workers", localization.T("nav.workers"), "bot", () => new WorkersRulesPage(daemon), 13, hidden: true);
+        Add("modules", sdkText["Modules"], "apps", CreateModules, 14, hidden: true);
         Add("settings", sdkText["Settings"], "settings", CreateSettings, 9, footer: true);
         Add("diagnostics", sdkText["Diagnostics"], "stethoscope", () => new DiagnosticsPage(sdkText, logger),
-            10, hidden: true);
-        Add("about", sdkText["About"], "info", CreateAbout, 11, hidden: true);
-        Add("updates", sdkText["App update"], "arrow_sync", CreateUpdates, 12, hidden: true);
+            15, hidden: true);
+        Add("about", sdkText["About"], "info", CreateAbout, 16, hidden: true);
+        Add("updates", sdkText["App update"], "arrow_sync", CreateUpdates, 17, hidden: true);
         Add("advanced", localization.T("nav.advanced"), "wrench",
             () => new AdvancedPage(daemon, localization, startup, diagnostics, windowService as ShellWindowService,
-                () => theme.CurrentMode, SetThemeMode, Close), 13, hidden: true);
+                () => theme.CurrentMode, SetThemeMode, Close), 18, hidden: true);
 
         void Add(string id, string label, string icon, Func<object> factory, int order, bool footer = false, bool hidden = false) =>
             navigation.RegisterRoute(new NavigationRouteDescriptor(id, label, "", factory, Order: order,
@@ -192,15 +206,31 @@ public sealed partial class MainWindow : Window
     {
         var page = new StandardSettingsPage(sdkText, appearance, updateSettings, theme, effects,
             () => NavigateTo("diagnostics"), () => NavigateTo("about"), updater,
-            AppSettingsCapabilities.Modules | AppSettingsCapabilities.Autostart, capability =>
+            AppSettingsCapabilities.Autostart, capability =>
                 capability == AppSettingsCapabilities.Modules ? RouteButton(sdkText["Modules"], "modules") : CreateAutostartToggle());
 
         if (page.Content is ScrollViewer { Content: StackPanel body })
         {
+            body.Padding = new Thickness(16, 0, 16, 16);
             body.Children.OfType<UpdateSettingsCard>().Single().OnBeforeInstallExitAsync = StopForUpdateAsync;
             body.Children.Add(new SettingsRow
             {
+                Header = localization.T("nav.notifications"),
+                Description = localization.T("settings.notifications_desc"),
+                Icon = NskIcon.Create("alert"),
+                ActionContent = RouteButton(localization.T("nav.notifications"), "notifications")
+            });
+            body.Children.Add(new SettingsRow
+            {
+                Header = localization.T("nav.workers"),
+                Description = localization.T("settings.workers_desc"),
+                Icon = NskIcon.Create("bot"),
+                ActionContent = RouteButton(localization.T("nav.workers"), "workers")
+            });
+            body.Children.Add(new SettingsRow
+            {
                 Header = localization.T("nav.advanced"),
+                Description = localization.T("settings.advanced_desc"),
                 Icon = NskIcon.Create("wrench"),
                 ActionContent = RouteButton(localization.T("nav.advanced"), "advanced")
             });

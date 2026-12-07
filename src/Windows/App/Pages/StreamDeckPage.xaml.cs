@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.UI;
+using NativeShellKit.DesignSystem.Controls;
 
 namespace BackThread.App.Pages;
 
@@ -34,14 +35,14 @@ public sealed partial class StreamDeckPage : Page
 
     private void ApplyLocalization()
     {
-        PageTitleText.Text = loc.T("deck.title");
-        PageSubtitleText.Text = loc.T("deck.subtitle");
+        PageLayout.Title = loc.T("deck.title");
+        PageLayout.Subtitle = loc.T("deck.subtitle");
         AddTileButton.Content = loc.T("deck.add_tile");
-        NewProfileButton.Content = loc.T("deck.new_profile");
-        NewPageButton.Content = loc.T("deck.new_page");
+        NewProfileItem.Text = loc.T("deck.new_profile");
+        NewPageItem.Text = loc.T("deck.new_page");
         PresetButton.Content = loc.T("deck.preset");
-        ExportButton.Content = loc.T("deck.export");
-        ImportButton.Content = loc.T("deck.import");
+        ExportItem.Text = loc.T("deck.export");
+        ImportItem.Text = loc.T("deck.import");
     }
 
     private async Task LoadAsync()
@@ -125,6 +126,17 @@ public sealed partial class StreamDeckPage : Page
         RenderGrid();
     }
 
+    private double lastGridWidth;
+
+    private void OnTilesGridSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (Math.Abs(e.NewSize.Width - lastGridWidth) >= 24)
+        {
+            lastGridWidth = e.NewSize.Width;
+            RenderGrid();
+        }
+    }
+
     private void RenderGrid()
     {
         TilesGrid.Children.Clear();
@@ -135,7 +147,8 @@ public sealed partial class StreamDeckPage : Page
         var page = ActivePage;
         if (profile is null || page is null) return;
 
-        int cols = Math.Clamp(profile.Columns, 3, 5);
+        int maxFit = lastGridWidth > 0 ? Math.Max(2, (int)((lastGridWidth + 12) / 152)) : 5;
+        int cols = Math.Clamp(profile.Columns, 2, maxFit);
         for (int c = 0; c < cols; c++)
             TilesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
@@ -174,6 +187,7 @@ public sealed partial class StreamDeckPage : Page
     private FrameworkElement BuildTileCard(DeckTileDto tile, int index)
     {
         var accentColor = TryParseHex(tile.AccentHex) ?? Color.FromArgb(255, 37, 99, 235);
+        var tileIcon = NskIcon.Create(MapDeckGlyphToFluent(tile.IconGlyph));
         var badge = new Border
         {
             Width = 36,
@@ -181,12 +195,7 @@ public sealed partial class StreamDeckPage : Page
             CornerRadius = new CornerRadius(8),
             Background = new SolidColorBrush(Color.FromArgb(36, accentColor.R, accentColor.G, accentColor.B)),
             HorizontalAlignment = HorizontalAlignment.Left,
-            Child = new FontIcon
-            {
-                Glyph = string.IsNullOrWhiteSpace(tile.IconGlyph) ? "\uE768" : tile.IconGlyph,
-                FontSize = 16,
-                Foreground = new SolidColorBrush(accentColor)
-            }
+            Child = tileIcon
         };
 
         var titleText = new TextBlock
@@ -213,10 +222,10 @@ public sealed partial class StreamDeckPage : Page
         {
             Content = content,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
             MinHeight = 104,
-            MinWidth = 148,
+            MinWidth = 112,
             Padding = new Thickness(12, 10, 12, 10),
             CornerRadius = new CornerRadius(8),
             Opacity = tile.Enabled ? 1.0 : 0.55,
@@ -487,9 +496,20 @@ public sealed partial class StreamDeckPage : Page
         }
     }
 
+    private static string MapDeckGlyphToFluent(string? glyph) => glyph switch
+    {
+        "\uE768" or "\uE769" => "play",
+        "\uE892" or "\uE893" => "arrow_sync",
+        "\uE767" or "\uE74F" => "speaker_2",
+        "\uE8EA" => "phone_laptop",
+        "\uE80F" => "home",
+        "\uE713" => "settings",
+        _ => "grid"
+    };
+
     private async Task<bool> ShowTileEditorDialogAsync(DeckTileDto tile)
     {
-        var actionCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        var actionCombo = new ComboBox { Header = loc.T("deck.tile_action"), HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var entry in catalog)
             actionCombo.Items.Add(new ComboBoxItem { Content = $"{entry.Category}: {entry.DisplayName}", Tag = entry });
         int selIdx = catalog.FindIndex(c => string.Equals(c.ActionType, tile.ActionType, StringComparison.OrdinalIgnoreCase));

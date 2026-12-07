@@ -44,10 +44,13 @@ void bt_mixer_configure(BTMixPeer *p, unsigned packet, unsigned target, unsigned
     if (capacity > BT_MIX_RING_FRAMES) capacity = BT_MIX_RING_FRAMES;
     if (target < packet) target = packet;
     if (target > capacity - packet) target = capacity - packet;
+    bool active = atomic_load_explicit(&p->active, memory_order_acquire);
+    size_t fill = bt_mixer_buffered(p);
     atomic_store_explicit(&p->packet_frames, packet, memory_order_relaxed);
-    atomic_store_explicit(&p->target, target, memory_order_relaxed);
     atomic_store_explicit(&p->capacity, capacity, memory_order_relaxed);
-    bt_mixer_flush(p);
+    atomic_store_explicit(&p->target, target, memory_order_relaxed);
+    if (!active || fill > capacity)
+        bt_mixer_flush(p);
 }
 
 void bt_mixer_gain(BTMixPeer *p, float gain, bool muted) {

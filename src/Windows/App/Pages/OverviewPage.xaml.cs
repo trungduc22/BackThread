@@ -1,7 +1,9 @@
 using BackThread.App.Services;
 using BackThread.Desktop;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using NativeShellKit.DesignSystem.Controls;
 
 namespace BackThread.App.Pages;
@@ -10,32 +12,46 @@ public sealed partial class OverviewPage : Page
 {
     private readonly DaemonClient daemon;
     private readonly Action<string> navigate;
+    private readonly LocalizationService text;
+    private readonly OutputModeSegmentControl outputBar;
     private readonly DispatcherTimer timer;
     private CancellationTokenSource? pageCts;
     private bool isRefreshing;
-    private readonly TextBlock peerSummary = new() { TextWrapping = TextWrapping.Wrap };
+    private bool connected;
+
+    private readonly TextBlock heroTitle = new() { FontSize = 20, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock heroSub = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly Border heroBadge = new()
+    {
+        CornerRadius = new CornerRadius(10),
+        Padding = new Thickness(10, 4, 10, 4),
+        VerticalAlignment = VerticalAlignment.Center
+    };
+    private readonly TextBlock heroBadgeText = new() { FontSize = 12, FontWeight = FontWeights.SemiBold };
+    private readonly Button heroCta = new() { VerticalAlignment = VerticalAlignment.Center };
 
     public OverviewPage(DaemonClient daemon, Action<string> navigate, Window window, SpotlightEffects effects, LocalizationService localization)
     {
         this.daemon = daemon;
         this.navigate = navigate;
+        this.text = localization;
         InitializeComponent();
 
-        var mixer = new Button { Content = localization.IsVietnamese ? "Mở bộ trộn" : "Open audio mixer" };
-        mixer.Click += (_, _) => navigate("audio");
-        var spotlightBody = new StackPanel { Spacing = 8 };
-        spotlightBody.Children.Add(NskIcon.Create("speaker_2", filled: true));
-        spotlightBody.Children.Add(new TextBlock
-        {
-            Text = localization.IsVietnamese ? "Âm thanh đa PC" : "Multi-PC audio",
-            FontSize = 24,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
-        });
-        spotlightBody.Children.Add(peerSummary);
-        spotlightBody.Children.Add(mixer);
-        var spotlight = new SpotlightBanner { Body = spotlightBody };
-        spotlight.Attach(window, effects);
-        MixerBannerContent.Content = spotlight;
+        PageTitleText.Text = localization.T("nav.overview");
+        PageSubtitleText.Text = localization.T("overview.subtitle");
+        RefreshBtn.Content = localization.T("common.refresh");
+        AudioSectionTitle.Text = localization.T("audio.mode.header");
+        QuickActionsTitle.Text = localization.T("overview.quick_actions");
+        OpenSyncBtn.Content = localization.T("audio.sync.title");
+        AudioEndpointTitle.Text = L("Checking audio output…", "Đang kiểm tra đầu ra âm thanh…");
+        AudioSyncSummaryText.Text = "—";
+
+        outputBar = new OutputModeSegmentControl(localization);
+        outputBar.ModeSelected += OnOutputModeSelected;
+        OutputModeBarHost.Content = outputBar;
+
+        BuildHeroBanner(window, effects);
+        BuildQuickActions();
 
         timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         timer.Tick += async (_, _) => await RefreshAsync();
@@ -54,12 +70,162 @@ public sealed partial class OverviewPage : Page
         };
     }
 
+    private string L(string en, string vi) => text.IsVietnamese ? vi : en;
+
+    private void BuildHeroBanner(Window window, SpotlightEffects effects)
+    {
+        heroBadge.Child = heroBadgeText;
+        heroTitle.Text = "BackThread";
+        heroSub.Text = L("Checking connection…", "Đang kiểm tra kết nối…");
+        heroBadgeText.Text = L("Waiting", "Đang chờ");
+        heroCta.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        heroCta.Content = text.T("overview.pair_cta");
+        heroCta.Click += (_, _) => navigate(connected ? "audio" : "devices");
+
+        var iconHost = new Border
+        {
+            Width = 44,
+            Height = 44,
+            CornerRadius = new CornerRadius(10),
+            Background = ResBrush("NskAccentSubtleBrush"),
+            Child = NskIcon.Create("phone_laptop", filled: true)
+        };
+
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        titleRow.Children.Add(heroTitle);
+        titleRow.Children.Add(heroBadge);
+
+        var textCol = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        textCol.Children.Add(titleRow);
+        textCol.Children.Add(heroSub);
+
+        var heroGrid = new Grid { ColumnSpacing = 16 };
+        heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(iconHost, 0);
+        Grid.SetColumn(textCol, 1);
+        Grid.SetColumn(heroCta, 2);
+        heroGrid.Children.Add(iconHost);
+        heroGrid.Children.Add(textCol);
+        heroGrid.Children.Add(heroCta);
+
+        var spotlight = new SpotlightBanner { Body = heroGrid };
+        spotlight.Attach(window, effects);
+        MixerBannerContent.Content = spotlight;
+    }
+
+    private void BuildQuickActions()
+    {
+        QuickActionsStack.Children.Clear();
+        QuickActionsStack.Children.Add(MakeQuickRow("alert", text.T("overview.quick.notifications"), text.T("overview.quick.notifications_desc"), "notifications"));
+        QuickActionsStack.Children.Add(MakeQuickRow("grid", text.T("overview.quick.deck"), text.T("overview.quick.deck_desc"), "deck"));
+        QuickActionsStack.Children.Add(MakeQuickRow("phone_laptop", text.T("overview.quick.pair"), text.T("overview.quick.pair_desc"), "devices"));
+        QuickActionsStack.Children.Add(MakeQuickRow("play", text.T("overview.quick.media"), text.T("overview.quick.media_desc"), "media"));
+        QuickActionsStack.Children.Add(MakeQuickRow("bot", text.T("nav.workers"), text.T("settings.workers_desc"), "workers"));
+    }
+
+    private Button MakeQuickRow(string iconName, string title, string desc, string route)
+    {
+        var grid = new Grid { ColumnSpacing = 12, HorizontalAlignment = HorizontalAlignment.Stretch };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var icon = new Border
+        {
+            Width = 32,
+            Height = 32,
+            CornerRadius = new CornerRadius(6),
+            Background = ResBrush("NskAccentSubtleBrush"),
+            Child = NskIcon.Create(iconName)
+        };
+        var labels = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        labels.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        labels.Children.Add(new TextBlock
+        {
+            Text = desc,
+            Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"]
+        });
+        var chevron = NskIcon.Create("chevron_right");
+        chevron.VerticalAlignment = VerticalAlignment.Center;
+        chevron.Opacity = 0.7;
+
+        Grid.SetColumn(icon, 0);
+        Grid.SetColumn(labels, 1);
+        Grid.SetColumn(chevron, 2);
+        grid.Children.Add(icon);
+        grid.Children.Add(labels);
+        grid.Children.Add(chevron);
+
+        var btn = new Button
+        {
+            Content = grid,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(14, 10, 14, 10),
+            CornerRadius = new CornerRadius(8),
+            Background = ResBrush("NskSurfaceCardBrush"),
+            BorderBrush = ResBrush("NskStrokeCardBrush"),
+            BorderThickness = new Thickness(1)
+        };
+        btn.Click += (_, _) => navigate(route);
+        return btn;
+    }
+
+    private void OnDashboardSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        bool compact = e.NewSize.Width < 740;
+        if (compact)
+        {
+            LeftCol.Width = new GridLength(1, GridUnitType.Star);
+            RightCol.Width = new GridLength(0);
+            Grid.SetColumn(AudioColumnPanel, 0);
+            Grid.SetRow(AudioColumnPanel, 0);
+            Grid.SetColumn(QuickActionsPanel, 0);
+            Grid.SetRow(QuickActionsPanel, 1);
+        }
+        else
+        {
+            LeftCol.Width = new GridLength(7, GridUnitType.Star);
+            RightCol.Width = new GridLength(5, GridUnitType.Star);
+            Grid.SetColumn(AudioColumnPanel, 0);
+            Grid.SetRow(AudioColumnPanel, 0);
+            Grid.SetColumn(QuickActionsPanel, 1);
+            Grid.SetRow(QuickActionsPanel, 0);
+        }
+    }
+
+    private async void OnOutputModeSelected(object? sender, string mode)
+    {
+        try
+        {
+            var res = await daemon.CallAsync(DaemonOperations.AudioModeSet, new AudioModeRequest(mode));
+            string warning = res.Str("warning", "");
+            if (!string.IsNullOrWhiteSpace(warning) && warning != "—")
+            {
+                StatusInfoBar.Severity = InfoBarSeverity.Warning;
+                StatusInfoBar.Title = L("Audio routing warning", "Lưu ý đầu ra âm thanh");
+                StatusInfoBar.Message = warning;
+                StatusInfoBar.IsOpen = true;
+            }
+            else
+            {
+                StatusInfoBar.IsOpen = false;
+            }
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            StatusInfoBar.Severity = InfoBarSeverity.Error;
+            StatusInfoBar.Title = L("Unable to change output mode", "Không thể đổi chế độ phát");
+            StatusInfoBar.Message = ex.Message;
+            StatusInfoBar.IsOpen = true;
+        }
+    }
+
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
-    private void OnOpenDevicesClick(object sender, RoutedEventArgs e) => navigate("devices");
-    private void OnOpenConnectionClick(object sender, RoutedEventArgs e) => navigate("connection");
     private void OnOpenAudioClick(object sender, RoutedEventArgs e) => navigate("audio");
-    private void OnOpenWorkersClick(object sender, RoutedEventArgs e) => navigate("workers");
-    private void OnOpenDiagnosticsClick(object sender, RoutedEventArgs e) => navigate("diagnostics");
 
     private async Task RefreshAsync()
     {
@@ -73,65 +239,128 @@ public sealed partial class OverviewPage : Page
         try
         {
             var status = await daemon.CallAsync(DaemonOperations.StatusGet, ct: ct);
-            if (ct.IsCancellationRequested)
-                return;
-            var peers = await daemon.CallAsync<EmptyRequest, DashboardPeer[]>(
-                DaemonOperations.PeersList, default, ct);
+            var audio = await daemon.CallAsync(DaemonOperations.AudioState, ct: ct);
+            var sync = await daemon.CallAsync(DaemonOperations.AudioSyncStatus, ct: ct);
+            var mixer = await daemon.CallAsync(DaemonOperations.AudioMixerList, ct: ct);
             ct.ThrowIfCancellationRequested();
-            string? selected = peers.FirstOrDefault(peer => peer.Selected)?.PcId;
-            peerSummary.Text = $"{peers.Length} connected" + (selected is null ? "" : $" · Selected: {selected}");
+
             string state = status.Str("state", "disconnected");
             string route = status.Str("activeRoute", "None");
-            string rtt = status.Num("rttMilliseconds") is double r ? $"{r:0.0} ms" : "n/a";
-            string failovers = status.Str("failoverCount", "0");
+            string deviceName = status.Str("activeDeviceName", "iPhone");
+            string rtt = status.Num("rttMilliseconds") is double r ? $"{r:0} ms" : "";
+            double? bat = status.Num("telemetry.iphoneBatteryPercent");
 
-            bool connected = string.Equals(state, "connected", StringComparison.OrdinalIgnoreCase);
-            StatusInfoBar.Severity = connected ? InfoBarSeverity.Success : InfoBarSeverity.Informational;
-            StatusInfoBar.Title = connected ? $"Connected via {route}" : "Daemon running — waiting for iPhone";
-            StatusInfoBar.Message = connected
-                ? $"RTT {rtt} · Failovers: {failovers}"
-                : "Connect your iPhone over USB or pair over Wi-Fi from Devices.";
-            StatusInfoBar.IsOpen = true;
+            connected = string.Equals(state, "connected", StringComparison.OrdinalIgnoreCase);
+            heroTitle.Text = connected ? deviceName : L("No iPhone connected", "Chưa kết nối iPhone");
+            heroBadgeText.Text = connected ? L("Active", "Đang hoạt động") : L("Ready", "Sẵn sàng");
+            heroBadge.Background = ResBrush(connected ? "NskStatusSuccessBgBrush" : "NskStatusOfflineBgBrush");
+            heroBadgeText.Foreground = ResBrush(connected ? "NskStatusSuccessFgBrush" : "NskStatusOfflineFgBrush");
+            heroCta.Content = connected ? text.T("overview.audio_cta") : text.T("overview.pair_cta");
 
-            DaemonSummaryText.Text = $"Running · State: {state} · Pipe: {daemon.PipeName}";
-            ConnectionSummaryText.Text = connected
-                ? $"Active route: {route} · RTT {rtt} · Failovers: {failovers}"
-                : "No iPhone connected";
+            if (connected)
+            {
+                var parts = new List<string> { route };
+                if (!string.IsNullOrEmpty(rtt)) parts.Add(rtt);
+                if (bat is double b) parts.Add(L($"Battery {b:0}%", $"Pin {b:0}%"));
+                heroSub.Text = string.Join(" · ", parts);
+            }
+            else
+            {
+                heroSub.Text = L("Scan a QR code in Devices or plug in a USB cable.", "Quét mã QR trong mục Thiết bị hoặc cắm cáp USB.");
+            }
 
-            string audioMode = status.Str("audioOutputMode", "Both");
-            string packetMs = status.Str("audioPacketMs", "10");
-            string silenceSleep = status.Str("audioSilenceSleep", "No");
-            AudioSummaryText.Text = $"Mode: {audioMode} · Packet: {packetMs} ms · Silence sleep: {silenceSleep}";
+            string mode = audio.Str("mode", status.Str("audioOutputMode", "Both"));
+            outputBar.SetSelectedMode(mode);
+            string epName = audio.Str("deviceName", L("Windows Speakers", "Loa Windows"));
+            AudioEndpointTitle.Text = epName;
 
-            string profile = status.Str("powerProfile", "Balanced");
-            string offloaded = status.Str("offload.offloadedJobsCount", "0");
-            string local = status.Str("offload.keptLocalJobsCount", "0");
-            PowerSummaryText.Text = $"Profile: {profile} · Offloaded jobs: {offloaded} · Local: {local}";
+            bool syncEn = sync.Bool("enabled");
+            double targetMs = sync.Num("targetGroupLatencyMs") ?? 0;
+            AudioSyncSummaryText.Text = syncEn
+                ? L($"Sync enabled · Target ~{targetMs:0} ms", $"Đang đồng bộ độ trễ · Mục tiêu ~{targetMs:0} ms")
+                : L("Low-latency direct audio (sync off)", "Độ trễ thấp trực tiếp (chưa bật đồng bộ)");
 
-            double? cpu = status.Num("telemetry.cpuUsagePercent");
-            double? ram = status.Num("telemetry.memoryUsedPercent");
-            string battery = status.Str("telemetry.batteryStatus", "");
-            TelemetrySummaryText.Text = cpu is double c && ram is double m
-                ? $"CPU {c:0}% · Memory {m:0}%" + (string.IsNullOrWhiteSpace(battery) ? "" : $" · {battery}")
-                : "Telemetry pending";
+            string audioWarn = audio.Str("warning", "");
+            if (!string.IsNullOrWhiteSpace(audioWarn) && audioWarn != "—")
+            {
+                StatusInfoBar.Severity = InfoBarSeverity.Warning;
+                StatusInfoBar.Title = L("Audio routing warning", "Lưu ý đầu ra âm thanh");
+                StatusInfoBar.Message = audioWarn;
+                StatusInfoBar.IsOpen = true;
+            }
+            else if (StatusInfoBar.Severity == InfoBarSeverity.Error)
+            {
+                StatusInfoBar.IsOpen = false;
+            }
+
+            RenderQuickMixer(mixer);
         }
         catch (OperationCanceledException)
         {
         }
         catch (Exception ex)
         {
-            StatusInfoBar.Severity = InfoBarSeverity.Error;
-            StatusInfoBar.Title = "BackThread daemon is not reachable";
-            StatusInfoBar.Message = ex.Message;
-            StatusInfoBar.IsOpen = true;
-
-            peerSummary.Text = "Peer status unavailable";
-            DaemonSummaryText.Text = "Offline or unreachable";
-            ConnectionSummaryText.Text = "Unavailable while daemon is offline";
+            connected = false;
+            heroTitle.Text = L("Service unavailable", "Dịch vụ nền chưa sẵn sàng");
+            heroBadgeText.Text = text.T("common.offline");
+            heroBadge.Background = ResBrush("NskStatusOfflineBgBrush");
+            heroBadgeText.Foreground = ResBrush("NskStatusOfflineFgBrush");
+            heroSub.Text = ex.Message;
         }
         finally
         {
             isRefreshing = false;
         }
     }
+
+    private void RenderQuickMixer(System.Text.Json.JsonElement mixer)
+    {
+        QuickMixerList.Children.Clear();
+        var sessions = mixer.Items("sessions").Take(3).ToArray();
+        if (sessions.Length == 0)
+        {
+            QuickMixerList.Children.Add(new TextBlock
+            {
+                Text = L("No active Windows audio sessions yet.", "Chưa có ứng dụng nào đang phát âm thanh trên Windows."),
+                Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"]
+            });
+            return;
+        }
+
+        foreach (var s in sessions)
+        {
+            int pid = (int)(s.Num("processId") ?? 0);
+            double vol = (s.Num("volumeScalar") ?? 1.0) * 100.0;
+            string name = s.Str("displayName", s.Str("processName", $"App {pid}"));
+
+            var row = new StackPanel { Spacing = 2 };
+            var head = new Grid();
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var title = new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis, FontWeight = FontWeights.SemiBold };
+            var pct = new TextBlock { Text = $"{vol:0}%", Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"] };
+            Grid.SetColumn(title, 0);
+            Grid.SetColumn(pct, 1);
+            head.Children.Add(title);
+            head.Children.Add(pct);
+
+            var slider = new Slider { Minimum = 0, Maximum = 100, Value = Math.Clamp(vol, 0, 100), HorizontalAlignment = HorizontalAlignment.Stretch };
+            slider.ValueChanged += async (_, args) =>
+            {
+                pct.Text = $"{args.NewValue:0}%";
+                try { await daemon.CallAsync(DaemonOperations.AudioMixerSet, new AudioMixerRequest(pid, Volume: (float)(args.NewValue / 100.0))); }
+                catch { }
+            };
+
+            row.Children.Add(head);
+            row.Children.Add(slider);
+            QuickMixerList.Children.Add(row);
+        }
+    }
+
+    private static Brush ResBrush(string key) =>
+        Application.Current.Resources.TryGetValue(key, out object? val) && val is Brush b
+            ? b
+            : (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"];
 }

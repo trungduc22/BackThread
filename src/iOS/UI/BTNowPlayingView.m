@@ -408,6 +408,10 @@ static double BTNowNum(id val) {
     if (_isIdleDimmed) {
         [self applyIdleDimState:NO];
     }
+    /* Only dim after inactivity when docked in landscape; keep handheld portrait crisp */
+    if (self.bounds.size.width <= self.bounds.size.height) {
+        return;
+    }
     __weak typeof(self) weakSelf = self;
     _idleDimTimer = [NSTimer scheduledTimerWithTimeInterval:3.5 repeats:NO block:^(NSTimer *timer) {
         (void)timer;
@@ -542,76 +546,81 @@ static double BTNowNum(id val) {
     CGFloat w = self.bounds.size.width;
     CGFloat h = self.bounds.size.height;
     CGFloat padX = MAX(20.0, MAX(safe.left, safe.right) + 16.0);
+    BOOL landscape = w > h;
 
-    /* Shared safe-area header contract:
-       - Leading [safe.left + 12 .. safe.left + 64] reserved for top-left 44x44 hamburger button.
-       - Trailing [safe.left + 68 .. w - safe.right - 14] hosts [Clock] [Wi-Fi] [BT] [Battery] with zero overlap. */
-    CGFloat reservedLeading = safe.left + 68.0;
-    CGFloat trailingMargin = MAX(14.0, safe.right + 12.0);
-    CGFloat maxStatusW = MAX(120.0, w - reservedLeading - trailingMargin);
-    CGFloat clockSize = (w <= 330.0) ? 15.0 : 16.5;
-    _clockLabel.font = [UIFont monospacedDigitSystemFontOfSize:clockSize weight:UIFontWeightSemibold];
-
-    _statusStrip.frame = CGRectMake(reservedLeading, safe.top + 9.0, maxStatusW, 34.0);
-    CGSize clkSz = [_clockLabel sizeThatFits:CGSizeMake(72.0, 26.0)];
-    CGFloat clkW = ceil(clkSz.width);
-    CGSize wifiSz = [_wifiIndicator sizeThatFits:CGSizeMake(44.0, 20.0)];
-    CGFloat wifiW = (_wifiIndicator.text.length > 0) ? ceil(wifiSz.width) : 0.0;
-    CGFloat btW = _btIndicator.hidden ? 0.0 : 18.0;
-    CGSize pctSz = [_batteryPercentLabel sizeThatFits:CGSizeMake(44.0, 20.0)];
-    CGFloat pctW = (_batteryPercentLabel.text.length > 0) ? ceil(pctSz.width) : 0.0;
-    CGFloat batW = 26.0;
-
-    /* Gracefully drop optional percentage or Wi-Fi text before ever overflowing reserved header bounds */
-    BOOL showPct = (pctW > 1.0);
-    BOOL showWifi = (wifiW > 1.0);
-    CGFloat needed = clkW + 10.0 + (showWifi ? wifiW + 7.0 : 0.0) + (btW > 0 ? btW + 6.0 : 0.0) + batW + (showPct ? 4.0 + pctW : 0.0);
-    if (needed > maxStatusW && showPct) {
-        showPct = NO;
-        needed -= (4.0 + pctW);
-    }
-    if (needed > maxStatusW && showWifi) {
-        showWifi = NO;
+    /* Portrait keeps native iOS status bar; landscape desk dock hides system status bar and shows HUD strip */
+    _statusStrip.hidden = !landscape;
+    if (!landscape && _isIdleDimmed) {
+        [self applyIdleDimState:NO];
     }
 
-    CGFloat sx = maxStatusW;
-    if (showPct) {
-        sx -= pctW;
-        _batteryPercentLabel.frame = CGRectMake(sx, 7.0, pctW, 20.0);
-        _batteryPercentLabel.hidden = NO;
-        sx -= 4.0;
-    } else {
-        _batteryPercentLabel.frame = CGRectZero;
-        _batteryPercentLabel.hidden = YES;
-    }
-    sx -= batW;
-    _batteryIconView.frame = CGRectMake(sx, 10.5, batW, 13.0);
-    sx -= 7.0;
-    if (btW > 0.0) {
-        sx -= btW;
-        _btIndicator.frame = CGRectMake(sx, 7.0, btW, 20.0);
-        sx -= 6.0;
-    } else {
-        _btIndicator.frame = CGRectZero;
-    }
-    if (showWifi) {
-        sx -= wifiW;
-        _wifiIndicator.frame = CGRectMake(sx, 7.0, wifiW, 20.0);
-        _wifiIndicator.hidden = NO;
-        sx -= 10.0;
-    } else {
-        _wifiIndicator.frame = CGRectZero;
-        _wifiIndicator.hidden = YES;
-    }
-    sx -= clkW;
-    _clockLabel.frame = CGRectMake(MAX(0.0, sx), 4.0, clkW, 26.0);
+    if (landscape) {
+        /* Trailing [w - safe.right - 68] leaves room for top-right 44x44 menu button; leading leaves room for pill */
+        CGFloat reservedLeading = MAX(safe.left + 150.0, 150.0);
+        CGFloat trailingMargin = MAX(68.0, safe.right + 64.0);
+        CGFloat maxStatusW = MAX(120.0, w - reservedLeading - trailingMargin);
+        CGFloat clockSize = 16.0;
+        _clockLabel.font = [UIFont monospacedDigitSystemFontOfSize:clockSize weight:UIFontWeightSemibold];
 
-    /* Start media content cleanly below both header row (48pt) and subtle connection pill (26pt) */
-    CGFloat topY = safe.top + (w > h ? 76.0 : 84.0);
+        _statusStrip.frame = CGRectMake(w - trailingMargin - maxStatusW, safe.top + 9.0, maxStatusW, 34.0);
+        CGSize clkSz = [_clockLabel sizeThatFits:CGSizeMake(72.0, 26.0)];
+        CGFloat clkW = ceil(clkSz.width);
+        CGSize wifiSz = [_wifiIndicator sizeThatFits:CGSizeMake(44.0, 20.0)];
+        CGFloat wifiW = (_wifiIndicator.text.length > 0) ? ceil(wifiSz.width) : 0.0;
+        CGFloat btW = _btIndicator.hidden ? 0.0 : 18.0;
+        CGSize pctSz = [_batteryPercentLabel sizeThatFits:CGSizeMake(44.0, 20.0)];
+        CGFloat pctW = (_batteryPercentLabel.text.length > 0) ? ceil(pctSz.width) : 0.0;
+        CGFloat batW = 26.0;
+
+        BOOL showPct = (pctW > 1.0);
+        BOOL showWifi = (wifiW > 1.0);
+        CGFloat needed = clkW + 10.0 + (showWifi ? wifiW + 7.0 : 0.0) + (btW > 0 ? btW + 6.0 : 0.0) + batW + (showPct ? 4.0 + pctW : 0.0);
+        if (needed > maxStatusW && showPct) {
+            showPct = NO;
+            needed -= (4.0 + pctW);
+        }
+        if (needed > maxStatusW && showWifi) {
+            showWifi = NO;
+        }
+
+        CGFloat sx = maxStatusW;
+        if (showPct) {
+            sx -= pctW;
+            _batteryPercentLabel.frame = CGRectMake(sx, 7.0, pctW, 20.0);
+            _batteryPercentLabel.hidden = NO;
+            sx -= 4.0;
+        } else {
+            _batteryPercentLabel.frame = CGRectZero;
+            _batteryPercentLabel.hidden = YES;
+        }
+        sx -= batW;
+        _batteryIconView.frame = CGRectMake(sx, 10.5, batW, 13.0);
+        sx -= 7.0;
+        if (btW > 0.0) {
+            sx -= btW;
+            _btIndicator.frame = CGRectMake(sx, 7.0, btW, 20.0);
+            sx -= 6.0;
+        } else {
+            _btIndicator.frame = CGRectZero;
+        }
+        if (showWifi) {
+            sx -= wifiW;
+            _wifiIndicator.frame = CGRectMake(sx, 7.0, wifiW, 20.0);
+            _wifiIndicator.hidden = NO;
+            sx -= 10.0;
+        } else {
+            _wifiIndicator.frame = CGRectZero;
+            _wifiIndicator.hidden = YES;
+        }
+        sx -= clkW;
+        _clockLabel.frame = CGRectMake(MAX(0.0, sx), 4.0, clkW, 26.0);
+    }
+
+    /* Clean header spacing: single 56pt header row in both portrait and landscape */
+    CGFloat topY = safe.top + 56.0;
     CGFloat bottomY = h - MAX(14.0, safe.bottom + 10.0);
     CGFloat usableW = MAX(200.0, w - padX * 2.0);
     CGFloat usableH = MAX(180.0, bottomY - topY);
-    BOOL landscape = w > h;
 
     CGFloat stripH = 44.0;
     CGFloat contentH = MAX(120.0, usableH - stripH - 12.0);

@@ -137,13 +137,12 @@
 
     [_contentStack addArrangedSubview:[self separatorView]];
 
-    /* Primary destinations */
+    /* Primary destinations (focused 4-item navigation; fits without scroll in landscape) */
     NSArray<NSDictionary *> *items = @[
         @{@"tag": @1, @"icon": @"music", @"title": @"Now Playing"},
         @{@"tag": @3, @"icon": @"actions", @"title": @"Stream Deck"},
-        @{@"tag": @4, @"icon": @"worker", @"title": @"Worker & Audio"},
         @{@"tag": @5, @"icon": @"bell", @"title": @"Notifications"},
-        @{@"tag": @6, @"icon": @"settings", @"title": @"Settings & Pairing"}
+        @{@"tag": @6, @"icon": @"settings", @"title": @"Settings"}
     ];
 
     NSMutableArray<UIButton *> *buttons = [NSMutableArray new];
@@ -167,21 +166,6 @@
         [buttons addObject:btn];
     }
     _navButtons = [buttons copy];
-
-    [_contentStack addArrangedSubview:[self separatorView]];
-
-    UILabel *prefsHeader = [UILabel new];
-    prefsHeader.font = [BTTheme dynamicFontForTextStyle:UIFontTextStyleCaption1 weight:UIFontWeightSemibold maxPointSize:14.0];
-    prefsHeader.textColor = [BTTheme textMuted];
-    prefsHeader.text = @"PLAYBACK OPTIONS";
-    [_contentStack addArrangedSubview:prefsHeader];
-
-    _focusButton = [self optionRowButtonWithTitle:@"Audio Focus: Auto" action:@selector(focusTapped)];
-    _qualityButton = [self optionRowButtonWithTitle:@"Video Quality: Auto" action:@selector(qualityTapped)];
-    _awakeButton = [self optionRowButtonWithTitle:@"Keep Screen Awake: On" action:@selector(awakeTapped)];
-    [_contentStack addArrangedSubview:_focusButton];
-    [_contentStack addArrangedSubview:_qualityButton];
-    [_contentStack addArrangedSubview:_awakeButton];
 
     [self setActiveDestinationTag:_activeTag];
 }

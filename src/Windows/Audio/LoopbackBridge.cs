@@ -22,6 +22,9 @@ public sealed class LoopbackBridge
     public bool IsInSilenceSleep => Volatile.Read(ref silenceSleepActive) != 0;
     public long SilenceSleepTransitions => Interlocked.Read(ref silenceSleepTransitions);
 
+    public static void PlaySyncCalibrationClicks(CancellationToken ct) =>
+        WasapiCapture.PlaySyncCalibrationClicks(ct);
+
     private long lastCapture;
     private long maximumLatenessMs, lateFrames, pacingResets;
     private long nonZeroPackets, zeroPackets, lastNonZeroTick;

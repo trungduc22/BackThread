@@ -2,6 +2,7 @@ using BackThread.App.Services;
 using BackThread.Desktop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using NativeShellKit.DesignSystem.Controls;
 
 namespace BackThread.App.Pages;
 
@@ -16,6 +17,7 @@ public sealed partial class MediaPipPage : Page
     {
         this.daemon = daemon;
         InitializeComponent();
+        MediaIconHost.Content = NskIcon.Create("play");
 
         timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         timer.Tick += async (_, _) => await RefreshAsync();
@@ -116,9 +118,11 @@ public sealed partial class MediaPipPage : Page
             TrackSubtitleText.Text = hasSession
                 ? (!string.IsNullOrWhiteSpace(artist) && artist != "—" ? $"{artist} · {source}" : source)
                 : "Play media on Windows or hand off a URL to iPhone.";
-            HandoffStateText.Text = $"Owner: {owner} · Mode: {mode} · Stage: {stage}";
+            HandoffStateText.Text = phoneOwned
+                ? $"Playing directly on iPhone ({stage})"
+                : "Windows playback active";
 
-            PlayPauseIcon.Glyph = playing ? "\uE769" : "\uE768";
+            PlayPauseBtn.Content = playing ? "⏸" : "▶";
             PlayPauseBtn.IsEnabled = hasSession || phoneOwned;
             PrevBtn.IsEnabled = !phoneOwned && media.Bool("session.canPrevious");
             NextBtn.IsEnabled = !phoneOwned && media.Bool("session.canNext");

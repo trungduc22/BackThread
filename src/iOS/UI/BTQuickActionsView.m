@@ -45,11 +45,11 @@ static UIColor *BTColorFromHex(NSString *hex, UIColor *fallback) {
         _feedbackLabel = [BTTheme labelWithSize:13 weight:UIFontWeightRegular color:[BTTheme textSecondary]];
         _feedbackLabel.text = @"Tap a tile to run it on your PC.";
 
-        _profileButton = [BTTheme pillButtonWithTitle:@"Profile" target:self action:@selector(cycleProfile)];
-        _prevPageButton = [BTTheme pillButtonWithTitle:@"‹" target:self action:@selector(prevPage)];
+        _profileButton = [BTTheme compactPillButtonWithTitle:@"Profile" target:self action:@selector(cycleProfile)];
+        _prevPageButton = [BTTheme compactPillButtonWithTitle:@"‹" target:self action:@selector(prevPage)];
         _pageLabel = [BTTheme labelWithSize:12 weight:UIFontWeightSemibold color:[BTTheme textSecondary]];
         _pageLabel.textAlignment = NSTextAlignmentCenter;
-        _nextPageButton = [BTTheme pillButtonWithTitle:@"›" target:self action:@selector(nextPage)];
+        _nextPageButton = [BTTheme compactPillButtonWithTitle:@"›" target:self action:@selector(nextPage)];
 
         _deckBar = [[UIStackView alloc] initWithArrangedSubviews:@[_profileButton, _prevPageButton, _pageLabel, _nextPageButton]];
         _deckBar.axis = UILayoutConstraintAxisHorizontal;
@@ -60,7 +60,7 @@ static UIColor *BTColorFromHex(NSString *hex, UIColor *fallback) {
         _rowsStack.axis = UILayoutConstraintAxisVertical;
         _rowsStack.spacing = 10;
 
-        UIStackView *outer = [[UIStackView alloc] initWithArrangedSubviews:@[_headerLabel, _deckBar, _feedbackLabel, _rowsStack]];
+        UIStackView *outer = [[UIStackView alloc] initWithArrangedSubviews:@[_deckBar, _feedbackLabel, _rowsStack]];
         outer.axis = UILayoutConstraintAxisVertical;
         outer.spacing = 8;
         outer.translatesAutoresizingMaskIntoConstraints = NO;

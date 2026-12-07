@@ -2,10 +2,18 @@
     x:Class="BackThread.App.Pages.DevicesPairingPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:ds="using:NativeShellKit.DesignSystem.Controls">
+    xmlns:ds="using:NativeShellKit.DesignSystem.Controls"
+    Background="Transparent">
     <ds:SettingsPageLayout
-        Title="Devices"
-        Subtitle="Manage paired iOS companions and start single-use Wi-Fi TLS pairing sessions.">
+        x:Name="PageLayout"
+        Title="Thiết bị"
+        Subtitle="Quản lý iPhone tin cậy qua USB hoặc Wi-Fi và tạo mã QR ghép nối một lần.">
+        <ds:SettingsPageLayout.HeaderAction>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button x:Name="PairQrBtn" Content="Ghép nối QR" Style="{StaticResource AccentButtonStyle}" Click="OnStartPairingClick" />
+                <Button x:Name="RefreshBtn" Content="Làm mới" Click="OnRefreshClick" />
+            </StackPanel>
+        </ds:SettingsPageLayout.HeaderAction>
         <ds:SettingsPageLayout.BannerContent>
             <InfoBar
                 x:Name="StatusInfoBar"
@@ -14,14 +22,21 @@
                 Severity="Informational" />
         </ds:SettingsPageLayout.BannerContent>
 
-        <StackPanel Spacing="8">
-            <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button Content="Pair new iPhone (QR)" Style="{StaticResource AccentButtonStyle}" Click="OnStartPairingClick" />
-                <Button Content="Refresh" Click="OnRefreshClick" />
-            </StackPanel>
+        <StackPanel Spacing="12">
+            <TextBlock x:Name="PairedSectionHeader" Text="Thiết bị đã ghép nối" Style="{StaticResource SettingsSectionHeaderStyle}" Margin="0,4,0,0" />
+            <StackPanel x:Name="DevicesListPanel" Spacing="8" />
 
-            <TextBlock Text="Paired devices" Style="{StaticResource SettingsSectionHeaderStyle}" />
-            <StackPanel x:Name="DevicesListPanel" Spacing="6" />
+            <Expander
+                x:Name="ConnectionDetailsExpander"
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch"
+                IsExpanded="False"
+                Header="Trạng thái kết nối &amp; mạng nội bộ">
+                <StackPanel Spacing="6" Padding="4,6">
+                    <TextBlock x:Name="RouteSummaryText" Text="Đang kiểm tra kết nối…" Style="{StaticResource SettingsDescriptionStyle}" />
+                    <TextBlock x:Name="LanSummaryText" Text="—" Style="{StaticResource SettingsDescriptionStyle}" />
+                </StackPanel>
+            </Expander>
         </StackPanel>
     </ds:SettingsPageLayout>
 </Page>

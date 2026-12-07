@@ -122,14 +122,31 @@ public sealed class OmniPushProvisioningService : IDisposable
         if (update.Enabled && normalizedUrls.Length == 0)
             throw new InvalidDataException("At least one Relay HTTPS origin is required when OmniPush is enabled.");
 
-        string? caDer = string.IsNullOrWhiteSpace(update.CaDerBase64) ? null : update.CaDerBase64.Trim();
-        if (caDer is not null)
+        string? caDer;
+        if (update.CaDerBase64 is null)
         {
+            lock (gate) caDer = config.CaDerBase64;
+        }
+        else if (string.IsNullOrWhiteSpace(update.CaDerBase64))
+        {
+            caDer = null;
+        }
+        else
+        {
+            caDer = update.CaDerBase64.Trim();
             try { _ = Convert.FromBase64String(caDer); }
             catch (FormatException) { throw new InvalidDataException("CA DER must be valid base64."); }
         }
 
-        string? spki = string.IsNullOrWhiteSpace(update.SpkiSha256Base64) ? null : update.SpkiSha256Base64.Trim();
+        string? spki;
+        if (update.SpkiSha256Base64 is null)
+        {
+            lock (gate) spki = config.SpkiSha256Base64;
+        }
+        else
+        {
+            spki = string.IsNullOrWhiteSpace(update.SpkiSha256Base64) ? null : update.SpkiSha256Base64.Trim();
+        }
 
         if (!string.IsNullOrWhiteSpace(update.AdminToken))
         {

@@ -30,7 +30,9 @@ internal sealed record OmniPushSettingsRequest(
     string? DeskKey = null,
     bool GenerateDeskKey = false,
     bool EnableSignals = false,
-    int BatteryIntervalSec = 90);
+    int BatteryIntervalSec = 90,
+    string? CaDerBase64 = null,
+    string? SpkiSha256Base64 = null);
 
 internal sealed record PeerTargetRequest(string PeerId, long Generation);
 internal sealed record PeerGainUpdate(string PeerId, long Generation, float Gain);
@@ -111,6 +113,7 @@ internal static class AppIpcContract
         [DaemonOperations.AudioSyncStatus] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.AudioSyncSet] = new(Json.AudioSyncRequest, Json.JsonElement),
         [DaemonOperations.AudioSyncCalibrate] = new(Json.AudioCalibrationRequest, Json.JsonElement),
+        [DaemonOperations.AudioSyncBeep] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.MediaStatus] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.MediaSubmit] = new(Json.MediaSubmitRequest, Json.JsonElement),
         [DaemonOperations.MediaCommand] = new(Json.MediaCommandRequest, Json.JsonElement),
@@ -153,7 +156,7 @@ internal static class AppIpcContract
 
     internal static int Verify(bool requireReflectionDisabled)
     {
-        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 50 ||
+        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 51 ||
             DaemonOperations.All.Distinct(StringComparer.Ordinal).Count() != Operations.Count ||
             !DaemonOperations.All.All(Operations.ContainsKey))
             throw new InvalidOperationException("App IPC metadata or reflection configuration differs from the daemon allowlist.");

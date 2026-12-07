@@ -143,6 +143,25 @@
     return button;
 }
 
++ (UIButton *)compactPillButtonWithTitle:(NSString *)title target:(id)target action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:title forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    [button setTitleColor:[self textPrimary] forState:UIControlStateNormal];
+    [button setTitleColor:[self textMuted] forState:UIControlStateDisabled];
+    button.backgroundColor = [self pillColor];
+    button.layer.cornerRadius = 8;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    button.contentEdgeInsets = UIEdgeInsetsMake(5, 10, 5, 10);
+#pragma clang diagnostic pop
+    [button.heightAnchor constraintGreaterThanOrEqualToConstant:32].active = YES;
+    if (target && action) {
+        [button addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
+    }
+    return button;
+}
+
 + (UIButton *)primaryButtonWithTitle:(NSString *)title target:(id)target action:(SEL)action {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     [button setTitle:title forState:UIControlStateNormal];

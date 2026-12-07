@@ -2,98 +2,98 @@
     x:Class="BackThread.App.Pages.AudioPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:ds="using:NativeShellKit.DesignSystem.Controls">
+    xmlns:ds="using:NativeShellKit.DesignSystem.Controls"
+    Background="Transparent">
     <ds:SettingsPageLayout
-        Title="Audio"
-        Subtitle="Configure WASAPI loopback routing between Windows speakers and your iPhone, and adjust per-app volume.">
+        x:Name="PageLayout"
+        Title="Âm thanh"
+        Subtitle="Chia đầu ra iPhone / PC / Cả hai, chỉnh âm lượng từng app và đồng bộ độ trễ phát.">
         <ds:SettingsPageLayout.HeaderAction>
-            <Button Content="Refresh" Click="OnRefreshClick" />
+            <Button x:Name="RefreshButton" Content="Làm mới" Click="OnRefreshClick" />
         </ds:SettingsPageLayout.HeaderAction>
         <ds:SettingsPageLayout.BannerContent>
             <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="True" Severity="Informational" />
         </ds:SettingsPageLayout.BannerContent>
 
-        <StackPanel Spacing="8">
-            <ContentPresenter x:Name="MultiPeerContent" />
-            <TextBlock Text="Output routing" Style="{StaticResource SettingsSectionHeaderStyle}" />
+        <StackPanel Spacing="12">
+            <!-- Output Routing Mode -->
+            <TextBlock x:Name="OutputSectionTitle" Text="Chế độ đầu ra âm thanh" Style="{StaticResource SettingsSectionHeaderStyle}" Margin="0,4,0,0" />
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Spacing="2" VerticalAlignment="Center">
-                        <TextBlock Text="Audio output mode" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="Choose whether Windows audio plays on PC speakers, streams only to iPhone, or plays on both." Style="{StaticResource SettingsDescriptionStyle}" />
-                    </StackPanel>
-                    <ComboBox
-                        x:Name="OutputModeCombo"
-                        Grid.Column="1"
-                        MinWidth="150"
-                        MaxWidth="190"
-                        VerticalAlignment="Center"
-                        SelectionChanged="OnOutputModeChanged">
-                        <ComboBoxItem Content="PC Only" Tag="PcOnly" />
-                        <ComboBoxItem Content="Phone Only" Tag="PhoneOnly" />
-                        <ComboBoxItem Content="Both (PC + iPhone)" Tag="Both" />
-                    </ComboBox>
-                </Grid>
-            </Border>
-
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="4">
-                    <TextBlock Text="WASAPI capture status" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                    <TextBlock x:Name="CaptureEndpointText" Text="Loading audio endpoint…" Style="{StaticResource SettingsDescriptionStyle}" />
-                    <TextBlock x:Name="CaptureSignalText" Text="—" Style="{StaticResource SettingsDescriptionStyle}" />
+                <StackPanel Spacing="12">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock x:Name="OutputModeTitle" Text="Phát âm thanh Windows tới" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                            <TextBlock x:Name="OutputModeDesc" Text="Chọn phát âm thanh Windows sang iPhone, giữ trên loa PC hoặc phát song song cả hai." Style="{StaticResource SettingsDescriptionStyle}" />
+                        </StackPanel>
+                        <ContentPresenter x:Name="OutputModeBarHost" Grid.Column="1" VerticalAlignment="Center" />
+                    </Grid>
+                    <TextBlock x:Name="CaptureStatusText" Text="Đang kiểm tra đầu ra Windows…" Style="{StaticResource SettingsDescriptionStyle}" />
                 </StackPanel>
             </Border>
 
-            <TextBlock Text="Adaptive Audio Sync · Đồng bộ độ trễ âm thanh" Style="{StaticResource SettingsSectionHeaderStyle}" />
+            <!-- Latency Sync System -->
+            <TextBlock x:Name="SyncSectionTitle" Text="Đồng bộ độ trễ âm thanh" Style="{StaticResource SettingsSectionHeaderStyle}" />
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Spacing="2" VerticalAlignment="Center">
-                        <TextBlock Text="Adaptive Audio Sync (Đồng bộ độ trễ âm thanh)" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="Automatically synchronize playback timing across connected devices using the slowest active output as the reference." Style="{StaticResource SettingsDescriptionStyle}" />
-                    </StackPanel>
-                    <ToggleSwitch
-                        x:Name="AdaptiveSyncToggle"
-                        Grid.Column="1"
-                        VerticalAlignment="Center"
-                        OnContent="On"
-                        OffContent="Off"
-                        MinWidth="0"
-                        Toggled="OnAdaptiveSyncToggled" />
-                </Grid>
-            </Border>
+                <StackPanel Spacing="12">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock x:Name="SyncTitleText" Text="Đồng bộ độ trễ âm thanh" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                            <TextBlock x:Name="SyncSubtitleText" Text="Đo độ trễ mạng/jitter thực tế và tinh chỉnh thời điểm phát trên iPhone." Style="{StaticResource SettingsDescriptionStyle}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button x:Name="SyncBeepButton" Content="Phát tiếng thử đồng bộ" Click="OnSyncBeepClick" VerticalAlignment="Center" />
+                            <ToggleSwitch
+                                x:Name="AdaptiveSyncToggle"
+                                VerticalAlignment="Center"
+                                OnContent="On"
+                                OffContent="Off"
+                                MinWidth="0"
+                                Toggled="OnAdaptiveSyncToggled" />
+                        </StackPanel>
+                    </Grid>
 
-            <Expander
-                x:Name="AdaptiveSyncExpander"
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Stretch"
-                IsExpanded="False"
-                Header="Synchronization status &amp; manual calibration">
-                <StackPanel Spacing="8" Padding="4,6">
-                    <TextBlock x:Name="AdaptiveSyncStatusText" Text="Status: Disabled" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
-                    <TextBlock x:Name="AdaptiveSyncTargetText" Text="Target group latency: —" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                    <InfoBar
+                        x:Name="BothModeNoteBar"
+                        IsOpen="False"
+                        IsClosable="False"
+                        Severity="Informational" />
+
+                    <TextBlock x:Name="AdaptiveSyncStatusText" Text="Trạng thái: Đang tắt" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="AdaptiveSyncTargetText" Text="Độ trễ mục tiêu: —" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
                     <StackPanel x:Name="AdaptiveSyncDevicesPanel" Spacing="8" />
                 </StackPanel>
-            </Expander>
+            </Border>
 
-            <TextBlock Text="Per-app volume mixer" Style="{StaticResource SettingsSectionHeaderStyle}" />
+            <!-- Per-App Volume Mixer -->
+            <TextBlock x:Name="MixerSectionTitle" Text="Âm lượng từng ứng dụng" Style="{StaticResource SettingsSectionHeaderStyle}" />
 
             <Expander
                 x:Name="MixerExpander"
                 HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Stretch"
                 IsExpanded="True"
-                Header="Windows audio sessions">
-                <StackPanel x:Name="MixerListPanel" Spacing="10" Padding="4,8" />
+                Header="Ứng dụng đang phát trên Windows">
+                <StackPanel x:Name="MixerListPanel" Spacing="12" Padding="4,8" />
+            </Expander>
+
+            <!-- Multi-PC Mixing (collapsed unless multiple PCs connected) -->
+            <Expander
+                x:Name="MultiPeerExpander"
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch"
+                IsExpanded="False"
+                Header="Âm thanh đa PC">
+                <ContentPresenter x:Name="MultiPeerContent" Padding="4,8" />
             </Expander>
         </StackPanel>
     </ds:SettingsPageLayout>

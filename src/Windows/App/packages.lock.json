@@ -41,9 +41,9 @@
       },
       "NativeShellKit.UI": {
         "type": "Direct",
-        "requested": "[1.1.4, 1.1.4]",
-        "resolved": "1.1.4",
-        "contentHash": "eXsVZmSaLfR0NY9jsqpVxMc+zZDfC2aFNk6635RJUCh4JtG5qmr+0vh4ASqALAII3wJeYNIA1cscvvhgoJEEYA==",
+        "requested": "[1.1.6, 1.1.6]",
+        "resolved": "1.1.6",
+        "contentHash": "8HPU8UAgTOwyNdZVl/CVcTBoW93MafLbL6nXf5GAF/qkmF9Z3Zfw6i2Bz4PPg97IQfuJC8yKz85+AW3oebjhNw==",
         "dependencies": {
           "LopitanCore.Abstractions": "[0.6.0-alpha.1]",
           "LopitanCore.Engine": "[0.6.0-alpha.1]",

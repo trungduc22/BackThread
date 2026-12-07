@@ -27,6 +27,8 @@ public sealed class HostRuntime : IDisposable
     private readonly IMultimediaAudioController endpointAudio;
     private readonly VolumeSyncCoordinator volumeSync = new();
     private readonly string audioSyncConfigPath;
+    private readonly string audioModeConfigPath;
+    private int syncBeepActive;
     public AudioSyncCoordinator AudioSync { get; }
     public StreamDeckService StreamDeck { get; }
     public Action<string>? OnOpenDashboardPageRequested { get; set; }
@@ -129,6 +131,12 @@ public sealed class HostRuntime : IDisposable
         string registryPath = config.Lan.DeviceRegistryPath ?? Path.Combine(appDataRoot, defaultRegistryName);
         Devices = deviceRegistry ?? new DeviceRegistry(registryPath);
         audioSyncConfigPath = Path.Combine(appDataRoot, "audio-sync.json");
+        audioModeConfigPath = Path.Combine(appDataRoot, "audio-mode.json");
+        if (LoadPersistedAudioMode(audioModeConfigPath) is { } savedMode)
+        {
+            this.audioOutputMode = savedMode;
+            this.config.AudioOutputMode = savedMode;
+        }
         AudioSync = new AudioSyncCoordinator(LoadAudioSyncConfig(audioSyncConfigPath));
         StreamDeck = new StreamDeckService(Path.Combine(appDataRoot, "stream-deck.json"));
         StreamDeck.ConfigChanged += cfg => { _ = PushDeckSnapshotToPhoneAsync(); };
@@ -795,6 +803,7 @@ public sealed class HostRuntime : IDisposable
                 peers.MarkReady(peer);
                 SyncSelectedRoute();
                 SignalAudioPolicyChange();
+                RegisterPeerInAudioSync(peer);
                 await SendIfConnectedAsync(peer, LogicalChannel.Control,
                     Message.Create("deck.snapshot", StreamDeck.BuildRemoteSnapshot(deviceConnected: true)), peer.Token);
                 if (ReferenceEquals(peers.Selected, peer))
@@ -803,8 +812,14 @@ public sealed class HostRuntime : IDisposable
                     await ReconcileOnConnectAsync(conn, hello.Body, peer.Token);
                     await ApplyConfiguredOutputModeOnConnectAsync(conn, peer.Token);
                 }
+                else
+                {
+                    await PushAudioControlStateAsync(conn, peer.Token);
+                }
+                await PushAudioSyncConfigToPeerAsync(peer, GetAudioSyncSnapshot(), peer.Token);
 
                 tasks.Add(HeartbeatAsync(peer, peer.Token));
+                tasks.Add(AudioSyncProbeLoopAsync(peer, peer.Token));
                 tasks.Add(MediaLoopAsync(conn, peer.Token));
                 tasks.Add(TelemetryLoopAsync(peer, peer.Token));
                 tasks.Add(AudioLoopAsync(peer, peer.Token));
@@ -814,6 +829,8 @@ public sealed class HostRuntime : IDisposable
             {
                 await lifetime.CancelAsync();
                 peers.Remove(peer);
+                if (!peers.ReadyPeers().Any(p => string.Equals(p.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)))
+                    AudioSync.RemoveDevice(deviceId);
                 SyncSelectedRoute();
                 SignalAudioPolicyChange();
                 try { await Task.WhenAll(tasks); }
@@ -970,6 +987,68 @@ public sealed class HostRuntime : IDisposable
                 throw new IOException("Peer lease expired.");
             if (ReferenceEquals(peers.Selected, peer))
                 ActiveRoute.RecordRtt(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
+    }
+
+    private async Task AudioSyncProbeLoopAsync(PeerSession peer, CancellationToken ct)
+    {
+        int statsTick = 0;
+        // Run an initial calibration burst quickly so devices transition Calibrating -> Synchronized right away.
+        await Task.Delay(350, ct);
+        while (true)
+        {
+            RegisterPeerInAudioSync(peer);
+            try
+            {
+                long t1Us = Stopwatch.GetTimestamp() * 1_000_000L / Stopwatch.Frequency;
+                var pong = await peer.Connection.RequestAsync(LogicalChannel.Control, "audio.sync.ping",
+                    WireJson.Object(("t1HostSendUs", t1Us), ("clockGeneration", 1)), ct, TimeSpan.FromSeconds(4));
+                long t4Us = Stopwatch.GetTimestamp() * 1_000_000L / Stopwatch.Frequency;
+                if (pong.Body.TryGetProperty("t2DeviceRecvUs", out var t2El) &&
+                    pong.Body.TryGetProperty("t3DeviceSendUs", out var t3El) &&
+                    t2El.TryGetInt64(out long t2Us) && t3El.TryGetInt64(out long t3Us))
+                {
+                    int gen = pong.Body.TryGetProperty("clockGeneration", out var genEl) && genEl.TryGetInt32(out int g) ? g : 1;
+                    AudioSync.IngestClockSample(peer.DeviceId, new AudioClockSample(t1Us, t2Us, t3Us, t4Us, gen));
+                }
+                if (pong.Body.TryGetProperty("hardwareOutputLatencyMs", out var hwEl) && hwEl.TryGetDouble(out double hwMs) && double.IsFinite(hwMs))
+                {
+                    AudioSync.UpdateReceiverPlayoutTelemetry(peer.DeviceId, hwMs, 0.0, 0, 0);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch { }
+
+            if ((statsTick++ & 1) == 0 && AudioSync.IsEnabled)
+            {
+                try
+                {
+                    var st = await peer.Connection.RequestAsync(LogicalChannel.Control, "audio.stats", WireJson.Object(), ct, TimeSpan.FromSeconds(4));
+                    double bufferedMs = st.Body.TryGetProperty("bufferedBytes", out var bufEl) && bufEl.TryGetDouble(out double bufB) ? bufB / 192.0 : 0.0;
+                    long dropped = st.Body.TryGetProperty("droppedBytes", out var dropEl) && dropEl.TryGetInt64(out long dB) ? dB / 1920 : 0;
+                    long silence = st.Body.TryGetProperty("silenceBytes", out var silEl) && silEl.TryGetInt64(out long sB) ? sB / 1920 : 0;
+                    double hwMs = st.Body.TryGetProperty("hardwareOutputLatencyMs", out var hwEl) && hwEl.TryGetDouble(out double h) ? h : 18.0;
+                    string? updatedRoute = null;
+                    if (st.Body.TryGetProperty("routeTypes", out var rtEl) && rtEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var item in rtEl.EnumerateArray())
+                        {
+                            string? rt = item.GetString();
+                            if (!string.IsNullOrWhiteSpace(rt) && rt.Contains("Bluetooth", StringComparison.OrdinalIgnoreCase))
+                            {
+                                updatedRoute = "Bluetooth";
+                                break;
+                            }
+                        }
+                    }
+                    AudioSync.UpdateReceiverPlayoutTelemetry(peer.DeviceId, hwMs, bufferedMs, silence, dropped, updatedRoute);
+                    await PushAudioSyncConfigToPeerAsync(peer, AudioSync.GetSnapshot(), ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch { }
+            }
+
+            await Task.Delay(3000, ct);
         }
     }
 
@@ -1713,15 +1792,27 @@ public sealed class HostRuntime : IDisposable
         await audioControlGate.WaitAsync(ct);
         try
         {
-            lock (stateGate) audioOutputMode = mode;
+            lock (stateGate)
+            {
+                audioOutputMode = mode;
+                config.AudioOutputMode = mode;
+            }
+            SavePersistedAudioMode(audioModeConfigPath, mode);
             if (mode == AudioOutputMode.PhoneOnly)
                 endpointAudio.EnsureMutedForPhoneOnly();
             else
                 endpointAudio.RestoreMuteIfSaved();
 
             Router.SetAudioOutputMode(mode);
-            await PushAudioControlStateAsync(connection, ct);
-            return CurrentAudioControlState();
+            var ac = CurrentAudioControlState();
+            AudioControlChanged?.Invoke(ac);
+            foreach (var p in peers.ReadyPeers())
+            {
+                try { await p.Connection.SendAsync(LogicalChannel.Control, Message.Create("audio.control.state", ac), ct); }
+                catch { }
+            }
+            await PushAudioSyncConfigToActivePeerAsync(GetAudioSyncSnapshot(), ct).ConfigureAwait(false);
+            return ac;
         }
         finally
         {
@@ -1780,6 +1871,20 @@ public sealed class HostRuntime : IDisposable
     public NotificationPreview[] RecentNotificationPreviews() =>
         config.Transport == "localhost" || connection is null ? [] : notificationPreviews.Read();
 
+    private void RegisterPeerInAudioSync(PeerSession peer)
+    {
+        string routeName = peer.Route == TransportRouteKind.Usb ? "USB" : "Wi-Fi";
+        var profile = AdaptiveAudioProfile.ForRoute(peer.Route);
+        AudioSync.RegisterOrUpdateDevice(
+            peer.DeviceId,
+            Devices.Get(peer.DeviceId)?.Name ?? "iPhone",
+            routeName,
+            supportsSyncProtocol: true,
+            isPcLocalOutput: false,
+            hardwareOutputLatencyMs: 18.0,
+            receiverBufferLatencyMs: profile.PrimeMs);
+    }
+
     public AudioSyncSnapshot GetAudioSyncSnapshot()
     {
         var ep = endpointAudio.GetState();
@@ -1802,52 +1907,110 @@ public sealed class HostRuntime : IDisposable
             AudioSync.RemoveDevice("windows-pc-local");
         }
 
-        var route = ActiveRoute.Snapshot;
-        if (route.Route != TransportRouteKind.None && !string.IsNullOrWhiteSpace(route.ActiveDeviceId))
-        {
-            string routeName = route.Route == TransportRouteKind.Usb ? "USB" : "Wi-Fi";
-            var profile = AdaptiveAudioProfile.ForRoute(route.Route);
-            AudioSync.RegisterOrUpdateDevice(
-                route.ActiveDeviceId,
-                Devices.Get(route.ActiveDeviceId)?.Name ?? "iPhone",
-                routeName,
-                supportsSyncProtocol: true,
-                isPcLocalOutput: false,
-                hardwareOutputLatencyMs: 18.0,
-                receiverBufferLatencyMs: profile.PrimeMs);
-        }
+        foreach (var peer in peers.ReadyPeers())
+            RegisterPeerInAudioSync(peer);
 
         return AudioSync.GetSnapshot();
     }
 
     public async Task<AudioSyncSnapshot> SetAudioSyncEnabledAsync(bool enabled, CancellationToken ct)
     {
+        _ = GetAudioSyncSnapshot();
         var snap = AudioSync.SetEnabled(enabled);
         SaveAudioSyncConfig(audioSyncConfigPath, AudioSync.Config);
         await PushAudioSyncConfigToActivePeerAsync(snap, ct).ConfigureAwait(false);
-        return GetAudioSyncSnapshot();
+        return snap;
     }
 
     public async Task<AudioSyncSnapshot> SetAudioSyncCalibrationAsync(string deviceId, string route, double offsetMs, CancellationToken ct)
     {
+        _ = GetAudioSyncSnapshot();
         var snap = AudioSync.SetManualCalibration(deviceId, route, offsetMs);
         SaveAudioSyncConfig(audioSyncConfigPath, AudioSync.Config);
         await PushAudioSyncConfigToActivePeerAsync(snap, ct).ConfigureAwait(false);
-        return GetAudioSyncSnapshot();
+        return snap;
+    }
+
+    public void StartSyncCalibrationBeep()
+    {
+        if (Interlocked.CompareExchange(ref syncBeepActive, 1, 0) != 0)
+            return;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+                LoopbackBridge.PlaySyncCalibrationClicks(cts.Token);
+            }
+            catch (Exception ex)
+            {
+                Log?.Invoke("Sync calibration click skipped: " + ex.Message);
+            }
+            finally
+            {
+                Volatile.Write(ref syncBeepActive, 0);
+            }
+        });
+    }
+
+    private async Task PushAudioSyncConfigToPeerAsync(PeerSession peer, AudioSyncSnapshot snap, CancellationToken ct)
+    {
+        var dev = snap.Devices.FirstOrDefault(d => !d.IsPcLocalOutput && string.Equals(d.DeviceId, peer.DeviceId, StringComparison.OrdinalIgnoreCase));
+        int delayMs = (snap.Enabled && dev is not null) ? (int)Math.Round(dev.AppliedAdditionalDelayMs) : 0;
+        try
+        {
+            await peer.Connection.RequestAsync(LogicalChannel.Control, "audio.sync.config", global::BackThread.Transport.WireJson.Object(
+                ("enabled", snap.Enabled),
+                ("additionalDelayMs", delayMs)), ct).ConfigureAwait(false);
+        }
+        catch { }
     }
 
     private async Task PushAudioSyncConfigToActivePeerAsync(AudioSyncSnapshot snap, CancellationToken ct)
     {
-        var conn = connection;
-        if (conn is null) return;
-        var route = ActiveRoute.Snapshot;
-        var peer = snap.Devices.FirstOrDefault(d => !d.IsPcLocalOutput && (route.ActiveDeviceId is null || string.Equals(d.DeviceId, route.ActiveDeviceId, StringComparison.OrdinalIgnoreCase)));
-        int delayMs = (snap.Enabled && peer is not null) ? (int)Math.Round(peer.AppliedAdditionalDelayMs) : 0;
+        var ready = peers.ReadyPeers();
+        if (ready.Length == 0)
+        {
+            var conn = connection;
+            if (conn is null) return;
+            var route = ActiveRoute.Snapshot;
+            var dev = snap.Devices.FirstOrDefault(d => !d.IsPcLocalOutput && (route.ActiveDeviceId is null || string.Equals(d.DeviceId, route.ActiveDeviceId, StringComparison.OrdinalIgnoreCase)));
+            int delayMs = (snap.Enabled && dev is not null) ? (int)Math.Round(dev.AppliedAdditionalDelayMs) : 0;
+            try
+            {
+                await conn.RequestAsync(LogicalChannel.Control, "audio.sync.config", global::BackThread.Transport.WireJson.Object(
+                    ("enabled", snap.Enabled),
+                    ("additionalDelayMs", delayMs)), ct).ConfigureAwait(false);
+            }
+            catch { }
+            return;
+        }
+
+        foreach (var peer in ready)
+            await PushAudioSyncConfigToPeerAsync(peer, snap, ct).ConfigureAwait(false);
+    }
+
+    private static AudioOutputMode? LoadPersistedAudioMode(string path)
+    {
         try
         {
-            await conn.RequestAsync(LogicalChannel.Control, "audio.sync.config", global::BackThread.Transport.WireJson.Object(
-                ("enabled", snap.Enabled),
-                ("additionalDelayMs", delayMs)), ct).ConfigureAwait(false);
+            if (File.Exists(path))
+            {
+                string raw = File.ReadAllText(path).Trim().Trim('"');
+                if (Enum.TryParse<AudioOutputMode>(raw, ignoreCase: true, out var mode) && Enum.IsDefined(mode))
+                    return mode;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static void SavePersistedAudioMode(string path, AudioOutputMode mode)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, mode.ToString());
         }
         catch { }
     }

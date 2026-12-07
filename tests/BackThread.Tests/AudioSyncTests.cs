@@ -154,5 +154,25 @@ public static class AudioSyncTests
             Check.Equal(SyncGroupStatus.Synchronized, snapAfter.Status);
             return Task.CompletedTask;
         });
+
+        await test("audiosync.single-iphone-manual-trim-applies-delay", () =>
+        {
+            var coord = new AudioSyncCoordinator(new AudioSyncConfig { Enabled = true, PcDelayCapable = false });
+            coord.RegisterOrUpdateDevice("pc", "Windows Speakers", "PC", true, true, 25, 0);
+            coord.RegisterOrUpdateDevice("ios-1", "iPhone 6", "Wi-Fi", true, false, 18, 70);
+            CalibrateDevice(coord, "ios-1", 0, 8.0);
+
+            var baseSnap = coord.GetSnapshot();
+            Check.Equal(SyncGroupStatus.PartiallySynchronized, baseSnap.Status);
+            var dev0 = baseSnap.Devices.First(d => d.DeviceId == "ios-1");
+            Check.Equal(SyncDeviceStatus.Synchronized, dev0.Status);
+            Check.True(Math.Abs(dev0.AppliedAdditionalDelayMs - 0.0) < 0.5);
+
+            var trimmed = coord.SetManualCalibration("ios-1", "Wi-Fi", 85.0);
+            var dev85 = trimmed.Devices.First(d => d.DeviceId == "ios-1");
+            Check.True(Math.Abs(dev85.AppliedAdditionalDelayMs - 85.0) < 0.5,
+                $"Single-iPhone +85ms trim must apply +85ms delay, got {dev85.AppliedAdditionalDelayMs}");
+            return Task.CompletedTask;
+        });
     }
 }

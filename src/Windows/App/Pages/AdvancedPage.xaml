@@ -2,99 +2,27 @@
     x:Class="BackThread.App.Pages.AdvancedPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:ds="using:NativeShellKit.DesignSystem.Controls">
+    xmlns:ds="using:NativeShellKit.DesignSystem.Controls"
+    Background="Transparent">
     <ds:SettingsPageLayout
-        Title="Advanced"
-        Subtitle="Startup behavior, daemon diagnostics, and logs.">
+        Title="Nâng cao &amp; Dịch vụ nền"
+        Subtitle="Chẩn đoán tiến trình, nhật ký hệ thống, tắt dịch vụ nền và cấu hình SSH.">
         <ds:SettingsPageLayout.HeaderAction>
-            <Button Content="Refresh" Click="OnRefreshClick" />
+            <Button Content="Làm mới" Click="OnRefreshClick" />
         </ds:SettingsPageLayout.HeaderAction>
         <ds:SettingsPageLayout.BannerContent>
             <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="True" Severity="Informational" />
         </ds:SettingsPageLayout.BannerContent>
 
-        <StackPanel Spacing="8">
-            <TextBlock Text="Updates" Style="{StaticResource SettingsSectionHeaderStyle}" />
-
-            <TextBlock Text="Application" Style="{StaticResource SettingsSectionHeaderStyle}" />
-
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Spacing="2" VerticalAlignment="Center">
-                        <TextBlock Text="Start daemon at Windows sign-in" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="Starts headless BackThread.Daemon.exe in the system tray with zero WinUI memory overhead." Style="{StaticResource SettingsDescriptionStyle}" />
-                    </StackPanel>
-                    <ToggleSwitch
-                        x:Name="StartupToggle"
-                        Grid.Column="1"
-                        VerticalAlignment="Center"
-                        OnContent="On"
-                        OffContent="Off"
-                        MinWidth="0"
-                        Toggled="OnStartupToggled" />
-                </Grid>
-            </Border>
-
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Spacing="2" VerticalAlignment="Center">
-                        <TextBlock x:Name="LanguageTitleText" Text="Language" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                        <TextBlock x:Name="LanguageDescText" Text="Choose the display language for BackThread (changes immediately without restarting the daemon)." Style="{StaticResource SettingsDescriptionStyle}" />
-                    </StackPanel>
-                    <ComboBox
-                        x:Name="LanguageCombo"
-                        Grid.Column="1"
-                        MinWidth="160"
-                        MaxWidth="200"
-                        VerticalAlignment="Center"
-                        SelectionChanged="OnLanguageChanged">
-                        <ComboBoxItem x:Name="LangSystemItem" Content="Follow system language" Tag="System" />
-                        <ComboBoxItem Content="English" Tag="English" />
-                        <ComboBoxItem Content="Tiếng Việt" Tag="Vietnamese" />
-                    </ComboBox>
-                </Grid>
-            </Border>
-
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Spacing="2" VerticalAlignment="Center">
-                        <TextBlock Text="App theme" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="Select which app theme to display. Defaults to your Windows system theme." Style="{StaticResource SettingsDescriptionStyle}" />
-                    </StackPanel>
-                    <ComboBox
-                        x:Name="ThemeCombo"
-                        Grid.Column="1"
-                        MinWidth="140"
-                        MaxWidth="170"
-                        VerticalAlignment="Center"
-                        SelectionChanged="OnThemeChanged">
-                        <ComboBoxItem Content="Use system setting" Tag="System" />
-                        <ComboBoxItem Content="Light" Tag="Light" />
-                        <ComboBoxItem Content="Dark" Tag="Dark" />
-                    </ComboBox>
-                </Grid>
-            </Border>
-
-            <TextBlock Text="Diagnostics &amp; service control" Style="{StaticResource SettingsSectionHeaderStyle}" />
+        <StackPanel Spacing="12">
+            <TextBlock Text="Chẩn đoán &amp; dịch vụ nền" Style="{StaticResource SettingsSectionHeaderStyle}" Margin="0,4,0,0" />
 
             <Expander
                 HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Stretch"
                 IsExpanded="True"
-                Header="Process &amp; IPC diagnostics">
-                <StackPanel Spacing="6" Padding="4,6">
+                Header="Thông số tiến trình &amp; IPC">
+                <StackPanel Spacing="8" Padding="4,8">
                     <TextBlock x:Name="UiMetricsText" Text="Settings UI: —" Style="{StaticResource SettingsDescriptionStyle}" />
                     <TextBlock x:Name="DaemonMetricsText" Text="Daemon: —" Style="{StaticResource SettingsDescriptionStyle}" />
                     <TextBlock x:Name="PipeMetricsText" Text="IPC pipe: —" Style="{StaticResource SettingsDescriptionStyle}" />
@@ -108,14 +36,14 @@
                         Height="165"
                         ScrollViewer.VerticalScrollBarVisibility="Auto"
                         ScrollViewer.HorizontalScrollBarVisibility="Auto" />
-                    <Button x:Name="CopyDiagButton" Content="Copy Diagnostic Report" Click="OnCopyDiagnosticsClick" />
+                    <Button x:Name="CopyDiagButton" Content="Sao chép báo cáo chẩn đoán" Click="OnCopyDiagnosticsClick" />
                 </StackPanel>
             </Expander>
 
             <Expander
                 HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Stretch"
-                Header="Recent daemon logs">
+                Header="Nhật ký dịch vụ nền gần đây">
                 <TextBox
                     x:Name="LogsBox"
                     IsReadOnly="True"
@@ -135,10 +63,10 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Spacing="2" VerticalAlignment="Center">
-                        <TextBlock Text="Stop background daemon" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="Disconnects any active iPhone session, stops BackThread.Daemon, and closes this window." Style="{StaticResource SettingsDescriptionStyle}" />
+                        <TextBlock Text="Dừng dịch vụ nền BackThread" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                        <TextBlock Text="Ngắt kết nối iPhone đang mở, tắt BackThread.Daemon và đóng cửa sổ này." Style="{StaticResource SettingsDescriptionStyle}" />
                     </StackPanel>
-                    <Button Grid.Column="1" VerticalAlignment="Center" Content="Stop daemon" Click="OnShutdownDaemonClick" />
+                    <Button Grid.Column="1" VerticalAlignment="Center" Content="Dừng dịch vụ" Click="OnShutdownDaemonClick" />
                 </Grid>
             </Border>
 
@@ -146,13 +74,13 @@
                 HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Stretch"
                 IsExpanded="False"
-                Header="Rooted SSH authentication (optional)">
-                <StackPanel Spacing="10" Padding="4,6">
+                Header="Xác thực SSH tới iPhone (tùy chọn)">
+                <StackPanel Spacing="12" Padding="4,8">
                     <TextBlock
-                        Text="Privileged jailbreak operations run exclusively over authenticated SSH with strict host-key verification. Ordinary USB/Wi-Fi streaming does not require SSH. No default password is ever embedded or attempted."
+                        Text="Các tác vụ quản trị jailbreak chỉ chạy qua SSH xác thực khóa công khai. Truyền âm thanh USB/Wi-Fi thông thường không cần SSH."
                         Style="{StaticResource SettingsDescriptionStyle}"
                         TextWrapping="Wrap" />
-                    <Grid ColumnSpacing="10">
+                    <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="*" />
@@ -181,19 +109,6 @@
                     </StackPanel>
                 </StackPanel>
             </Expander>
-
-            <TextBlock Text="About" Style="{StaticResource SettingsSectionHeaderStyle}" />
-
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="4">
-                    <TextBlock Text="BackThread Settings" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                    <TextBlock x:Name="VersionText" Text="Version 0.2.0 · MIT License" Style="{StaticResource SettingsDescriptionStyle}" />
-                    <HyperlinkButton
-                        Content="github.com/trungduc22/BackThread"
-                        NavigateUri="https://github.com/trungduc22/BackThread"
-                        Padding="0" />
-                </StackPanel>
-            </Border>
         </StackPanel>
     </ds:SettingsPageLayout>
 </Page>

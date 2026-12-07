@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Storage.Streams;
+using NativeShellKit.DesignSystem.Controls;
 
 namespace BackThread.App.Pages;
 
@@ -19,6 +20,12 @@ public sealed partial class DevicesPairingPage : Page
         this.daemon = daemon;
         this.loc = loc ?? new LocalizationService();
         InitializeComponent();
+        PageLayout.Title = this.loc.T("devices.title");
+        PageLayout.Subtitle = this.loc.T("devices.subtitle");
+        PairQrBtn.Content = this.loc.T("devices.pair_qr");
+        RefreshBtn.Content = this.loc.T("common.refresh");
+        PairedSectionHeader.Text = this.loc.IsVietnamese ? "Thiết bị đã ghép nối" : "Paired devices";
+        ConnectionDetailsExpander.Header = this.loc.IsVietnamese ? "Trạng thái kết nối & mạng nội bộ" : "Connection & local network status";
         Loaded += async (_, _) => await RefreshDevicesAsync();
     }
 
@@ -56,44 +63,42 @@ public sealed partial class DevicesPairingPage : Page
 
             panel.Children.Add(new TextBlock
             {
-                Text = $"Verification code: {checkCode}",
+                Text = loc.IsVietnamese ? $"Mã xác nhận: {checkCode}" : $"Verification code: {checkCode}",
                 Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"],
                 HorizontalAlignment = HorizontalAlignment.Center
             });
             panel.Children.Add(new TextBlock
             {
-                Text = $"Port {session.Port} · Hosts: {string.Join(", ", hosts)}",
+                Text = loc.IsVietnamese
+                    ? $"Cổng {session.Port} · Địa chỉ: {string.Join(", ", hosts)}"
+                    : $"Port {session.Port} · Hosts: {string.Join(", ", hosts)}",
                 TextWrapping = TextWrapping.Wrap
             });
             panel.Children.Add(new TextBlock
             {
-                Text = "TLS SHA-256: " + session.Fingerprint,
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 11,
+                Text = loc.IsVietnamese
+                    ? "Mở BackThread trên iPhone → Cài đặt → Quét QR để ghép nối (hiệu lực 5 phút, dùng 1 lần)."
+                    : "Open BackThread on your iPhone, go to Settings → Pair via QR, and scan this code. Valid for 5 minutes (single use).",
                 TextWrapping = TextWrapping.Wrap,
                 Opacity = 0.8
-            });
-            panel.Children.Add(new TextBlock
-            {
-                Text = "Open BackThread on your iPhone, go to Settings → Pair via QR, and scan this code. Valid for 5 minutes (single use).",
-                TextWrapping = TextWrapping.Wrap,
-                Opacity = 0.75
             });
             if (session.OmniPushEnabled)
             {
                 panel.Children.Add(new TextBlock
                 {
-                    Text = "OmniPush auto-pairing is enabled — scanning this QR will also provision OmniPush on your iPhone.",
+                    Text = loc.IsVietnamese
+                        ? "OmniPush tự động đã bật — quét QR này sẽ cấu hình luôn nhận thông báo trên iPhone."
+                        : "OmniPush auto-pairing is enabled — scanning this QR will also provision OmniPush on your iPhone.",
                     TextWrapping = TextWrapping.Wrap,
-                    Opacity = 0.85
+                    Opacity = 0.9
                 });
             }
 
             var dialog = new ContentDialog
             {
-                Title = "Pair iPhone over Wi-Fi",
+                Title = loc.T("devices.pair_title"),
                 Content = panel,
-                CloseButtonText = "Done",
+                CloseButtonText = loc.T("common.done"),
                 DefaultButton = ContentDialogButton.Close,
                 XamlRoot = XamlRoot
             };
@@ -102,7 +107,7 @@ public sealed partial class DevicesPairingPage : Page
         }
         catch (Exception ex)
         {
-            ShowStatus(InfoBarSeverity.Error, "Pairing failed", ex.Message);
+            ShowStatus(InfoBarSeverity.Error, loc.T("devices.pair_failed"), ex.Message);
         }
     }
 
@@ -121,11 +126,10 @@ public sealed partial class DevicesPairingPage : Page
                     Style = (Style)Application.Current.Resources["SettingsRowBorderStyle"],
                     Child = new TextBlock
                     {
-                        Text = "No paired devices yet. Connect via USB cable or select Pair new iPhone (QR).",
+                        Text = loc.T("devices.empty"),
                         Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"]
                     }
                 });
-                return;
             }
 
             foreach (var dev in devices)
@@ -141,12 +145,8 @@ public sealed partial class DevicesPairingPage : Page
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                var icon = new FontIcon
-                {
-                    Glyph = "\uE8EA",
-                    FontSize = 20,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
+                var icon = NskIcon.Create("phone");
+                icon.VerticalAlignment = VerticalAlignment.Center;
                 Grid.SetColumn(icon, 0);
                 row.Children.Add(icon);
 
@@ -155,12 +155,13 @@ public sealed partial class DevicesPairingPage : Page
                     (revoked ? $" — {loc.T("devices.revoked_badge")}" : "");
                 info.Children.Add(new TextBlock
                 {
-                    Text = $"{name} ({dev.Str("capabilityTier", "Compact")}){badges}",
-                    Style = (Style)Application.Current.Resources["BodyTextBlockStyle"]
+                    Text = $"{name}{badges}",
+                    Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+                    TextWrapping = TextWrapping.Wrap
                 });
                 info.Children.Add(new TextBlock
                 {
-                    Text = $"Route: {dev.Str("lastRoute")} · iOS {dev.Str("iosVersion", "?")} · Battery {dev.Str("batteryLevel", "?")}% · Thermal: {dev.Str("thermalState", "nominal")}",
+                    Text = $"{dev.Str("lastRoute")} · iOS {dev.Str("iosVersion", "?")} · {(loc.IsVietnamese ? "Pin" : "Battery")} {dev.Str("batteryLevel", "?")}%",
                     Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"]
                 });
                 Grid.SetColumn(info, 1);
@@ -188,6 +189,24 @@ public sealed partial class DevicesPairingPage : Page
                     Child = row
                 });
             }
+
+            try
+            {
+                var st = await daemon.CallAsync(DaemonOperations.StatusGet);
+                var lan = await daemon.CallAsync(DaemonOperations.LanStatus);
+                string route = st.Str("activeRoute", "None");
+                string state = st.Str("state", "disconnected");
+                RouteSummaryText.Text = loc.IsVietnamese
+                    ? $"Trạng thái: {state} · Kênh: {route}"
+                    : $"State: {state} · Route: {route}";
+                bool listening = lan.Bool("listening");
+                int port = (int)(lan.Num("port") ?? 0);
+                string hosts = string.Join(", ", lan.Items("hosts").Select(x => x.GetString()).Where(s => !string.IsNullOrEmpty(s)));
+                LanSummaryText.Text = listening
+                    ? (loc.IsVietnamese ? $"Wi-Fi TLS cổng {port} · {hosts}" : $"Wi-Fi TLS port {port} · {hosts}")
+                    : (loc.IsVietnamese ? "Trình lắng nghe Wi-Fi LAN đang tắt" : "Wi-Fi LAN listener inactive");
+            }
+            catch { }
         }
         catch (Exception ex)
         {

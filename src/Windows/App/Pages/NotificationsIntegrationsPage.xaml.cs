@@ -1,14 +1,20 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using BackThread.App.Services;
 using BackThread.Desktop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using NativeShellKit.Abstractions.Notifications;
+using Windows.Storage.Pickers;
+using WinRT.Interop;
 
 namespace BackThread.App.Pages;
 
 public sealed partial class NotificationsIntegrationsPage : Page
 {
+    [LibraryImport("user32.dll")]
+    private static partial nint GetActiveWindow();
     private readonly DaemonClient daemon;
     private readonly INotificationService notifications;
     private bool initializing;
@@ -81,6 +87,11 @@ public sealed partial class NotificationsIntegrationsPage : Page
 
         bool hasToken = op.Bool("hasAdminToken");
         bool hasDesk = op.Bool("hasDeskKey");
+        string? caDer = op.TryGetProperty("caDerBase64", out var caEl) && caEl.ValueKind == System.Text.Json.JsonValueKind.String
+            ? caEl.GetString()
+            : null;
+        bool hasCa = !string.IsNullOrWhiteSpace(caDer);
+        OmniPushCaDerBox.Text = caDer ?? "";
         OmniPushAdminTokenBox.PlaceholderText = hasToken
             ? "Saved in Credential Manager (leave blank to keep)"
             : "Enter admin bearer token";
@@ -89,13 +100,43 @@ public sealed partial class NotificationsIntegrationsPage : Page
             : "64 hex characters (32 bytes)";
 
         string state = op.Str("lastStatus", "Not configured");
-        OmniPushStatusText.Text = $"Status: {state} · Token: {(hasToken ? "Saved" : "Missing")} · Desk key: {(hasDesk ? "Saved" : "Missing")}";
+        OmniPushStatusText.Text = $"Status: {state} · Token: {(hasToken ? "Saved" : "Missing")} · Desk key: {(hasDesk ? "Saved" : "Missing")} · LAN CA: {(hasCa ? "Loaded" : "None")}";
     }
 
     private void OnOmniPushGenerateKeyClick(object sender, RoutedEventArgs e)
     {
         OmniPushDeskKeyBox.Password = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         OmniPushStatusText.Text = "Generated new 64-hex Desk Key. Click Save OmniPush to store it.";
+    }
+
+    private async void OnOmniPushBrowseCaClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new FileOpenPicker();
+            picker.FileTypeFilter.Add(".cer");
+            picker.FileTypeFilter.Add(".crt");
+            picker.FileTypeFilter.Add(".der");
+            picker.FileTypeFilter.Add(".pem");
+            nint hwnd = GetActiveWindow();
+            if (hwnd != 0)
+                InitializeWithWindow.Initialize(picker, hwnd);
+            var file = await picker.PickSingleFileAsync();
+            if (file is null)
+                return;
+
+            byte[] raw = await File.ReadAllBytesAsync(file.Path);
+            using var cert = X509CertificateLoader.LoadCertificate(raw);
+            OmniPushCaDerBox.Text = Convert.ToBase64String(cert.RawData);
+            OmniPushStatusText.Text = $"Loaded CA '{cert.Subject}' from {file.Name}. Click Save OmniPush to apply.";
+        }
+        catch (Exception ex)
+        {
+            StatusInfoBar.Severity = InfoBarSeverity.Error;
+            StatusInfoBar.Title = "Failed to load CA certificate";
+            StatusInfoBar.Message = ex.Message;
+            StatusInfoBar.IsOpen = true;
+        }
     }
 
     private async void OnOmniPushSaveClick(object sender, RoutedEventArgs e)
@@ -106,12 +147,14 @@ public sealed partial class NotificationsIntegrationsPage : Page
                 .Split(['\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             string? adminToken = string.IsNullOrWhiteSpace(OmniPushAdminTokenBox.Password) ? null : OmniPushAdminTokenBox.Password.Trim();
             string? deskKey = string.IsNullOrWhiteSpace(OmniPushDeskKeyBox.Password) ? null : OmniPushDeskKeyBox.Password.Trim();
+            string? caDer = string.IsNullOrWhiteSpace(OmniPushCaDerBox.Text) ? "" : OmniPushCaDerBox.Text.Trim();
 
             var req = new OmniPushSettingsRequest(
                 Enabled: OmniPushEnabledToggle.IsOn,
                 ServerUrls: urls,
                 AdminToken: adminToken,
-                DeskKey: deskKey);
+                DeskKey: deskKey,
+                CaDerBase64: caDer);
             var updated = await daemon.CallAsync(DaemonOperations.OmniPushSave, req);
             OmniPushAdminTokenBox.Password = "";
             OmniPushDeskKeyBox.Password = "";

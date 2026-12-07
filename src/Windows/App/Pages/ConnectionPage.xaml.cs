@@ -3,6 +3,7 @@ using BackThread.App.Services;
 using BackThread.Desktop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using NativeShellKit.DesignSystem.Controls;
 
 namespace BackThread.App.Pages;
 
@@ -16,6 +17,7 @@ public sealed partial class ConnectionPage : Page
         this.daemon = daemon;
         this.navigate = navigate;
         InitializeComponent();
+        RouteIconHost.Content = NskIcon.Create("wifi_1");
         MultiPeerContent.Content = new PeerMixerPanel(daemon, localization, editing: false);
         Loaded += async (_, _) => await RefreshAsync();
     }

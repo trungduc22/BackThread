@@ -234,6 +234,11 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             double offsetMs = p.TryGetProperty("offsetMs", out var oEl) && oEl.ValueKind == JsonValueKind.Number ? oEl.GetDouble() : 0.0;
             return await runtime.SetAudioSyncCalibrationAsync(deviceId, route, offsetMs, ct).ConfigureAwait(false);
         });
+        Register(DaemonOperations.AudioSyncBeep, (_, ct) =>
+        {
+            runtime.StartSyncCalibrationBeep();
+            return Done(WireJson.Object(("started", true)));
+        });
 
         Register(DaemonOperations.MediaStatus, async (_, ct) =>
         {

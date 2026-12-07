@@ -392,6 +392,26 @@ public sealed class AudioSyncCoordinator
             return;
         }
 
+        if (eligibleCount == 1)
+        {
+            foreach (var d in _devices.Values)
+            {
+                if (!d.SupportsSyncProtocol || !d.DelayCapable)
+                {
+                    d.AppliedAdditionalDelayMs = 0;
+                    continue;
+                }
+                double trimMs = Math.Clamp(d.ManualCalibrationMs, 0.0, _config.MaxTargetLatencyMs);
+                d.AppliedAdditionalDelayMs = d.EstimatedEndToEndLatencyMs > _config.MaxTargetLatencyMs
+                    ? 0.0
+                    : Math.Round(trimMs, 1);
+                _targetGroupLatencyMs = Math.Round(
+                    Math.Clamp(d.EstimatedEndToEndLatencyMs + d.AppliedAdditionalDelayMs,
+                        _config.MinTargetLatencyMs, _config.MaxTargetLatencyMs), 1);
+            }
+            return;
+        }
+
         double candidate = Math.Clamp(slowestEligibleMs, _config.MinTargetLatencyMs, _config.MaxTargetLatencyMs);
         // Always raise immediately when slowest output increases; apply hysteresis when lowering to prevent thrashing.
         if (forceUpdate || _targetGroupLatencyMs <= 0 || candidate > _targetGroupLatencyMs || (_targetGroupLatencyMs - candidate) >= _config.HysteresisMs)

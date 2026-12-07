@@ -1,5 +1,6 @@
 using BackThread.App.Services;
 using BackThread.Desktop;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -8,45 +9,87 @@ namespace BackThread.App.Pages;
 public sealed partial class AudioPage : Page
 {
     private readonly DaemonClient daemon;
-    private bool updatingMode;
+    private readonly LocalizationService text;
+    private readonly OutputModeSegmentControl outputBar;
+    private readonly DispatcherTimer syncTimer;
     private bool updatingSync;
+    private bool interactingWithSlider;
+    private string currentMode = "Both";
 
     public AudioPage(DaemonClient daemon, LocalizationService localization)
     {
         this.daemon = daemon;
+        this.text = localization;
         InitializeComponent();
+
+        PageLayout.Title = localization.T("audio.title");
+        PageLayout.Subtitle = localization.T("audio.subtitle");
+        RefreshButton.Content = localization.T("common.refresh");
+        OutputSectionTitle.Text = localization.T("audio.mode.header");
+        OutputModeTitle.Text = L("Route Windows audio to", "Phát âm thanh Windows tới");
+        OutputModeDesc.Text = localization.T("audio.mode.desc");
+        SyncSectionTitle.Text = localization.T("audio.sync.title");
+        SyncTitleText.Text = localization.T("audio.sync.title");
+        SyncSubtitleText.Text = localization.T("audio.sync.subtitle");
+        SyncBeepButton.Content = localization.T("audio.sync.test_beep");
+        MixerSectionTitle.Text = L("Per-app volume mixer", "Âm lượng từng ứng dụng");
+        MixerExpander.Header = L("Windows audio sessions", "Ứng dụng đang phát trên Windows");
+        MultiPeerExpander.Header = L("Multi-PC audio", "Âm thanh đa PC");
+
+        outputBar = new OutputModeSegmentControl(localization);
+        outputBar.ModeSelected += OnOutputModeSelected;
+        OutputModeBarHost.Content = outputBar;
+
         MultiPeerContent.Content = new PeerMixerPanel(daemon, localization, editing: true);
-        Loaded += async (_, _) => await RefreshAsync();
+
+        syncTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2500) };
+        syncTimer.Tick += async (_, _) =>
+        {
+            if (!interactingWithSlider && AdaptiveSyncToggle.IsOn)
+                await RefreshAdaptiveSyncAsync();
+        };
+
+        Loaded += async (_, _) =>
+        {
+            await RefreshAsync();
+            if (AdaptiveSyncToggle.IsOn)
+                syncTimer.Start();
+        };
+        Unloaded += (_, _) => syncTimer.Stop();
     }
+
+    private string L(string en, string vi) => text.IsVietnamese ? vi : en;
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
 
-    private async void OnOutputModeChanged(object sender, SelectionChangedEventArgs e)
+    private async void OnOutputModeSelected(object? sender, string mode)
     {
-        if (updatingMode)
-            return;
-        if (OutputModeCombo.SelectedItem is not ComboBoxItem { Tag: string mode })
-            return;
-
         try
         {
             var res = await daemon.CallAsync(DaemonOperations.AudioModeSet, new AudioModeRequest(mode));
             string warning = res.Str("warning", "");
             if (!string.IsNullOrWhiteSpace(warning) && warning != "—")
             {
-                ShowStatus(InfoBarSeverity.Warning, "Audio routing warning", warning);
+                ShowStatus(InfoBarSeverity.Warning, L("Audio routing warning", "Lưu ý đầu ra âm thanh"), warning);
             }
             else
             {
-                ShowStatus(InfoBarSeverity.Success, "Audio mode updated", $"Active output mode: {res.Str("mode", mode)}");
+                ShowStatus(InfoBarSeverity.Success, L("Audio mode updated", "Đã đổi chế độ đầu ra"),
+                    L($"Active mode: {res.Str("mode", mode)}", $"Chế độ hiện tại: {LocalizedModeName(res.Str("mode", mode))}"));
             }
             await RefreshAudioStateOnlyAsync();
+            await RefreshAdaptiveSyncAsync();
         }
         catch (Exception ex)
         {
-            ShowStatus(InfoBarSeverity.Error, "Failed to change audio mode", ex.Message);
+            ShowStatus(InfoBarSeverity.Error, L("Failed to change audio mode", "Không thể đổi chế độ âm thanh"), ex.Message);
         }
     }
+
+    private string LocalizedModeName(string mode) =>
+        mode.Equals("PhoneOnly", StringComparison.OrdinalIgnoreCase) ? text.T("audio.mode.phone") :
+        mode.Equals("PcOnly", StringComparison.OrdinalIgnoreCase) ? text.T("audio.mode.pc") :
+        text.T("audio.mode.both");
 
     private async Task RefreshAsync()
     {
@@ -55,23 +98,39 @@ public sealed partial class AudioPage : Page
         await RefreshMixerAsync();
     }
 
+    private async void OnSyncBeepClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await daemon.CallAsync(DaemonOperations.AudioSyncBeep);
+            ShowStatus(InfoBarSeverity.Informational, text.T("audio.sync.title"), text.T("audio.sync.beep_started"));
+        }
+        catch (Exception ex)
+        {
+            ShowStatus(InfoBarSeverity.Error, L("Calibration beep failed", "Không thể phát tiếng thử đồng bộ"), ex.Message);
+        }
+    }
+
     private async void OnAdaptiveSyncToggled(object sender, RoutedEventArgs e)
     {
         if (updatingSync)
             return;
         bool enabled = AdaptiveSyncToggle.IsOn;
+        if (enabled) syncTimer.Start();
+        else syncTimer.Stop();
+
         try
         {
             var snap = await daemon.CallAsync(DaemonOperations.AudioSyncSet, new AudioSyncRequest(enabled));
             ApplyAdaptiveSyncSnapshot(snap);
             ShowStatus(
                 enabled ? InfoBarSeverity.Informational : InfoBarSeverity.Success,
-                enabled ? "Adaptive Audio Sync enabled" : "Adaptive Audio Sync disabled",
-                snap.Str("statusSummary", enabled ? "Calibrating active outputs…" : "Returned to ordinary low-latency audio."));
+                enabled ? L("Latency sync enabled", "Đã bật đồng bộ độ trễ") : L("Latency sync disabled", "Đã tắt đồng bộ độ trễ"),
+                snap.Str("statusSummary", enabled ? L("Calibrating active outputs…", "Đang đo đồng hồ các thiết bị…") : L("Direct low-latency mode active.", "Đã về chế độ phát trực tiếp.")));
         }
         catch (Exception ex)
         {
-            ShowStatus(InfoBarSeverity.Error, "Failed to toggle Adaptive Audio Sync", ex.Message);
+            ShowStatus(InfoBarSeverity.Error, L("Failed to toggle latency sync", "Không thể bật/tắt đồng bộ độ trễ"), ex.Message);
             await RefreshAdaptiveSyncAsync();
         }
     }
@@ -85,7 +144,7 @@ public sealed partial class AudioPage : Page
         }
         catch
         {
-            AdaptiveSyncStatusText.Text = "Status: Daemon unavailable";
+            AdaptiveSyncStatusText.Text = L("Status: Daemon unavailable", "Trạng thái: Dịch vụ nền chưa sẵn sàng");
         }
     }
 
@@ -96,23 +155,38 @@ public sealed partial class AudioPage : Page
         {
             bool enabled = snap.Bool("enabled");
             AdaptiveSyncToggle.IsOn = enabled;
-            if (enabled) AdaptiveSyncExpander.IsExpanded = true;
+            if (enabled) syncTimer.Start();
+            else syncTimer.Stop();
 
             string status = snap.Str("status", enabled ? "Calibrating" : "Disabled");
             string summary = snap.Str("statusSummary", "—");
             double targetMs = snap.Num("targetGroupLatencyMs") ?? 0;
-            AdaptiveSyncStatusText.Text = $"Status: {status} — {summary}";
+            AdaptiveSyncStatusText.Text = enabled
+                ? L($"Status: {status} — {summary}", $"Trạng thái: {LocalizeSyncStatus(status)}")
+                : L("Status: Disabled — direct low-latency mode", "Trạng thái: Đang tắt — truyền trực tiếp độ trễ thấp");
             AdaptiveSyncTargetText.Text = enabled && targetMs > 0
-                ? $"Common target latency: {targetMs:0.0} ms (slowest active delay-capable output)"
-                : "Common target latency: — (low-latency mode)";
+                ? L($"Target latency: {targetMs:0.0} ms", $"Độ trễ mục tiêu: {targetMs:0.0} ms")
+                : L("Target latency: — (direct low-latency mode)", "Độ trễ mục tiêu: — (đang tắt đồng bộ)");
+
+            var devices = snap.Items("devices").ToArray();
+            var remoteDevs = devices.Where(d => !d.Bool("isPcLocalOutput")).ToArray();
+            if (currentMode.Equals("Both", StringComparison.OrdinalIgnoreCase) && remoteDevs.Length > 0)
+            {
+                double est = remoteDevs[0].Num("estimatedOutputLatencyMs") ?? 75;
+                BothModeNoteBar.Message = text.F("audio.sync.both_note", est);
+                BothModeNoteBar.IsOpen = true;
+            }
+            else
+            {
+                BothModeNoteBar.IsOpen = false;
+            }
 
             AdaptiveSyncDevicesPanel.Children.Clear();
-            var devices = snap.Items("devices").ToArray();
             if (devices.Length == 0)
             {
                 AdaptiveSyncDevicesPanel.Children.Add(new TextBlock
                 {
-                    Text = "No active audio outputs detected.",
+                    Text = L("No active audio outputs detected yet.", "Chưa phát hiện đầu ra âm thanh nào đang kết nối."),
                     Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"]
                 });
                 return;
@@ -123,55 +197,104 @@ public sealed partial class AudioPage : Page
                 string devId = d.Str("deviceId", "");
                 string name = d.Str("displayName", devId);
                 string route = d.Str("route", "Wi-Fi");
+                bool isPc = d.Bool("isPcLocalOutput");
                 string devStatus = d.Str("status", "—");
-                string detail = d.Str("detail", "");
                 double estMs = d.Num("estimatedOutputLatencyMs") ?? 0;
                 double addMs = d.Num("appliedAdditionalDelayMs") ?? 0;
                 double calMs = d.Num("manualCalibrationMs") ?? 0;
+                double jitterMs = d.Num("jitterMs") ?? 0;
+                double bufferedMs = d.Num("reportedBufferedMs") ?? 0;
+                double offsetMs = d.Num("clockOffsetMs") ?? 0;
 
-                var card = new StackPanel { Spacing = 4 };
-                card.Children.Add(new TextBlock
+                var card = new Border
                 {
-                    Text = $"{name} ({route}) · {devStatus}",
-                    Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+                    Style = (Style)Application.Current.Resources["SettingsRowBorderStyle"]
+                };
+                var inner = new StackPanel { Spacing = 8 };
+                inner.Children.Add(new TextBlock
+                {
+                    Text = $"{name} ({route}) · {LocalizeSyncStatus(devStatus)}",
+                    FontWeight = FontWeights.SemiBold,
                     TextWrapping = TextWrapping.Wrap
                 });
-                card.Children.Add(new TextBlock
+
+                string telemetryLine = isPc
+                    ? L($"PC render hardware latency ~{estMs:0} ms", $"Độ trễ phần cứng loa PC ~{estMs:0} ms")
+                    : L($"Est: {estMs:0.0} ms · Applied delay: +{addMs:0.0} ms · Jitter: {jitterMs:0.0} ms · iPhone buffer: {bufferedMs:0.0} ms · Offset: {offsetMs:0.0} ms",
+                        $"Ước tính: {estMs:0.0} ms · Bù thêm: +{addMs:0.0} ms · Jitter: {jitterMs:0.0} ms · Đệm iPhone: {bufferedMs:0.0} ms");
+
+                inner.Children.Add(new TextBlock
                 {
-                    Text = $"Estimated: {estMs:0.0} ms · Applied delay: +{addMs:0.0} ms · {detail}",
-                    Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"],
-                    TextWrapping = TextWrapping.Wrap
+                    Text = telemetryLine,
+                    Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"]
                 });
 
-                var calRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                var calBox = new NumberBox
+                if (!isPc)
                 {
-                    Header = "Manual calibration offset (ms)",
-                    Minimum = -150,
-                    Maximum = 300,
-                    Value = Math.Clamp(calMs, -150, 300),
-                    SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
-                    SmallChange = 5,
-                    Width = 220
-                };
-                var applyBtn = new Button { Content = "Apply", VerticalAlignment = VerticalAlignment.Bottom };
-                applyBtn.Click += async (_, _) =>
-                {
-                    try
+                    var sliderHeader = new Grid { ColumnSpacing = 8 };
+                    sliderHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    sliderHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var offsetReadout = new TextBlock
                     {
-                        double offset = double.IsNaN(calBox.Value) ? 0 : calBox.Value;
-                        var updated = await daemon.CallAsync(DaemonOperations.AudioSyncCalibrate, new AudioCalibrationRequest(devId, route, offset));
-                        ApplyAdaptiveSyncSnapshot(updated);
-                        ShowStatus(InfoBarSeverity.Success, "Calibration saved", $"Saved {offset:+0;-0;0} ms offset for {name} ({route}).");
-                    }
-                    catch (Exception ex)
+                        Text = L($"Manual delay offset: {calMs:+0;-0;0} ms", $"Chỉnh lệch thủ công: {calMs:+0;-0;0} ms"),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    var resetBtn = new Button { Content = text.T("audio.sync.reset") };
+                    Grid.SetColumn(offsetReadout, 0);
+                    Grid.SetColumn(resetBtn, 1);
+                    sliderHeader.Children.Add(offsetReadout);
+                    sliderHeader.Children.Add(resetBtn);
+                    inner.Children.Add(sliderHeader);
+
+                    var calSlider = new Slider
                     {
-                        ShowStatus(InfoBarSeverity.Error, "Calibration failed", ex.Message);
+                        Minimum = -150,
+                        Maximum = 300,
+                        StepFrequency = 5,
+                        TickFrequency = 50,
+                        Value = Math.Clamp(calMs, -150, 300),
+                        HorizontalAlignment = HorizontalAlignment.Stretch
+                    };
+
+                    async Task ApplyCalibrationAsync(double value)
+                    {
+                        try
+                        {
+                            if (!AdaptiveSyncToggle.IsOn)
+                            {
+                                _ = await daemon.CallAsync(DaemonOperations.AudioSyncSet, new AudioSyncRequest(true));
+                            }
+                            var updated = await daemon.CallAsync(DaemonOperations.AudioSyncCalibrate, new AudioCalibrationRequest(devId, route, value));
+                            ApplyAdaptiveSyncSnapshot(updated);
+                        }
+                        catch (Exception ex)
+                        {
+                            ShowStatus(InfoBarSeverity.Error, L("Calibration failed", "Không thể lưu mức bù độ trễ"), ex.Message);
+                        }
                     }
-                };
-                calRow.Children.Add(calBox);
-                calRow.Children.Add(applyBtn);
-                card.Children.Add(calRow);
+
+                    calSlider.PointerCaptureLost += async (_, _) =>
+                    {
+                        interactingWithSlider = false;
+                        await ApplyCalibrationAsync(calSlider.Value);
+                    };
+                    calSlider.ValueChanged += (_, args) =>
+                    {
+                        interactingWithSlider = true;
+                        offsetReadout.Text = L($"Manual delay offset: {args.NewValue:+0;-0;0} ms", $"Chỉnh lệch thủ công: {args.NewValue:+0;-0;0} ms");
+                    };
+                    resetBtn.Click += async (_, _) =>
+                    {
+                        calSlider.Value = 0;
+                        interactingWithSlider = false;
+                        await ApplyCalibrationAsync(0);
+                    };
+
+                    inner.Children.Add(calSlider);
+                }
+
+                card.Child = inner;
                 AdaptiveSyncDevicesPanel.Children.Add(card);
             }
         }
@@ -181,22 +304,47 @@ public sealed partial class AudioPage : Page
         }
     }
 
+    private string LocalizeSyncStatus(string raw) => text.IsVietnamese ? raw switch
+    {
+        "Disabled" => "Đang tắt",
+        "Calibrating" => "Đang đo",
+        "Synchronized" => "Đã đồng bộ",
+        "PartiallySynchronized" => "Đồng bộ iPhone",
+        "PcDelayUnavailable" => "Loa PC phát trực tiếp",
+        "Degraded" => "Mạng dao động",
+        "Disconnected" => "Chưa kết nối",
+        _ => raw
+    } : raw;
+
     private async Task RefreshAudioStateOnlyAsync()
     {
         try
         {
             var audio = await daemon.CallAsync(DaemonOperations.AudioState);
-            string mode = audio.Str("mode", "Both");
-            SelectMode(mode);
+            currentMode = audio.Str("mode", "Both");
+            outputBar.SetSelectedMode(currentMode);
 
-            string device = audio.Str("deviceName", "Default Windows Endpoint");
-            string signal = audio.Str("captureSignalStatus", "Idle");
-            CaptureEndpointText.Text = $"Endpoint: {device}";
-            CaptureSignalText.Text = $"Capture signal: {signal}";
+            string device = audio.Str("deviceName", L("Default Windows Endpoint", "Thiết bị phát mặc định"));
+            string signal = audio.Str("captureSignalStatus", "idle");
+            string localizedSignal = text.IsVietnamese ? signal switch
+            {
+                "stopped" or "idle" => "Đang chờ",
+                "active" => "Đang thu âm thanh",
+                "silent" => "Im lặng",
+                "silent-driver-coupled" => "Im lặng do driver tắt tiếng",
+                _ => signal
+            } : signal;
+            CaptureStatusText.Text = L($"Endpoint: {device} · Signal: {signal}", $"Đầu ra: {device} · Tín hiệu: {localizedSignal}");
+
+            string warning = audio.Str("warning", "");
+            if (!string.IsNullOrWhiteSpace(warning) && warning != "—")
+            {
+                ShowStatus(InfoBarSeverity.Warning, L("Audio routing warning", "Lưu ý đầu ra âm thanh"), warning);
+            }
         }
         catch (Exception ex)
         {
-            ShowStatus(InfoBarSeverity.Error, "Unable to read audio state", ex.Message);
+            ShowStatus(InfoBarSeverity.Error, L("Unable to read audio state", "Không thể đọc trạng thái âm thanh"), ex.Message);
         }
     }
 
@@ -211,7 +359,7 @@ public sealed partial class AudioPage : Page
             {
                 MixerListPanel.Children.Add(new TextBlock
                 {
-                    Text = "No active Windows audio sessions.",
+                    Text = L("No active Windows audio sessions.", "Chưa có ứng dụng nào đang phát âm thanh trên Windows."),
                     Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"]
                 });
                 return;
@@ -235,11 +383,13 @@ public sealed partial class AudioPage : Page
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     VerticalAlignment = VerticalAlignment.Center
                 };
+                ToolTipService.SetToolTip(label, name);
+
                 var muteToggle = new ToggleSwitch
                 {
                     IsOn = !muted,
-                    OnContent = "Active",
-                    OffContent = "Muted",
+                    OnContent = "On",
+                    OffContent = "Off",
                     MinWidth = 0,
                     VerticalAlignment = VerticalAlignment.Center
                 };
@@ -273,29 +423,7 @@ public sealed partial class AudioPage : Page
         }
         catch (Exception ex)
         {
-            ShowStatus(InfoBarSeverity.Warning, "Audio mixer unavailable", ex.Message);
-        }
-    }
-
-    private void SelectMode(string mode)
-    {
-        updatingMode = true;
-        try
-        {
-            foreach (object item in OutputModeCombo.Items)
-            {
-                if (item is ComboBoxItem cbi &&
-                    cbi.Tag is string tag &&
-                    string.Equals(tag, mode, StringComparison.OrdinalIgnoreCase))
-                {
-                    OutputModeCombo.SelectedItem = cbi;
-                    return;
-                }
-            }
-        }
-        finally
-        {
-            updatingMode = false;
+            ShowStatus(InfoBarSeverity.Warning, L("Audio mixer unavailable", "Không thể đọc bộ trộn âm lượng"), ex.Message);
         }
     }
 

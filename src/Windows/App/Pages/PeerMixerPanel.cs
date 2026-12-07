@@ -1,5 +1,6 @@
 using BackThread.App.Services;
 using BackThread.Desktop;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -14,7 +15,7 @@ internal sealed partial class PeerMixerPanel : UserControl
     private readonly bool editing;
     private readonly PeerMixerState state = new();
     private readonly StackPanel rows = new() { Spacing = 8 };
-    private readonly InfoBar status = new() { Severity = InfoBarSeverity.Informational };
+    private readonly TextBlock emptyNote = new() { TextWrapping = TextWrapping.Wrap };
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(5) };
     private CancellationTokenSource? lifetime;
     private bool busy;
@@ -24,14 +25,13 @@ internal sealed partial class PeerMixerPanel : UserControl
         this.daemon = daemon;
         this.text = text;
         this.editing = editing;
-        var body = new StackPanel { Spacing = 10 };
-        var refresh = new Button { Content = L("Refresh peers", "Làm mới thiết bị") };
-        refresh.Click += async (_, _) => await RefreshAsync();
-        body.Children.Add(new TextBlock { Text = L("Multi-PC audio", "Âm thanh đa PC"), FontSize = 20 });
-        body.Children.Add(refresh);
-        body.Children.Add(status);
+        emptyNote.Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"];
+
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(emptyNote);
         body.Children.Add(rows);
         Content = body;
+
         timer.Tick += async (_, _) => await RefreshAsync();
         Loaded += async (_, _) =>
         {
@@ -61,7 +61,7 @@ internal sealed partial class PeerMixerPanel : UserControl
     {
         var peers = await daemon.CallAsync<EmptyRequest, DashboardPeer[]>(DaemonOperations.PeersList, default, ct);
         ct.ThrowIfCancellationRequested();
-        if (state.Replace(peers) || status.Severity == InfoBarSeverity.Warning)
+        if (state.Replace(peers))
             Render();
     }
 
@@ -84,7 +84,8 @@ internal sealed partial class PeerMixerPanel : UserControl
                 return;
             state.Replace([]);
             Render();
-            Show(ex.Message, InfoBarSeverity.Warning);
+            emptyNote.Text = ex.Message;
+            emptyNote.Visibility = Visibility.Visible;
         }
         finally
         {
@@ -95,12 +96,13 @@ internal sealed partial class PeerMixerPanel : UserControl
     private void Render()
     {
         rows.Children.Clear();
-        status.IsOpen = false;
         if (state.Peers.Count == 0)
         {
-            Show(L("No active peers", "Không có thiết bị đang kết nối"), InfoBarSeverity.Informational);
+            emptyNote.Text = L("No active peer devices connected.", "Hiện chưa có thiết bị nào đang kết nối.");
+            emptyNote.Visibility = Visibility.Visible;
             return;
         }
+        emptyNote.Visibility = Visibility.Collapsed;
         foreach (var peer in state.Peers)
             rows.Children.Add(CreateRow(peer));
     }
@@ -108,70 +110,84 @@ internal sealed partial class PeerMixerPanel : UserControl
     private UIElement CreateRow(DashboardPeer peer)
     {
         var body = new StackPanel { Spacing = 8 };
-        string selected = peer.Selected ? L(" · Selected", " · Đang chọn") : "";
-        body.Children.Add(new TextBlock
+        string selected = peer.Selected ? L(" · Active", " · Đang phát chính") : "";
+
+        var header = new Grid { ColumnSpacing = 12 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var labelPanel = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        labelPanel.Children.Add(new TextBlock
         {
-            Text = $"{peer.PcId} · {peer.Route} · {peer.PacketMs} ms{selected}",
-            TextWrapping = TextWrapping.Wrap,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
-        });
-        body.Children.Add(new TextBlock
-        {
-            Text = L($"Device {peer.DeviceId} · Generation {peer.Generation}", $"Thiết bị {peer.DeviceId} · Thế hệ {peer.Generation}"),
+            Text = $"{peer.PcId} ({peer.Route}){selected}",
+            FontWeight = FontWeights.SemiBold,
             TextWrapping = TextWrapping.Wrap
         });
-        var commands = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var select = Command(L("Select", "Chọn"), "checkmark_circle", async ct =>
+        labelPanel.Children.Add(new TextBlock
+        {
+            Text = peer.DeviceId,
+            Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"]
+        });
+
+        var select = Command(peer.Selected ? L("Selected", "Đang chọn") : L("Select", "Chọn"), "checkmark_circle", async ct =>
         {
             await daemon.CallAsync<PeerTargetRequest, DashboardPeer>(DaemonOperations.PeersSelect, state.Target(peer), ct);
             await ReadAsync(ct);
         });
         select.IsEnabled = !peer.Selected;
-        commands.Children.Add(select);
-        commands.Children.Add(Command(L("Lease details", "Chi tiết phiên"), "info", async ct =>
-        {
-            var lease = await daemon.CallAsync<PeerTargetRequest, DashboardPeerLease>(
-                DaemonOperations.PeersLeaseStatus, state.Target(peer), ct);
-            ct.ThrowIfCancellationRequested();
-            Show(L($"Generation {lease.Peer.Generation} · TTL {lease.TtlSeconds}s · {string.Join(", ", lease.Capabilities)}",
-                $"Thế hệ {lease.Peer.Generation} · TTL {lease.TtlSeconds}s · {string.Join(", ", lease.Capabilities)}"),
-                InfoBarSeverity.Informational);
-        }));
-        body.Children.Add(commands);
+        Grid.SetColumn(labelPanel, 0);
+        Grid.SetColumn(select, 1);
+        header.Children.Add(labelPanel);
+        header.Children.Add(select);
+        body.Children.Add(header);
+
         if (editing && peer.MixerSupported)
         {
             var volume = new NumberBox
             {
-                Value = peer.Gain, Minimum = 0, Maximum = PeerMixerState.MaxGain, SmallChange = 0.05,
+                Value = peer.Gain,
+                Minimum = 0,
+                Maximum = PeerMixerState.MaxGain,
+                SmallChange = 0.05,
                 SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
-                Header = L("Gain (0–1.5)", "Độ khuếch đại (0–1,5)"),
-                Width = 132
+                Header = L("Gain (0–1.5)", "Âm lượng (0–1,5)"),
+                MinWidth = 148
             };
-            AutomationProperties.SetName(volume, L($"Gain for {peer.PcId}", $"Độ khuếch đại của {peer.PcId}"));
+            AutomationProperties.SetName(volume, L($"Gain for {peer.PcId}", $"Âm lượng cho {peer.PcId}"));
+
             var audio = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            audio.Children.Add(volume);
-            audio.Children.Add(Command(L("Apply gain", "Áp dụng"), "checkmark_circle", async ct =>
+            var applyBtn = Command(L("Apply", "Áp dụng"), "checkmark_circle", async ct =>
             {
                 await daemon.CallAsync<PeerGainUpdate, DashboardPeer>(DaemonOperations.PeersAudioGainSet,
                     state.SetGain(peer, volume.Value), ct);
                 await ReadAsync(ct);
-            }));
-            audio.Children.Add(Command(peer.Muted ? L("Unmute", "Bật tiếng") : L("Mute", "Tắt tiếng"),
+            });
+            var muteBtn = Command(peer.Muted ? L("Unmute", "Bật tiếng") : L("Mute", "Tắt tiếng"),
                 peer.Muted ? "speaker_2" : "speaker_mute", async ct =>
                 {
                     await daemon.CallAsync<PeerMuteUpdate, DashboardPeer>(DaemonOperations.PeersAudioMuteSet,
                         state.SetMute(peer), ct);
                     await ReadAsync(ct);
-                }));
+                });
+
+            audio.Children.Add(volume);
+            audio.Children.Add(applyBtn);
+            audio.Children.Add(muteBtn);
             body.Children.Add(audio);
         }
         else if (editing)
-            body.Children.Add(new TextBlock { Text = L("Per-peer gain and mute unavailable", "Thiết bị chưa hỗ trợ chỉnh âm lượng riêng") });
+        {
+            body.Children.Add(new TextBlock
+            {
+                Text = L("Per-peer gain and mute unavailable.", "Thiết bị chưa hỗ trợ chỉnh âm lượng riêng."),
+                Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"]
+            });
+        }
 
         return new Border
         {
-            Child = body, Padding = new Thickness(12), CornerRadius = new CornerRadius(8),
-            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]
+            Child = body,
+            Style = (Style)Application.Current.Resources["SettingsRowBorderStyle"]
         };
     }
 
@@ -184,12 +200,5 @@ internal sealed partial class PeerMixerPanel : UserControl
         AutomationProperties.SetName(button, label);
         button.Click += async (_, _) => await RunAsync(execute);
         return button;
-    }
-
-    private void Show(string message, InfoBarSeverity severity)
-    {
-        status.Message = message;
-        status.Severity = severity;
-        status.IsOpen = true;
     }
 }

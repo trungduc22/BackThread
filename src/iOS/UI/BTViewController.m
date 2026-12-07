@@ -362,14 +362,14 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         [_topBar.topAnchor constraintEqualToAnchor:self.view.topAnchor],
         [_topBar.bottomAnchor constraintEqualToAnchor:safe.topAnchor constant:48],
 
-        [_backToMediaButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:60],
-        [_backToMediaButton.centerYAnchor constraintEqualToAnchor:safe.topAnchor constant:24],
+        [_backToMediaButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [_backToMediaButton.centerYAnchor constraintEqualToAnchor:safe.topAnchor constant:26],
 
         [_pageTitleLabel.centerXAnchor constraintEqualToAnchor:_topBar.centerXAnchor],
-        [_pageTitleLabel.centerYAnchor constraintEqualToAnchor:safe.topAnchor constant:24],
+        [_pageTitleLabel.centerYAnchor constraintEqualToAnchor:safe.topAnchor constant:26],
 
-        /* Leading header control: [☰] at top-left (x: safe.left + 12 .. safe.left + 56) */
-        [_menuButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        /* Trailing header control: [☰] at top-right (matches right-edge slide-out drawer) */
+        [_menuButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
         [_menuButton.topAnchor constraintEqualToAnchor:safe.topAnchor constant:4],
         [_menuButton.widthAnchor constraintEqualToConstant:44],
         [_menuButton.heightAnchor constraintEqualToConstant:44],
@@ -378,11 +378,11 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         [menuBlur.topAnchor constraintEqualToAnchor:_menuButton.topAnchor],
         [menuBlur.bottomAnchor constraintEqualToAnchor:_menuButton.bottomAnchor],
 
-        /* Subtle connection pill cleanly below header row: never collides with menu or clock/battery */
-        [_floatingStatusPill.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14],
-        [_floatingStatusPill.topAnchor constraintEqualToAnchor:_menuButton.bottomAnchor constant:6],
-        [_floatingStatusPill.heightAnchor constraintEqualToConstant:26],
-        [_floatingStatusPill.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-14],
+        /* Top-left status pill in Now Playing header row (no stacked chrome in portrait) */
+        [_floatingStatusPill.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [_floatingStatusPill.centerYAnchor constraintEqualToAnchor:_menuButton.centerYAnchor],
+        [_floatingStatusPill.heightAnchor constraintEqualToConstant:28],
+        [_floatingStatusPill.trailingAnchor constraintLessThanOrEqualToAnchor:_menuButton.leadingAnchor constant:-10],
         [pillBlur.leadingAnchor constraintEqualToAnchor:_floatingStatusPill.leadingAnchor],
         [pillBlur.trailingAnchor constraintEqualToAnchor:_floatingStatusPill.trailingAnchor],
         [pillBlur.topAnchor constraintEqualToAnchor:_floatingStatusPill.topAnchor],
@@ -454,9 +454,14 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 }
 
 - (void)updateDrawerOptionLabels {
-    [_drawerView setFocusPolicy:_focusPolicy ?: @"Auto"
-                     qualityCap:_qualityCap ?: @"auto"
+    NSString *focus = _focusPolicy ?: @"Auto";
+    NSString *quality = _qualityCap ?: @"auto";
+    [_drawerView setFocusPolicy:focus
+                     qualityCap:quality
                       keepAwake:_keepAwake];
+    [_settingsView setFocusPolicy:focus
+                       qualityCap:quality
+                        keepAwake:_keepAwake];
 }
 
 - (void)setupWorkspaceViews {
@@ -526,8 +531,10 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     _settingsView = [BTSettingsView new];
     _settingsView.onPairTapped = ^{ [weakSelf pair]; };
     _settingsView.onScanQrTapped = ^{ [weakSelf scanQrCode]; };
+    _settingsView.onCycleFocusPolicy = ^{ [weakSelf cycleDrawerFocus]; };
+    _settingsView.onCycleQualityCap = ^{ [weakSelf cycleDrawerQuality]; };
+    _settingsView.onToggleKeepAwake = ^{ [weakSelf toggleDrawerAwake]; };
     _settingsView.onSensorPodChanged = ^(BOOL enabled) { weakSelf.agent.sensorPodEnabled = enabled; };
-    _settingsView.onTactileTrigger = ^{ [weakSelf.agent sendTactileTrigger]; };
     _settingsView.onEvictCacheTapped = ^{
         BTViewController *strong = weakSelf;
         BTDirectMediaPlayer *p = strong ? strong->_directPlayer : nil;
@@ -616,9 +623,27 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     _drawerView.frame = self.view.bounds;
 }
 
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+        (void)ctx;
+        [self setNeedsStatusBarAppearanceUpdate];
+        [self->_nowPlayingView setNeedsLayout];
+    } completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+        (void)ctx;
+        [self setNeedsStatusBarAppearanceUpdate];
+        [self->_nowPlayingView setNeedsLayout];
+    }];
+}
+
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    return UIStatusBarStyleLightContent;
+}
+
 - (BOOL)prefersStatusBarHidden {
     if (_notificationOverlay.fullscreenActive) return NO;
-    return _workspaceMode == BTWorkspaceVideoFocus || _workspaceMode == BTWorkspaceAmbient;
+    if (_workspaceMode == BTWorkspaceVideoFocus || _workspaceMode == BTWorkspaceAmbient) return YES;
+    return self.view.bounds.size.width > self.view.bounds.size.height;
 }
 
 - (BOOL)prefersHomeIndicatorAutoHidden {
@@ -669,7 +694,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         case BTWorkspaceActions: tabName = @"actions"; title = @"Quick Actions"; break;
         case BTWorkspaceWorker: tabName = @"worker"; title = @"Worker Jobs"; break;
         case BTWorkspaceHistory: tabName = @"history"; title = @"Notifications"; break;
-        case BTWorkspaceSettings: tabName = @"settings"; title = @"Setup & Pairing"; break;
+        case BTWorkspaceSettings: tabName = @"settings"; title = @"Settings"; break;
     }
     _pageTitleLabel.text = title;
     [_drawerView setActiveDestinationTag:(NSInteger)mode];
@@ -907,8 +932,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         NSString *action = BTSafeStr(body[@"action"], @"");
         NSString *target = BTSafeStr(body[@"target"], @"");
         if ([action isEqualToString:@"goto"]) {
-            if ([target isEqualToString:@"hub"]) [self switchWorkspaceMode:BTWorkspaceHub];
-            else if ([target isEqualToString:@"media"] || [target isEqualToString:@"now"]) [self switchWorkspaceMode:BTWorkspaceMedia];
+            if ([target isEqualToString:@"hub"] || [target isEqualToString:@"media"] || [target isEqualToString:@"now"]) [self switchWorkspaceMode:BTWorkspaceMedia];
             else if ([target isEqualToString:@"pip"] || [target isEqualToString:@"video"]) [self switchWorkspaceMode:BTWorkspaceVideoFocus];
             else if ([target isEqualToString:@"ambient"]) [self switchWorkspaceMode:BTWorkspaceAmbient];
             else if ([target isEqualToString:@"actions"]) [self switchWorkspaceMode:BTWorkspaceActions];

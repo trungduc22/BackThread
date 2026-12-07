@@ -24,6 +24,7 @@ NS_ASSUME_NONNULL_BEGIN
                        maxPointSize:(CGFloat)maxPointSize;
 + (UILabel *)labelWithSize:(CGFloat)size weight:(UIFontWeight)weight color:(UIColor *)color;
 + (UIButton *)pillButtonWithTitle:(NSString *)title target:(id)target action:(SEL)action;
++ (UIButton *)compactPillButtonWithTitle:(NSString *)title target:(id)target action:(SEL)action;
 + (UIButton *)primaryButtonWithTitle:(NSString *)title target:(id)target action:(SEL)action;
 + (UIView *)cardView;
 + (UIView *)nativeBlurBackgroundWithCornerRadius:(CGFloat)cornerRadius darker:(BOOL)darker;

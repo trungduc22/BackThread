@@ -19,13 +19,9 @@ public sealed partial class AdvancedPage : Page
 {
     private readonly DaemonClient daemon;
     private readonly LocalizationService loc;
-    private readonly WindowsStartupService startup;
     private readonly IDiagnosticsService diagnostics;
     private readonly ShellWindowService? windowService;
-    private readonly Func<AppThemeMode> getTheme;
-    private readonly Action<AppThemeMode> setTheme;
     private readonly Action closeApp;
-    private bool initializing;
 
     public AdvancedPage(
         DaemonClient daemon,
@@ -39,24 +35,16 @@ public sealed partial class AdvancedPage : Page
     {
         this.daemon = daemon;
         this.loc = loc;
-        this.startup = startup;
+        _ = startup;
         this.diagnostics = diagnostics;
         this.windowService = windowService;
-        this.getTheme = getTheme;
-        this.setTheme = setTheme;
+        _ = getTheme;
+        _ = setTheme;
         this.closeApp = closeApp;
         InitializeComponent();
 
-        initializing = true;
-        StartupToggle.IsOn = startup.IsEnabled();
-        SelectTheme(getTheme());
-        SelectLanguage(loc.Preference);
         ApplyLocalization();
-        initializing = false;
 
-        string? infoVer = Assembly.GetExecutingAssembly()
-            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        VersionText.Text = $"Version {infoVer ?? "0.3.0-preview.11"} · MIT License";
         InstallDiagBox.Text = BuildRuntimeDiagnosticReport();
 
         Loaded += async (_, _) => await RefreshAsync();
@@ -64,38 +52,7 @@ public sealed partial class AdvancedPage : Page
 
     private void ApplyLocalization()
     {
-        LanguageTitleText.Text = loc.T("advanced.language.title");
-        LanguageDescText.Text = loc.T("advanced.language.desc");
-        LangSystemItem.Content = loc.T("advanced.language.system");
         CopyDiagButton.Content = loc.T("advanced.diagnostics.copy");
-    }
-
-    private void SelectLanguage(AppLanguagePreference pref)
-    {
-        string target = pref.ToString();
-        foreach (object item in LanguageCombo.Items)
-        {
-            if (item is ComboBoxItem cbi &&
-                cbi.Tag is string tag &&
-                string.Equals(tag, target, StringComparison.OrdinalIgnoreCase))
-            {
-                LanguageCombo.SelectedItem = cbi;
-                return;
-            }
-        }
-    }
-
-    private void OnLanguageChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (initializing || LanguageCombo.SelectedItem is not ComboBoxItem { Tag: string tag })
-            return;
-        var pref = tag switch
-        {
-            "Vietnamese" => AppLanguagePreference.Vietnamese,
-            "English" => AppLanguagePreference.English,
-            _ => AppLanguagePreference.System
-        };
-        loc.SetPreference(pref);
     }
 
     private void OnCopyDiagnosticsClick(object sender, RoutedEventArgs e)
@@ -138,50 +95,6 @@ public sealed partial class AdvancedPage : Page
         sb.AppendLine($"Installation Type   : {(isInstalled ? "Installed (Inno Setup)" : "Portable / Dev")}");
         sb.AppendLine($"UI Language         : {loc.Preference} (effective={loc.EffectiveLanguageCode})");
         return sb.ToString().TrimEnd();
-    }
-
-    private void OnStartupToggled(object sender, RoutedEventArgs e)
-    {
-        if (initializing)
-            return;
-
-        if (StartupToggle.IsOn)
-        {
-            string? daemonExe = DaemonContract.ResolveSibling(DaemonContract.DaemonExecutableName, DaemonContract.DaemonPathEnvironmentVariable);
-            if (!string.IsNullOrWhiteSpace(daemonExe))
-            {
-                startup.Enable(daemonExe, startMinimized: true);
-                ShowStatus(InfoBarSeverity.Success, "Auto-start enabled", "BackThread.Daemon will start automatically at sign-in.");
-            }
-            else
-            {
-                initializing = true;
-                StartupToggle.IsOn = false;
-                initializing = false;
-                ShowStatus(InfoBarSeverity.Warning, "Daemon executable not found", "BackThread.Daemon.exe was not found next to BackThread.App.exe.");
-            }
-        }
-        else
-        {
-            startup.Disable();
-            ShowStatus(InfoBarSeverity.Informational, "Auto-start disabled", "BackThread.Daemon will not launch automatically at sign-in.");
-        }
-    }
-
-    private void OnThemeChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (initializing)
-            return;
-        if (ThemeCombo.SelectedItem is not ComboBoxItem { Tag: string tag })
-            return;
-
-        var mode = tag switch
-        {
-            "Light" => AppThemeMode.Light,
-            "Dark" => AppThemeMode.Dark,
-            _ => AppThemeMode.System
-        };
-        setTheme(mode);
     }
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
@@ -231,26 +144,6 @@ public sealed partial class AdvancedPage : Page
         {
             DaemonMetricsText.Text = "Daemon: offline or unreachable";
             ShowStatus(InfoBarSeverity.Warning, "Daemon diagnostics unavailable", ex.Message);
-        }
-    }
-
-    private void SelectTheme(AppThemeMode mode)
-    {
-        string target = mode switch
-        {
-            AppThemeMode.Light => "Light",
-            AppThemeMode.Dark => "Dark",
-            _ => "System"
-        };
-        foreach (object item in ThemeCombo.Items)
-        {
-            if (item is ComboBoxItem cbi &&
-                cbi.Tag is string tag &&
-                string.Equals(tag, target, StringComparison.OrdinalIgnoreCase))
-            {
-                ThemeCombo.SelectedItem = cbi;
-                return;
-            }
         }
     }
 
