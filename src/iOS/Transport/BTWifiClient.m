@@ -163,6 +163,7 @@ static NSData *BTDataFromHex(NSString *hex) {
             SecTrustRef trust = sec_trust_copy_ref(trust_ref);
             if (trust) {
                 SecCertificateRef leaf = NULL;
+#if defined(__IPHONE_15_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 150000
                 if (@available(iOS 15.0, *)) {
                     CFArrayRef chain = SecTrustCopyCertificateChain(trust);
                     if (chain && CFArrayGetCount(chain) > 0) {
@@ -170,7 +171,9 @@ static NSData *BTDataFromHex(NSString *hex) {
                         CFRetain(leaf);
                     }
                     if (chain) CFRelease(chain);
-                } else {
+                } else
+#endif
+                {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
                     if (SecTrustGetCertificateCount(trust) > 0) {
