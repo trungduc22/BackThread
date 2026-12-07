@@ -28,7 +28,23 @@ public static partial class Program
             return HeadlessSelfTest.Run(args.Contains("--require-native-aot", StringComparer.Ordinal));
 
         // COM initialization on an STA can create a message-only HWND. Keep it on the GUI path.
+        // Non-AOT CoreCLR defaults the entry thread to MTA before Main; fall back to a dedicated STA thread.
         int hr = CoInitializeEx(0, 0x2);
+        if (hr == unchecked((int)0x80010106))
+        {
+            int exitCode = 0;
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo? captured = null;
+            var sta = new Thread(() =>
+            {
+                try { exitCode = RunDashboard(args); }
+                catch (Exception ex) { captured = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex); }
+            });
+            sta.SetApartmentState(ApartmentState.STA);
+            sta.Start();
+            sta.Join();
+            captured?.Throw();
+            return exitCode;
+        }
         if (hr < 0)
             Marshal.ThrowExceptionForHR(hr);
         try
