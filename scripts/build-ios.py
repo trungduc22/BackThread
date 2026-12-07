@@ -28,6 +28,7 @@ UI_SOURCES = [
 ]
 AGENT_SOURCES = [
     'src/iOS/Agent/BTAgent.m',
+    'src/iOS/Transport/BTOmniPushProvisioner.m',
     'src/iOS/Transport/BTWifiClient.m',
     'src/iOS/Worker/BTWorkerEngine.m',
     'src/iOS/AudioReceiver/BTAudioSessionCoordinator.m',
