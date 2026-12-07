@@ -11,6 +11,8 @@ namespace BackThread.Transport;
 [JsonSerializable(typeof(PairedDeviceRecord[]))]
 [JsonSerializable(typeof(PairedDeviceRecord))]
 [JsonSerializable(typeof(WifiProvisionPayload))]
+[JsonSerializable(typeof(OmniPushProvisionBundle))]
+[JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(PairingSessionSnapshot))]
 [JsonSerializable(typeof(ActiveRouteSnapshot))]
 [JsonSerializable(typeof(AdaptiveAudioProfile))]

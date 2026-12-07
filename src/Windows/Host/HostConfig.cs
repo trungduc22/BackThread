@@ -18,6 +18,16 @@ public sealed record LanConfig
     public bool AutoProvisionOverUsb { get; set; } = true;
 }
 
+public sealed record OmniPushConfig
+{
+    public bool Enabled { get; set; }
+    public string[] ServerUrls { get; set; } = [];
+    public string? CaDerBase64 { get; set; }
+    public string? SpkiSha256Base64 { get; set; }
+    public bool EnableSignals { get; set; }
+    public int BatteryIntervalSec { get; set; } = 90;
+}
+
 public sealed record HostConfig
 {
     public string KeyFile { get; set; } = "config/session.key";
@@ -65,6 +75,7 @@ public sealed record HostConfig
     public string[] CriticalNotificationSources { get; set; } = [];
     public string[] BlockedSources { get; set; } = [];
     public AuthorizedAction[] Actions { get; set; } = [new("media.toggle", "Play / Pause", "media.toggle")];
+    public OmniPushConfig OmniPush { get; set; } = new();
 
     public static HostConfig Load(string path)
     {
@@ -83,6 +94,24 @@ public sealed record HostConfig
             throw new InvalidDataException("defaultQualityCap must be auto, 720p, 480p, or audio-only");
         if (c.Rules.Length > 64)
             throw new InvalidDataException("At most 64 automation rules are supported");
+        if (c.OmniPush.BatteryIntervalSec is < 15 or > 600)
+            throw new InvalidDataException("omniPush.batteryIntervalSec must be between 15 and 600");
+        if (c.OmniPush.ServerUrls.Length > 8 || c.OmniPush.ServerUrls.Any(u => !IsValidHttpsOrigin(u)))
+            throw new InvalidDataException("omniPush.serverUrls must contain up to 8 valid HTTPS origins");
+        if (c.OmniPush.Enabled && c.OmniPush.ServerUrls.Length == 0)
+            throw new InvalidDataException("omniPush.serverUrls requires at least 1 HTTPS origin when enabled");
         return c;
+    }
+
+    public static bool IsValidHttpsOrigin(string? url, bool allowLoopbackHttp = false)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return false;
+        bool schemeOk = string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            || (allowLoopbackHttp && string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback);
+        if (!schemeOk || string.IsNullOrEmpty(uri.Host) || !string.IsNullOrEmpty(uri.UserInfo)
+            || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
+            return false;
+        return string.IsNullOrEmpty(uri.AbsolutePath) || uri.AbsolutePath == "/";
     }
 }

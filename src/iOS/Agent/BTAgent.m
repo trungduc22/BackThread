@@ -1,5 +1,6 @@
 #import "BTAgent.h"
 #import "../AudioReceiver/BTAudioReceiver.h"
+#import "../Transport/BTOmniPushProvisioner.h"
 #import "../Transport/BTWifiClient.h"
 #import "../Worker/BTWorkerEngine.h"
 #import "../Sensors/BTSensorPod.h"
@@ -774,7 +775,15 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
             [strong start];
             [strong triggerWifiReconnect];
         }
-        if (completion) completion(YES, [NSString stringWithFormat:@"Paired with %@ (%@)", pc.pcName, pc.checkCode]);
+        NSString *msg = [NSString stringWithFormat:@"Paired with %@ (%@)", pc.pcName, pc.checkCode];
+        if ([pc.omniPushStatus isEqualToString:@"provisioned"]) {
+            msg = [NSString stringWithFormat:@"Paired with %@ (%@) + OmniPush", pc.pcName, pc.checkCode];
+        } else if ([pc.omniPushStatus isEqualToString:@"not_installed"]) {
+            msg = [NSString stringWithFormat:@"Paired with %@ (%@) · OmniPush config saved (install omnipushd)", pc.pcName, pc.checkCode];
+        } else if ([pc.omniPushStatus isEqualToString:@"unavailable"]) {
+            msg = [NSString stringWithFormat:@"Paired with %@ (%@) · OmniPush relay unreachable", pc.pcName, pc.checkCode];
+        }
+        if (completion) completion(YES, msg);
     }];
 }
 
@@ -993,7 +1002,17 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                     pc.hosts = [b[@"hosts"] isKindOfClass:NSArray.class] ? b[@"hosts"] : @[];
                     pc.sessionKeyHex = keyHex;
                     [_wifiClient savePairedPC:pc];
-                    [self notify:@"transport.wifi.provision" body:@{@"pcName": pc.pcName, @"checkCode": pc.checkCode, @"hosts": pc.hosts}];
+                    NSString *opStatus = @"absent";
+                    if ([b[@"omnipush"] isKindOfClass:NSDictionary.class]) {
+                        BTOmniPushProvisionResult *opRes = [BTOmniPushProvisioner provisionFromDictionary:b[@"omnipush"]];
+                        opStatus = opRes.summary ?: @"invalid";
+                    }
+                    [self notify:@"transport.wifi.provision" body:@{
+                        @"pcName": pc.pcName,
+                        @"checkCode": pc.checkCode,
+                        @"hosts": pc.hosts,
+                        @"omniPushStatus": opStatus
+                    }];
                 }
                 if (rid) [self send:@"ok" body:@{@"provisioned": @YES} reply:rid channel:h.channel peer:peer];
             }

@@ -109,7 +109,10 @@ public sealed class LocalApi(HostRuntime host, int port, byte[] key)
         application.MapGet("/v1/lan/status", () => host.LanStatus);
         application.MapPost("/v1/lan/pair/start", () => host.StartQrPairing());
         application.MapGet("/v1/lan/devices", () => new { devices = host.ListDevices() });
-        application.MapPost("/v1/lan/devices/{id}/revoke", (string id) => new { revoked = host.RevokeDevice(id) });
+        application.MapPost("/v1/lan/devices/{id}/revoke", async (string id, HttpContext c) => new { revoked = await host.RevokeDeviceAsync(id, c.RequestAborted) });
+        application.MapGet("/v1/omnipush/status", () => host.OmniPush.GetStatus());
+        application.MapPost("/v1/omnipush/settings", async (HttpContext c) => host.OmniPush.UpdateSettings(await Body<OmniPushSettingsUpdateRequest>(c)));
+        application.MapPost("/v1/omnipush/test", async (HttpContext c) => await host.OmniPush.CheckHealthAsync(c.RequestAborted));
         application.MapPost("/v1/power-profile", async (HttpContext c) =>
         {
             var b = await Body<PowerProfileRequest>(c);

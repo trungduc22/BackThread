@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using BackThread.App.Services;
 using BackThread.Desktop;
 using Microsoft.UI.Xaml;
@@ -58,12 +59,95 @@ public sealed partial class NotificationsIntegrationsPage : Page
             ListenerStatusText.Text = string.IsNullOrWhiteSpace(detail) || detail == "—"
                 ? $"Listener status: {access}"
                 : $"Listener status: {access} · {detail}";
+
+            var op = await daemon.CallAsync(DaemonOperations.OmniPushStatus);
+            ApplyOmniPushStatus(op);
             StatusInfoBar.IsOpen = false;
         }
         catch (Exception ex)
         {
             StatusInfoBar.Severity = InfoBarSeverity.Error;
             StatusInfoBar.Title = "Unable to read notification status";
+            StatusInfoBar.Message = ex.Message;
+            StatusInfoBar.IsOpen = true;
+        }
+    }
+
+    private void ApplyOmniPushStatus(System.Text.Json.JsonElement op)
+    {
+        OmniPushEnabledToggle.IsOn = op.Bool("enabled");
+        string[] urls = op.Items("serverUrls").Select(x => x.GetString() ?? "").Where(s => s.Length > 0).ToArray();
+        OmniPushUrlsBox.Text = string.Join(Environment.NewLine, urls);
+
+        bool hasToken = op.Bool("hasAdminToken");
+        bool hasDesk = op.Bool("hasDeskKey");
+        OmniPushAdminTokenBox.PlaceholderText = hasToken
+            ? "Saved in Credential Manager (leave blank to keep)"
+            : "Enter admin bearer token";
+        OmniPushDeskKeyBox.PlaceholderText = hasDesk
+            ? "Saved in Credential Manager (leave blank to keep)"
+            : "64 hex characters (32 bytes)";
+
+        string state = op.Str("lastStatus", "Not configured");
+        OmniPushStatusText.Text = $"Status: {state} · Token: {(hasToken ? "Saved" : "Missing")} · Desk key: {(hasDesk ? "Saved" : "Missing")}";
+    }
+
+    private void OnOmniPushGenerateKeyClick(object sender, RoutedEventArgs e)
+    {
+        OmniPushDeskKeyBox.Password = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        OmniPushStatusText.Text = "Generated new 64-hex Desk Key. Click Save OmniPush to store it.";
+    }
+
+    private async void OnOmniPushSaveClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string[] urls = OmniPushUrlsBox.Text
+                .Split(['\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            string? adminToken = string.IsNullOrWhiteSpace(OmniPushAdminTokenBox.Password) ? null : OmniPushAdminTokenBox.Password.Trim();
+            string? deskKey = string.IsNullOrWhiteSpace(OmniPushDeskKeyBox.Password) ? null : OmniPushDeskKeyBox.Password.Trim();
+
+            var req = new OmniPushSettingsRequest(
+                Enabled: OmniPushEnabledToggle.IsOn,
+                ServerUrls: urls,
+                AdminToken: adminToken,
+                DeskKey: deskKey);
+            var updated = await daemon.CallAsync(DaemonOperations.OmniPushSave, req);
+            OmniPushAdminTokenBox.Password = "";
+            OmniPushDeskKeyBox.Password = "";
+            ApplyOmniPushStatus(updated);
+
+            StatusInfoBar.Severity = InfoBarSeverity.Success;
+            StatusInfoBar.Title = "OmniPush settings saved";
+            StatusInfoBar.Message = updated.Str("lastStatus", "Saved");
+            StatusInfoBar.IsOpen = true;
+        }
+        catch (Exception ex)
+        {
+            StatusInfoBar.Severity = InfoBarSeverity.Error;
+            StatusInfoBar.Title = "Failed to save OmniPush settings";
+            StatusInfoBar.Message = ex.Message;
+            StatusInfoBar.IsOpen = true;
+        }
+    }
+
+    private async void OnOmniPushTestClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var health = await daemon.CallAsync(DaemonOperations.OmniPushTest);
+            bool ok = health.Bool("healthy");
+            string summary = health.Str("summary", ok ? "Healthy" : "Unreachable");
+            OmniPushStatusText.Text = $"Relay check: {summary}";
+            StatusInfoBar.Severity = ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
+            StatusInfoBar.Title = ok ? "OmniPush relay reachable" : "OmniPush relay check";
+            StatusInfoBar.Message = summary;
+            StatusInfoBar.IsOpen = true;
+        }
+        catch (Exception ex)
+        {
+            StatusInfoBar.Severity = InfoBarSeverity.Error;
+            StatusInfoBar.Title = "OmniPush relay check failed";
             StatusInfoBar.Message = ex.Message;
             StatusInfoBar.IsOpen = true;
         }

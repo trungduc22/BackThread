@@ -54,6 +54,7 @@ public sealed class LanTlsServer : IAsyncDisposable
     public string PcId => pcId;
     public string HumanCheckCode => LanCertificateStore.GetHumanCheckCode(fingerprint);
     public ChannelReader<IncomingTlsSession> Sessions => accepted.Reader;
+    public Func<string, string, CancellationToken, Task<OmniPushProvisionResult>>? OmniPushProvisioner { get; set; }
     public event Action<string>? Log;
 
     public LanTlsServer(
@@ -223,15 +224,44 @@ public sealed class LanTlsServer : IAsyncDisposable
         }
 
         devices?.AuthorizePairing(deviceId, deviceName, route.ToString());
+        string omniPushStatus = "disabled";
+        OmniPushProvisionBundle? omniPushBundle = null;
+        if (OmniPushProvisioner is { } provisioner)
+        {
+            try
+            {
+                using var provisionTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                provisionTimeout.CancelAfter(TimeSpan.FromSeconds(8));
+                var result = await provisioner(deviceId, deviceName, provisionTimeout.Token).ConfigureAwait(false);
+                omniPushStatus = string.IsNullOrWhiteSpace(result.Status) ? "disabled" : result.Status;
+                omniPushBundle = result.Bundle;
+                if (result.Error is { Length: > 0 } err)
+                    Log?.Invoke($"OmniPush provisioning for '{deviceName}' ({deviceId}) finished with status '{omniPushStatus}': {err}");
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                omniPushStatus = "unavailable";
+                Log?.Invoke($"OmniPush provisioning unavailable for '{deviceName}' ({deviceId}): {ex.Message}");
+            }
+        }
+
+        var body = global::BackThread.Transport.WireJson.Object(
+            ("pcId", pcId),
+            ("pcName", pcName),
+            ("fingerprint", fingerprint),
+            ("checkCode", HumanCheckCode),
+            ("port", Port),
+            ("sessionKey", Convert.ToHexString(sessionKey).ToLowerInvariant()),
+            ("hosts", LanNetworkDiscovery.GetReachableAddresses()),
+            ("omnipushStatus", omniPushStatus));
+        if (omniPushBundle is not null)
+        {
+            body["omnipush"] = System.Text.Json.JsonSerializer.SerializeToElement(
+                omniPushBundle, TransportJsonContext.Default.OmniPushProvisionBundle);
+        }
+
         await Wire.WriteAsync(ssl, new(LogicalChannel.Control, 0, 0,
-            Message.Create("pair.ok", global::BackThread.Transport.WireJson.Object(
-                ("pcId", pcId),
-                ("pcName", pcName),
-                ("fingerprint", fingerprint),
-                ("checkCode", HumanCheckCode),
-                ("port", Port),
-                ("sessionKey", Convert.ToHexString(sessionKey).ToLowerInvariant()),
-                ("hosts", LanNetworkDiscovery.GetReachableAddresses())), replyTo: request.Id).Encode()), ct);
+            Message.Create("pair.ok", body, replyTo: request.Id).Encode()), ct);
         Log?.Invoke($"Paired device '{deviceName}' ({deviceId}) via QR over pinned TLS from {remoteAddress}");
     }
 

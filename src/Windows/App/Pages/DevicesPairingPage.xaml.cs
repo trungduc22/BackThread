@@ -79,6 +79,15 @@ public sealed partial class DevicesPairingPage : Page
                 TextWrapping = TextWrapping.Wrap,
                 Opacity = 0.75
             });
+            if (session.OmniPushEnabled)
+            {
+                panel.Children.Add(new TextBlock
+                {
+                    Text = "OmniPush auto-pairing is enabled — scanning this QR will also provision OmniPush on your iPhone.",
+                    TextWrapping = TextWrapping.Wrap,
+                    Opacity = 0.85
+                });
+            }
 
             var dialog = new ContentDialog
             {

@@ -59,6 +59,66 @@
                     <Button Grid.Column="1" VerticalAlignment="Center" Content="Send test" Click="OnTestNotificationClick" />
                 </Grid>
             </Border>
+
+            <TextBlock Text="OmniPush (APNs-free iPhone alerts)" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="Auto-pair OmniPush with QR &amp; USB" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
+                        <TextBlock Text="Registers iPhone as a desk-only receiver and provisions its config when scanning BackThread QR." Style="{StaticResource SettingsDescriptionStyle}" />
+                    </StackPanel>
+                    <ToggleSwitch
+                        x:Name="OmniPushEnabledToggle"
+                        Grid.Column="1"
+                        VerticalAlignment="Center"
+                        OnContent="On"
+                        OffContent="Off"
+                        MinWidth="0" />
+                </Grid>
+            </Border>
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <StackPanel Spacing="10">
+                    <TextBox
+                        x:Name="OmniPushUrlsBox"
+                        Header="Relay HTTPS URL(s)"
+                        PlaceholderText="https://omnipush.example.workers.dev (comma or newline separated)"
+                        AcceptsReturn="True"
+                        TextWrapping="Wrap" />
+                    <PasswordBox
+                        x:Name="OmniPushAdminTokenBox"
+                        Header="Relay Admin Token"
+                        PlaceholderText="Enter admin bearer token" />
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <PasswordBox
+                            x:Name="OmniPushDeskKeyBox"
+                            Header="Desk Zone Key (64 hex)"
+                            PlaceholderText="64 hex characters (32 bytes)" />
+                        <Button
+                            Grid.Column="1"
+                            VerticalAlignment="Bottom"
+                            Content="Generate key"
+                            Click="OnOmniPushGenerateKeyClick" />
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Content="Save OmniPush" Style="{StaticResource AccentButtonStyle}" Click="OnOmniPushSaveClick" />
+                        <Button Content="Test relay" Click="OnOmniPushTestClick" />
+                    </StackPanel>
+                    <TextBlock
+                        x:Name="OmniPushStatusText"
+                        Text="Loading OmniPush configuration…"
+                        Style="{StaticResource SettingsDescriptionStyle}" />
+                </StackPanel>
+            </Border>
         </StackPanel>
     </ds:SettingsPageLayout>
 </Page>

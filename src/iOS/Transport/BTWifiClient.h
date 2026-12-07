@@ -10,6 +10,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) uint16_t port;
 @property(nonatomic, copy) NSArray<NSString *> *hosts;
 @property(nonatomic, copy) NSString *sessionKeyHex;
+@property(nonatomic, copy, nullable) NSString *omniPushStatus;
 
 + (NSString *)humanCheckCodeForFingerprint:(NSString *)fingerprint;
 + (nullable instancetype)fromDictionary:(NSDictionary *)dict;

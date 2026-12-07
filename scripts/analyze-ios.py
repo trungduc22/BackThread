@@ -26,6 +26,7 @@ SOURCES = [
     'src/iOS/Media/BTYouTubeEmbedController.m',
     'src/iOS/Agent/BTAgent.m',
     'src/iOS/Agent/main.m',
+    'src/iOS/Transport/BTOmniPushProvisioner.m',
     'src/iOS/Transport/BTWifiClient.m',
     'src/iOS/Worker/BTWorkerEngine.m',
     'src/iOS/AudioReceiver/BTAudioSessionCoordinator.m',

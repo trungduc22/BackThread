@@ -1,8 +1,25 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using Net.Codecrete.QrCodeGenerator;
 
 namespace BackThread.Transport;
+
+public sealed record OmniPushProvisionBundle(
+    [property: JsonPropertyName("device_id")] string DeviceId,
+    [property: JsonPropertyName("server_urls")] string[] ServerUrls,
+    [property: JsonPropertyName("auth_secret")] string AuthSecret,
+    [property: JsonPropertyName("key_desk")] string KeyDesk,
+    [property: JsonPropertyName("enable_signals")] bool EnableSignals = false,
+    [property: JsonPropertyName("battery_interval_sec")] int BatteryIntervalSec = 90,
+    [property: JsonPropertyName("approved_workflows")] string[]? ApprovedWorkflows = null,
+    [property: JsonPropertyName("ca_der_b64"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CaDerBase64 = null,
+    [property: JsonPropertyName("spki_sha256_b64"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SpkiSha256Base64 = null);
+
+public sealed record OmniPushProvisionResult(
+    string Status,
+    OmniPushProvisionBundle? Bundle,
+    string? Error = null);
 
 public sealed record PairingSessionSnapshot(
     long Attempt,
@@ -24,7 +41,8 @@ public sealed record WifiProvisionPayload(
     string CheckCode,
     int TlsPort,
     IReadOnlyList<string> Hosts,
-    string SessionKeyHex);
+    string SessionKeyHex,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OmniPushProvisionBundle? OmniPush = null);
 
 /// <summary>
 /// Single-use, short-lived QR Wi-Fi pairing manager.
@@ -127,7 +145,13 @@ public sealed class QrPairingService
             + "&h=" + string.Join(",", hosts.Select(Uri.EscapeDataString))
             + "&c=" + Uri.EscapeDataString(oneTimeCode);
 
-    public static WifiProvisionPayload BuildUsbProvisionPayload(string pcName, string fingerprint, int tlsPort, IReadOnlyList<string> hosts, byte[] sessionKey)
+    public static WifiProvisionPayload BuildUsbProvisionPayload(
+        string pcName,
+        string fingerprint,
+        int tlsPort,
+        IReadOnlyList<string> hosts,
+        byte[] sessionKey,
+        OmniPushProvisionBundle? omniPush = null)
         => new(
             PcId: LanCertificateStore.GetPcId(fingerprint),
             PcName: pcName,
@@ -135,7 +159,8 @@ public sealed class QrPairingService
             CheckCode: LanCertificateStore.GetHumanCheckCode(fingerprint),
             TlsPort: tlsPort,
             Hosts: hosts,
-            SessionKeyHex: Convert.ToHexString(sessionKey).ToLowerInvariant());
+            SessionKeyHex: Convert.ToHexString(sessionKey).ToLowerInvariant(),
+            OmniPush: omniPush);
 
     public static string RenderSvg(string text) =>
         QrCode.EncodeText(text, QrCode.Ecc.Medium).ToSvgString(4);

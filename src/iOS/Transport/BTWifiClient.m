@@ -1,4 +1,5 @@
 #import "BTWifiClient.h"
+#import "BTOmniPushProvisioner.h"
 #import "../../Shared/Protocol/bt_wire.h"
 #import <Network/Network.h>
 #import <Security/Security.h>
@@ -626,6 +627,13 @@ static NSData *BTDataFromHex(NSString *hex) {
                                 paired.hosts = [b[@"hosts"] isKindOfClass:NSArray.class] && [b[@"hosts"] count] ? b[@"hosts"] : proposal.hosts;
                                 paired.sessionKeyHex = keyHex;
                                 [self savePairedPC:paired];
+
+                                if ([b[@"omnipush"] isKindOfClass:NSDictionary.class]) {
+                                    BTOmniPushProvisionResult *opRes = [BTOmniPushProvisioner provisionFromDictionary:b[@"omnipush"]];
+                                    paired.omniPushStatus = opRes.summary;
+                                } else if ([b[@"omnipushStatus"] isKindOfClass:NSString.class]) {
+                                    paired.omniPushStatus = b[@"omnipushStatus"];
+                                }
                             } else {
                                 claimErr = [NSError errorWithDomain:@"BackThread.WiFi" code:15 userInfo:@{NSLocalizedDescriptionKey: @"Invalid session key in pair.ok"}];
                             }

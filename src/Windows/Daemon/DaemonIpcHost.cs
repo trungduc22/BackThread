@@ -112,15 +112,17 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         Register(DaemonOperations.LanStatus, (_, _) => Done(runtime.LanStatus));
         Register(DaemonOperations.LanPairStart, (_, _) => Done(StartPairing()));
         Register(DaemonOperations.LanDevicesList, (_, _) => Done(global::BackThread.Transport.WireJson.Object(("devices", runtime.ListDevices()))));
-        Register(DaemonOperations.LanDevicesRevoke, (p, _) =>
+        Register(DaemonOperations.LanDevicesRevoke, async (p, ct) =>
         {
             string id = RequireString(p, "deviceId", 128);
-            return Done(global::BackThread.Transport.WireJson.Object(("deviceId", id), ("revoked", runtime.RevokeDevice(id))));
+            bool revoked = await runtime.RevokeDeviceAsync(id, ct).ConfigureAwait(false);
+            return global::BackThread.Transport.WireJson.Object(("deviceId", id), ("revoked", revoked));
         });
-        Register(DaemonOperations.LanDevicesRemove, (p, _) =>
+        Register(DaemonOperations.LanDevicesRemove, async (p, ct) =>
         {
             string id = RequireString(p, "deviceId", 128);
-            return Done(global::BackThread.Transport.WireJson.Object(("deviceId", id), ("removed", runtime.RemoveDevice(id))));
+            bool removed = await runtime.RemoveDeviceAsync(id, ct).ConfigureAwait(false);
+            return global::BackThread.Transport.WireJson.Object(("deviceId", id), ("removed", removed));
         });
 
         Register(DaemonOperations.PeersList, (_, _) => Done(runtime.ListPeers()));
@@ -314,6 +316,15 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         });
         Register(DaemonOperations.ChargeGuardStatus, (_, _) => Done(runtime.GetChargeGuardStatus()));
         Register(DaemonOperations.NotificationsStatus, (_, _) => Done(NotificationStatus()));
+        Register(DaemonOperations.OmniPushStatus, (_, _) => Done(runtime.OmniPush.GetStatus()));
+        Register(DaemonOperations.OmniPushSave, (p, _) =>
+        {
+            var update = WireJson.Read<OmniPushSettingsUpdateRequest>(p, Json)
+                ?? throw new InvalidDataException("Invalid OmniPush settings payload");
+            return Done(runtime.OmniPush.UpdateSettings(update));
+        });
+        Register(DaemonOperations.OmniPushTest, async (_, ct) =>
+            await runtime.OmniPush.CheckHealthAsync(ct).ConfigureAwait(false));
         Register(DaemonOperations.CompatibilityProbe, (_, _) => Done(WireJson.Object(("protocolVersion", "2.0"), ("sdkVersion", "1.1.4"))));
         Register(DaemonOperations.LiveActivityQuery, (_, _) =>
         {
@@ -384,7 +395,8 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             ("port", session.Port),
             ("hosts", session.Hosts),
             ("expiresAtUnixMs", session.ExpiresAtUnixMs),
-            ("qrPngBase64", Convert.ToBase64String(png)));
+            ("qrPngBase64", Convert.ToBase64String(png)),
+            ("omniPushEnabled", runtime.OmniPush.IsEnabled));
     }
 
     private object CaptureDiagnostics()

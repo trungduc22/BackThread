@@ -23,6 +23,14 @@ internal sealed record PowerProfileRequest(string Profile);
 internal sealed record ProcessesRequest(int? Limit = null);
 internal sealed record RulesPauseRequest(int Minutes);
 internal sealed record LogsRequest(int Count);
+internal sealed record OmniPushSettingsRequest(
+    bool Enabled,
+    string[] ServerUrls,
+    string? AdminToken = null,
+    string? DeskKey = null,
+    bool GenerateDeskKey = false,
+    bool EnableSignals = false,
+    int BatteryIntervalSec = 90);
 
 internal sealed record PeerTargetRequest(string PeerId, long Generation);
 internal sealed record PeerGainUpdate(string PeerId, long Generation, float Gain);
@@ -32,7 +40,7 @@ internal sealed partial record DashboardPeer(string PeerId, string DeviceId, str
 internal sealed partial record DashboardPeerLease(DashboardPeer Peer, string[] Capabilities, int TtlSeconds);
 
 internal sealed record PairingSession(string PairingUri, string HumanCheckCode, string Fingerprint, int Port,
-    string[] Hosts, string QrPngBase64);
+    string[] Hosts, string QrPngBase64, bool OmniPushEnabled = false);
 internal sealed record DeckStateResponse(DeckConfigDto Config, JsonElement Catalog);
 internal sealed record LogsResponse(string[] Lines);
 
@@ -66,6 +74,7 @@ internal sealed record LogsResponse(string[] Lines);
 [JsonSerializable(typeof(ProcessesRequest))]
 [JsonSerializable(typeof(RulesPauseRequest))]
 [JsonSerializable(typeof(LogsRequest))]
+[JsonSerializable(typeof(OmniPushSettingsRequest))]
 [JsonSerializable(typeof(LogsResponse))]
 [JsonSerializable(typeof(UiPrefs))]
 [JsonSerializable(typeof(AppSelfTestResult))]
@@ -116,6 +125,9 @@ internal static class AppIpcContract
         [DaemonOperations.RulesPause] = new(Json.RulesPauseRequest, Json.JsonElement),
         [DaemonOperations.ChargeGuardStatus] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.NotificationsStatus] = new(Json.EmptyRequest, Json.JsonElement),
+        [DaemonOperations.OmniPushStatus] = new(Json.EmptyRequest, Json.JsonElement),
+        [DaemonOperations.OmniPushSave] = new(Json.OmniPushSettingsRequest, Json.JsonElement),
+        [DaemonOperations.OmniPushTest] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.DiagnosticsSnapshot] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.LogsTail] = new(Json.LogsRequest, Json.LogsResponse),
         [DaemonOperations.DaemonShutdown] = new(Json.EmptyRequest, Json.JsonElement),
@@ -141,7 +153,7 @@ internal static class AppIpcContract
 
     internal static int Verify(bool requireReflectionDisabled)
     {
-        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 47 ||
+        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 50 ||
             DaemonOperations.All.Distinct(StringComparer.Ordinal).Count() != Operations.Count ||
             !DaemonOperations.All.All(Operations.ContainsKey))
             throw new InvalidOperationException("App IPC metadata or reflection configuration differs from the daemon allowlist.");
@@ -203,6 +215,7 @@ internal static class AppIpcContract
         JsonTypeInfo<ProcessesRequest> => new ProcessesRequest(10),
         JsonTypeInfo<RulesPauseRequest> => new RulesPauseRequest(60),
         JsonTypeInfo<LogsRequest> => new LogsRequest(80),
+        JsonTypeInfo<OmniPushSettingsRequest> => new OmniPushSettingsRequest(false, ["https://relay.example.org"]),
         _ => throw new InvalidOperationException("Missing app request fixture.")
     };
 

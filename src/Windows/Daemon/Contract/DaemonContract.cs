@@ -86,6 +86,9 @@ public static class DaemonOperations
     public const string RulesPause = "rules.pause";
     public const string ChargeGuardStatus = "chargeguard.status";
     public const string NotificationsStatus = "notifications.status";
+    public const string OmniPushStatus = "omnipush.status";
+    public const string OmniPushSave = "omnipush.save";
+    public const string OmniPushTest = "omnipush.test";
     public const string DiagnosticsSnapshot = "diagnostics.snapshot";
     public const string LogsTail = "logs.tail";
     public const string DaemonShutdown = "daemon.shutdown";
@@ -103,6 +106,7 @@ public static class DaemonOperations
         OffloadStatus, OffloadEvaluate, PowerProfileSet,
         GpuSample, ProcessesSample, DevSample,
         RulesStatus, RulesPause, ChargeGuardStatus, NotificationsStatus,
+        OmniPushStatus, OmniPushSave, OmniPushTest,
         DiagnosticsSnapshot, LogsTail, DaemonShutdown, LiveActivityQuery, CompatibilityProbe,
         InterAppOperations.SenseSnapshotQuery, InterAppOperations.SenseCapabilitiesQuery, InterAppOperations.GestureSnapshotQuery
     ];

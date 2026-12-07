@@ -71,6 +71,7 @@ public sealed class HostRuntime : IDisposable
     public AutomationRuleEngine Rules { get; } = new();
     public ChargeGuardService ChargeGuard { get; }
     public DevSessionMonitor DevMonitor { get; }
+    public OmniPushProvisioningService OmniPush { get; }
 
     public PowerProfile PowerProfile
     {
@@ -88,7 +89,9 @@ public sealed class HostRuntime : IDisposable
         IGpuMonitor? gpuMonitor = null,
         ProcessMonitorService? processMonitor = null,
         DeviceRegistry? deviceRegistry = null,
-        string? dataDirectory = null)
+        string? dataDirectory = null,
+        IOmniPushSecretStore? omniPushSecrets = null,
+        bool allowLoopbackOmniPushForTests = false)
     {
         this.config = config;
         Senses = new(config);
@@ -112,6 +115,13 @@ public sealed class HostRuntime : IDisposable
         appDataRoot = dataDirectory ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "BackThread");
+        OmniPush = new OmniPushProvisioningService(
+            config.OmniPush,
+            Path.Combine(appDataRoot, "omnipush.json"),
+            omniPushSecrets,
+            httpHandler,
+            allowLoopbackOmniPushForTests);
+        OmniPush.Log += msg => Log?.Invoke(msg);
 
         string defaultRegistryName = string.Equals(config.Transport, "localhost", StringComparison.OrdinalIgnoreCase)
             ? "devices-simulator.json"
@@ -321,6 +331,15 @@ public sealed class HostRuntime : IDisposable
     {
         bool ok = Devices.Revoke(deviceId);
         DisconnectDevice(deviceId);
+        _ = RevokeOmniPushSafelyAsync(deviceId, CancellationToken.None);
+        return ok;
+    }
+
+    public async Task<bool> RevokeDeviceAsync(string deviceId, CancellationToken ct)
+    {
+        bool ok = Devices.Revoke(deviceId);
+        DisconnectDevice(deviceId);
+        await RevokeOmniPushSafelyAsync(deviceId, ct).ConfigureAwait(false);
         return ok;
     }
 
@@ -328,7 +347,22 @@ public sealed class HostRuntime : IDisposable
     {
         bool ok = Devices.Remove(deviceId, preserveRevocationTombstone: true);
         DisconnectDevice(deviceId);
+        _ = RevokeOmniPushSafelyAsync(deviceId, CancellationToken.None);
         return ok;
+    }
+
+    public async Task<bool> RemoveDeviceAsync(string deviceId, CancellationToken ct)
+    {
+        bool ok = Devices.Remove(deviceId, preserveRevocationTombstone: true);
+        DisconnectDevice(deviceId);
+        await RevokeOmniPushSafelyAsync(deviceId, ct).ConfigureAwait(false);
+        return ok;
+    }
+
+    private async Task RevokeOmniPushSafelyAsync(string deviceId, CancellationToken ct)
+    {
+        try { await OmniPush.RevokeReceiverAsync(deviceId, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { Log?.Invoke("OmniPush revoke warning: " + ex.Message); }
     }
 
     public Task<bool> ToggleMuteAsync(CancellationToken ct)
@@ -504,7 +538,10 @@ public sealed class HostRuntime : IDisposable
         lanCert ??= LanCertificateStore.LoadOrCreate(certPath, Environment.MachineName);
 
         IPAddress bindIp = IPAddress.TryParse(config.Lan.BindAddress, out var parsed) ? parsed : IPAddress.Any;
-        lanServer = new LanTlsServer(lanCert, key, Pairing, config.Lan.Port, bindIp, Environment.MachineName, Devices);
+        lanServer = new LanTlsServer(lanCert, key, Pairing, config.Lan.Port, bindIp, Environment.MachineName, Devices)
+        {
+            OmniPushProvisioner = OmniPush.ProvisionReceiverAsync
+        };
         lanServer.Log += msg => Log?.Invoke(msg);
         lanServer.Start();
 
@@ -733,8 +770,23 @@ public sealed class HostRuntime : IDisposable
 
                 if (route == TransportRouteKind.Usb && lanServer is { } server && config.Lan.AutoProvisionOverUsb)
                 {
+                    OmniPushProvisionBundle? omniBundle = null;
+                    if (OmniPush.IsEnabled)
+                    {
+                        try
+                        {
+                            using var omniTimeout = CancellationTokenSource.CreateLinkedTokenSource(peer.Token);
+                            omniTimeout.CancelAfter(TimeSpan.FromSeconds(6));
+                            var omniResult = await OmniPush.ProvisionReceiverAsync(deviceId, deviceName, omniTimeout.Token);
+                            omniBundle = omniResult.Bundle;
+                        }
+                        catch (Exception ex) when (!peer.Token.IsCancellationRequested)
+                        {
+                            Log?.Invoke("OmniPush USB provisioning skipped: " + ex.Message);
+                        }
+                    }
                     var provision = QrPairingService.BuildUsbProvisionPayload(Environment.MachineName, server.Fingerprint,
-                        server.Port, LanNetworkDiscovery.GetReachableAddresses(), key);
+                        server.Port, LanNetworkDiscovery.GetReachableAddresses(), key, omniBundle);
                     await conn.SendAsync(LogicalChannel.Control, Message.Create("transport.wifi.provision", provision), peer.Token);
                 }
 
@@ -1833,6 +1885,7 @@ public sealed class HostRuntime : IDisposable
         gpuMonitor.Dispose();
         ChargeGuard.Dispose();
         DevMonitor.Dispose();
+        OmniPush.Dispose();
         lanCert?.Dispose();
         peers.DisposeAsync().AsTask().GetAwaiter().GetResult();
         Router.Dispose();
