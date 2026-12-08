@@ -4,7 +4,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-@interface BTViewController : UIViewController
+@interface BTViewController : UITabBarController
 @property(nonatomic, strong, nullable) BTAgent *agent;
 @property(nonatomic, copy, nullable) void (^onKeyUpdated)(NSData *key);
 - (void)receive:(NSString *)type body:(NSDictionary *)body;

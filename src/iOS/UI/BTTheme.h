@@ -33,6 +33,9 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSString *)displayModeName:(NSString *)mode;
 + (NSString *)displayOwnerName:(NSString *)owner stage:(NSString *)stage;
 + (UIImage *)glyphNamed:(NSString *)name size:(CGFloat)size;
++ (UIImage *)symbolNamed:(NSString *)name size:(CGFloat)size;
++ (void)applyDarkBarAppearanceToNavigationBar:(UINavigationBar *)bar;
++ (void)applyDarkBarAppearanceToTabBar:(UITabBar *)bar;
 @end
 
 NS_ASSUME_NONNULL_END

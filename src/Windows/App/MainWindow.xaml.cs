@@ -79,6 +79,16 @@ public sealed partial class MainWindow : Window
         sdkText.LanguageChanged += OnSdkLanguageChanged;
         RegisterRoutes();
 
+        var searchBox = new AutoSuggestBox
+        {
+            PlaceholderText = localization.IsVietnamese ? "Tìm thiết bị, âm thanh, cài đặt... (Ctrl+K)" : "Search devices, audio, settings... (Ctrl+K)",
+            QueryIcon = new SymbolIcon(Symbol.Find),
+            Width = 340,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        searchBox.QuerySubmitted += (_, args) => HandleSearchQuery(args.QueryText);
+        ShellFrame.TitleBarSearchContent = searchBox;
+
         string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "backthread.ico");
         if (File.Exists(iconPath))
         {
@@ -178,23 +188,23 @@ public sealed partial class MainWindow : Window
         Add("overview", localization.T("nav.overview"), "home",
             () => new OverviewPage(daemon, NavigateTo, this, effects, localization), 0);
         Add("devices", localization.T("nav.devices"), "phone_laptop", () => new DevicesPairingPage(daemon, localization), 1);
-        Add("audio", localization.T("nav.audio"), "speaker_2", () => new AudioPage(daemon, localization), 2);
-        Add("deck", localization.T("nav.deck"), "grid", () => new StreamDeckPage(daemon, localization), 3);
+        Add("modules", "Module", "apps", () => new ModulesPage(daemon, NavigateTo, localization), 2);
 
-        // Secondary & specialized routes live inside Settings / Quick Actions so the rail stays compact (4 top + Settings).
-        Add("connection", localization.T("nav.connection"), "wifi_1", () => new ConnectionPage(daemon, NavigateTo, localization), 10, hidden: true);
-        Add("media", localization.T("nav.media"), "play", () => new MediaPipPage(daemon), 11, hidden: true);
-        Add("notifications", localization.T("nav.notifications"), "alert", () => new NotificationsIntegrationsPage(daemon, notifications), 12, hidden: true);
-        Add("workers", localization.T("nav.workers"), "bot", () => new WorkersRulesPage(daemon), 13, hidden: true);
-        Add("modules", sdkText["Modules"], "apps", CreateModules, 14, hidden: true);
+        // Secondary & specialized routes live inside Home Quick Controls, Module cards, Settings, or Ctrl+K search.
+        Add("audio", localization.T("nav.audio"), "speaker_2", () => new AudioPage(daemon, localization), 10, hidden: true);
+        Add("deck", localization.T("nav.deck"), "grid", () => new StreamDeckPage(daemon, localization), 11, hidden: true);
+        Add("connection", localization.T("nav.connection"), "wifi_1", () => new ConnectionPage(daemon, NavigateTo, localization), 12, hidden: true);
+        Add("media", localization.T("nav.media"), "play", () => new MediaPipPage(daemon), 13, hidden: true);
+        Add("notifications", localization.T("nav.notifications"), "alert", () => new NotificationsIntegrationsPage(daemon, notifications), 14, hidden: true);
+        Add("workers", localization.T("nav.workers"), "bot", () => new WorkersRulesPage(daemon), 15, hidden: true);
         Add("settings", sdkText["Settings"], "settings", CreateSettings, 9, footer: true);
         Add("diagnostics", sdkText["Diagnostics"], "stethoscope", () => new DiagnosticsPage(sdkText, logger),
-            15, hidden: true);
-        Add("about", sdkText["About"], "info", CreateAbout, 16, hidden: true);
-        Add("updates", sdkText["App update"], "arrow_sync", CreateUpdates, 17, hidden: true);
+            16, hidden: true);
+        Add("about", sdkText["About"], "info", CreateAbout, 17, hidden: true);
+        Add("updates", sdkText["App update"], "arrow_sync", CreateUpdates, 18, hidden: true);
         Add("advanced", localization.T("nav.advanced"), "wrench",
             () => new AdvancedPage(daemon, localization, startup, diagnostics, windowService as ShellWindowService,
-                () => theme.CurrentMode, SetThemeMode, Close), 18, hidden: true);
+                () => theme.CurrentMode, SetThemeMode, Close), 19, hidden: true);
 
         void Add(string id, string label, string icon, Func<object> factory, int order, bool footer = false, bool hidden = false) =>
             navigation.RegisterRoute(new NavigationRouteDescriptor(id, label, "", factory, Order: order,
@@ -202,12 +212,30 @@ public sealed partial class MainWindow : Window
             { FluentIcon = icon, ShowInNavigation = !hidden });
     }
 
+    private void HandleSearchQuery(string? rawQuery)
+    {
+        string q = (rawQuery ?? "").Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(q))
+            return;
+
+        if (q.Contains("module") || q.Contains("mô")) NavigateTo("modules");
+        else if (q.Contains("audio") || q.Contains("âm") || q.Contains("trễ") || q.Contains("sync")) NavigateTo("audio");
+        else if (q.Contains("dev") || q.Contains("thiết bị") || q.Contains("qr") || q.Contains("iphone")) NavigateTo("devices");
+        else if (q.Contains("deck") || q.Contains("phím")) NavigateTo("deck");
+        else if (q.Contains("notif") || q.Contains("thông báo") || q.Contains("omni")) NavigateTo("notifications");
+        else if (q.Contains("work") || q.Contains("tác vụ")) NavigateTo("workers");
+        else if (q.Contains("diag") || q.Contains("chẩn")) NavigateTo("diagnostics");
+        else if (q.Contains("adv") || q.Contains("nâng cao") || q.Contains("ssh")) NavigateTo("advanced");
+        else if (q.Contains("set") || q.Contains("cài đặt")) NavigateTo("settings");
+        else NavigateTo("overview");
+    }
+
     private StandardSettingsPage CreateSettings()
     {
         var page = new StandardSettingsPage(sdkText, appearance, updateSettings, theme, effects,
             () => NavigateTo("diagnostics"), () => NavigateTo("about"), updater,
-            AppSettingsCapabilities.Autostart, capability =>
-                capability == AppSettingsCapabilities.Modules ? RouteButton(sdkText["Modules"], "modules") : CreateAutostartToggle());
+            AppSettingsCapabilities.Autostart | AppSettingsCapabilities.Modules, capability =>
+                capability == AppSettingsCapabilities.Modules ? RouteButton("Module", "modules") : CreateAutostartToggle());
 
         if (page.Content is ScrollViewer { Content: StackPanel body })
         {

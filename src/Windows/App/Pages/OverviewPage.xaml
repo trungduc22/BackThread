@@ -13,6 +13,7 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
             <!-- Header -->
@@ -103,7 +104,7 @@
                     </Border>
                 </StackPanel>
 
-                <!-- Right: Quick Actions -->
+            <!-- Quick Actions Stack (aligned to hero-v2-dark-vi.png) -->
                 <StackPanel x:Name="QuickActionsPanel" Grid.Column="1" Grid.Row="0" Spacing="12">
                     <TextBlock
                         x:Name="QuickActionsTitle"
@@ -113,6 +114,24 @@
                     <StackPanel x:Name="QuickActionsStack" Spacing="8" />
                 </StackPanel>
             </Grid>
+
+            <!-- Session Devices Strip (matches hero-v2-dark-vi.png bottom bar) -->
+            <StackPanel x:Name="SessionDevicesSection" Grid.Row="4" Spacing="10">
+                <TextBlock
+                    x:Name="SessionDevicesTitle"
+                    Text="Thiết bị trong phiên"
+                    Style="{StaticResource SubtitleTextBlockStyle}" />
+                <Grid
+                    x:Name="SessionDevicesGrid"
+                    ColumnSpacing="12"
+                    RowSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                </Grid>
+            </StackPanel>
         </Grid>
     </ScrollViewer>
 </Page>

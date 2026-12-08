@@ -1,5 +1,12 @@
 #import "BTTheme.h"
 
+/* Fallback for cross-compilation toolchains lacking Apple compiler-rt builtins (e.g. Linux clang + Theos). */
+__attribute__((weak))
+int32_t __isOSVersionAtLeast(int32_t major, int32_t minor, int32_t subminor) {
+    NSOperatingSystemVersion ver = { major, minor, subminor };
+    return [[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:ver] ? 1 : 0;
+}
+
 @implementation BTTheme
 
 + (UIColor *)canvasColor {
@@ -361,6 +368,71 @@
         }
     }];
     return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
++ (UIImage *)symbolNamed:(NSString *)name size:(CGFloat)size {
+    if (@available(iOS 13.0, *)) {
+        NSString *sfName = @"circle.grid.2x2.fill";
+        if ([name isEqualToString:@"media"] || [name isEqualToString:@"music"]) sfName = @"play.circle.fill";
+        else if ([name isEqualToString:@"actions"]) sfName = @"square.grid.2x2.fill";
+        else if ([name isEqualToString:@"activity"] || [name isEqualToString:@"bell"]) sfName = @"bell.fill";
+        else if ([name isEqualToString:@"settings"]) sfName = @"gear";
+        else if ([name isEqualToString:@"qr"]) sfName = @"qrcode.viewfinder";
+        else if ([name isEqualToString:@"play"]) sfName = @"play.fill";
+        else if ([name isEqualToString:@"pause"]) sfName = @"pause.fill";
+        else if ([name isEqualToString:@"previous"]) sfName = @"backward.fill";
+        else if ([name isEqualToString:@"next"]) sfName = @"forward.fill";
+        else if ([name isEqualToString:@"close"]) sfName = @"xmark";
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:size weight:UIImageSymbolWeightMedium];
+        UIImage *sf = [UIImage systemImageNamed:sfName withConfiguration:cfg];
+        if (sf) return sf;
+    }
+    NSString *fallback = name;
+    if ([name isEqualToString:@"media"]) fallback = @"music";
+    else if ([name isEqualToString:@"activity"]) fallback = @"bell";
+    else if ([name isEqualToString:@"settings"]) fallback = @"worker";
+    return [self glyphNamed:fallback size:size];
+}
+
++ (void)applyDarkBarAppearanceToNavigationBar:(UINavigationBar *)bar {
+    if (!bar) return;
+    bar.tintColor = [self systemTintColor];
+    if (@available(iOS 13.0, *)) {
+        UINavigationBarAppearance *app = [UINavigationBarAppearance new];
+        [app configureWithDefaultBackground];
+        app.backgroundColor = [[self surfaceColor] colorWithAlphaComponent:0.92];
+        app.titleTextAttributes = @{NSForegroundColorAttributeName: [self textPrimary]};
+        app.largeTitleTextAttributes = @{NSForegroundColorAttributeName: [self textPrimary]};
+        bar.standardAppearance = app;
+        bar.scrollEdgeAppearance = app;
+        if (@available(iOS 15.0, *)) {
+            bar.compactAppearance = app;
+        }
+    } else {
+        bar.barStyle = UIBarStyleBlack;
+        bar.translucent = YES;
+        bar.titleTextAttributes = @{NSForegroundColorAttributeName: [self textPrimary]};
+    }
+}
+
++ (void)applyDarkBarAppearanceToTabBar:(UITabBar *)bar {
+    if (!bar) return;
+    bar.tintColor = [self systemTintColor];
+    if (@available(iOS 13.0, *)) {
+        UITabBarAppearance *app = [UITabBarAppearance new];
+        [app configureWithDefaultBackground];
+        app.backgroundColor = [[self surfaceColor] colorWithAlphaComponent:0.94];
+        bar.standardAppearance = app;
+#if defined(__IPHONE_15_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_15_0
+        if (@available(iOS 15.0, *)) {
+            bar.scrollEdgeAppearance = app;
+        }
+#endif
+    } else {
+        bar.barStyle = UIBarStyleBlack;
+        bar.translucent = YES;
+        bar.unselectedItemTintColor = [self textSecondary];
+    }
 }
 
 @end

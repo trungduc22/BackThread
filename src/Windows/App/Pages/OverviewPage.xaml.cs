@@ -42,6 +42,7 @@ public sealed partial class OverviewPage : Page
         RefreshBtn.Content = localization.T("common.refresh");
         AudioSectionTitle.Text = localization.T("audio.mode.header");
         QuickActionsTitle.Text = localization.T("overview.quick_actions");
+        SessionDevicesTitle.Text = L("Session devices", "Thiết bị trong phiên");
         OpenSyncBtn.Content = localization.T("audio.sync.title");
         AudioEndpointTitle.Text = L("Checking audio output…", "Đang kiểm tra đầu ra âm thanh…");
         AudioSyncSummaryText.Text = "—";
@@ -120,9 +121,8 @@ public sealed partial class OverviewPage : Page
         QuickActionsStack.Children.Clear();
         QuickActionsStack.Children.Add(MakeQuickRow("alert", text.T("overview.quick.notifications"), text.T("overview.quick.notifications_desc"), "notifications"));
         QuickActionsStack.Children.Add(MakeQuickRow("grid", text.T("overview.quick.deck"), text.T("overview.quick.deck_desc"), "deck"));
-        QuickActionsStack.Children.Add(MakeQuickRow("phone_laptop", text.T("overview.quick.pair"), text.T("overview.quick.pair_desc"), "devices"));
-        QuickActionsStack.Children.Add(MakeQuickRow("play", text.T("overview.quick.media"), text.T("overview.quick.media_desc"), "media"));
-        QuickActionsStack.Children.Add(MakeQuickRow("bot", text.T("nav.workers"), text.T("settings.workers_desc"), "workers"));
+        QuickActionsStack.Children.Add(MakeQuickRow("qr_code", text.T("overview.quick.pair"), text.T("overview.quick.pair_desc"), "devices"));
+        QuickActionsStack.Children.Add(MakeQuickRow("apps", L("Manage modules", "Quản lý module"), L("Toggle active features on demand", "Bật hoặc tắt các tính năng mở rộng"), "modules"));
     }
 
     private Button MakeQuickRow(string iconName, string title, string desc, string route)
@@ -294,6 +294,10 @@ public sealed partial class OverviewPage : Page
             }
 
             RenderQuickMixer(mixer);
+            RenderSessionDevices(connected ? deviceName : L("No iPhone paired", "Chưa kết nối iPhone"),
+                connected ? route : L("Ready", "Chờ ghép nối"),
+                connected ? (string.IsNullOrEmpty(rtt) ? route : rtt) : L("USB / QR", "USB / QR"),
+                epName);
         }
         catch (OperationCanceledException)
         {
@@ -306,6 +310,7 @@ public sealed partial class OverviewPage : Page
             heroBadge.Background = ResBrush("NskStatusOfflineBgBrush");
             heroBadgeText.Foreground = ResBrush("NskStatusOfflineFgBrush");
             heroSub.Text = ex.Message;
+            RenderSessionDevices(L("No iPhone paired", "Chưa kết nối iPhone"), L("Offline", "Ngoại tuyến"), "—", L("This PC", "Máy này"));
         }
         finally
         {
@@ -356,6 +361,55 @@ public sealed partial class OverviewPage : Page
             row.Children.Add(head);
             row.Children.Add(slider);
             QuickMixerList.Children.Add(row);
+        }
+    }
+
+    private void RenderSessionDevices(string phoneName, string phoneState, string phoneMetric, string pcOutputName)
+    {
+        SessionDevicesGrid.Children.Clear();
+        var items = new (string Icon, string Title, string Sub, string Tag)[]
+        {
+            ("phone", phoneName, phoneState, phoneMetric),
+            ("desktop", Environment.MachineName, L("Primary audio source", "Nguồn phát chính"), pcOutputName),
+            ("wifi_1", L("Local LAN & USB", "Mạng nội bộ & USB"), L("Ready for audio & sync", "Sẵn sàng âm thanh & đồng bộ"), "TLS")
+        };
+
+        for (int i = 0; i < items.Length; i++)
+        {
+            var item = items[i];
+            var g = new Grid { ColumnSpacing = 10 };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var ico = NskIcon.Create(item.Icon);
+            ico.VerticalAlignment = VerticalAlignment.Center;
+            var txt = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+            txt.Children.Add(new TextBlock { Text = item.Title, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+            txt.Children.Add(new TextBlock { Text = item.Sub, Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"], TextTrimming = TextTrimming.CharacterEllipsis });
+            var tag = new TextBlock
+            {
+                Text = item.Tag,
+                Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"],
+                MaxWidth = 100,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            Grid.SetColumn(ico, 0);
+            Grid.SetColumn(txt, 1);
+            Grid.SetColumn(tag, 2);
+            g.Children.Add(ico);
+            g.Children.Add(txt);
+            g.Children.Add(tag);
+
+            var card = new Border
+            {
+                Style = (Style)Application.Current.Resources["SettingsRowBorderStyle"],
+                Child = g
+            };
+            Grid.SetColumn(card, i);
+            SessionDevicesGrid.Children.Add(card);
         }
     }
 
