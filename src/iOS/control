@@ -1,6 +1,6 @@
 Package: app.backthread.companion
 Name: BackThread
-Version: 0.3.4
+Version: 0.3.5
 Architecture: iphoneos-arm
 Description: USB & Wi-Fi TLS PCM audio, media controls, QR pairing, and bounded background offload jobs.
 Maintainer: BackThread contributors

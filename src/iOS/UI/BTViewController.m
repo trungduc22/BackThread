@@ -1002,6 +1002,11 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 
     UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:eid content:content trigger:nil];
     [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:req withCompletionHandler:nil];
+
+    if ([UIApplication sharedApplication].applicationState == UIApplicationStateActive && _notificationOverlay) {
+        [self.view bringSubviewToFront:_notificationOverlay];
+        [_notificationOverlay presentNotification:record expiresInterval:6.0];
+    }
 }
 
 - (void)openNotificationDetail:(NSDictionary *)event {

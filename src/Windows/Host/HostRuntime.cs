@@ -1740,8 +1740,11 @@ public sealed class HostRuntime : IDisposable
         {
             try
             {
+                string iosAppId = accepted.Source.Contains('.') && !accepted.Source.Contains('!')
+                    ? accepted.Source
+                    : "app.backthread.companion";
                 var omniResult = await OmniPush.SendAlertAsync(
-                    appId: accepted.Source,
+                    appId: iosAppId,
                     appName: string.IsNullOrWhiteSpace(accepted.AppName) ? accepted.Source : accepted.AppName!,
                     title: accepted.Title,
                     body: accepted.Body,
@@ -1785,7 +1788,7 @@ public sealed class HostRuntime : IDisposable
         if (OmniPush.IsEnabled)
         {
             var dispatch = await OmniPush.SendAlertAsync(
-                appId: "backthread",
+                appId: "app.backthread.companion",
                 appName: "BackThread",
                 title: title,
                 body: body,
@@ -1803,17 +1806,18 @@ public sealed class HostRuntime : IDisposable
         {
             try
             {
+                var nowSec = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
                 var evt = new BackThread.Events.CompanionEvent(
                     Id: "bt-test-" + Guid.NewGuid().ToString("N")[..12],
-                    Source: "backthread.test",
+                    Source: "app.backthread.companion",
                     Title: title,
                     Body: body,
                     Priority: 2,
-                    ExpiresUtc: DateTimeOffset.UtcNow.AddMinutes(3),
+                    ExpiresUtc: nowSec.AddMinutes(3),
                     Sensitive: false,
                     AppName: "BackThread",
                     Category: "backthread.test",
-                    CreatedUtc: DateTimeOffset.UtcNow);
+                    CreatedUtc: nowSec);
                 var reply = await c.RequestAsync(LogicalChannel.Notifications, "event.publish", evt, ct).ConfigureAwait(false);
                 peerNotified = reply.Body.TryGetProperty("accepted", out var ack) && ack.ValueKind == JsonValueKind.True;
             }
