@@ -295,6 +295,7 @@ static double BTNowNum(id val) {
     UIButton *_offloadButton;
     BOOL _offloadPending;
     NSString *_offloadErrorText;
+    NSTimer *_offloadTimeoutTimer;
     NSTimeInterval _lastVolumeDispatchTime;
 
     dispatch_queue_t _artQueue;
@@ -569,6 +570,7 @@ static double BTNowNum(id val) {
     [_progressTimer invalidate];
     [_statusTimer invalidate];
     [_idleDimTimer invalidate];
+    [_offloadTimeoutTimer invalidate];
     [_emptyMetadataGraceTimer invalidate];
 }
 
@@ -623,31 +625,39 @@ static double BTNowNum(id val) {
     }];
 }
 
+- (void)animateLayer:(CALayer *)layer toOpacity:(float)target duration:(NSTimeInterval)dur timing:(CAMediaTimingFunctionName)timing {
+    float from = layer.presentationLayer ? ((CALayer *)layer.presentationLayer).opacity : layer.opacity;
+    CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    anim.fromValue = @(from);
+    anim.toValue = @(target);
+    anim.duration = dur;
+    anim.timingFunction = [CAMediaTimingFunction functionWithName:timing];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.opacity = target;
+    [CATransaction commit];
+    [layer removeAnimationForKey:@"btIdleOpacity"];
+    [layer addAnimation:anim forKey:@"btIdleOpacity"];
+}
+
 - (void)applyIdleDimState:(BOOL)dimmed {
     if (_isIdleDimmed == dimmed) return;
     _isIdleDimmed = dimmed;
 
-    NSTimeInterval dur = UIAccessibilityIsReduceMotionEnabled() ? 0.0 : (dimmed ? 4.5 : 0.95);
-    void (^changes)(void) = ^{
-        BOOL dark = BTIsDarkTrait(self);
-        self->_dimVeil.alpha = dimmed ? (dark ? 0.56 : 0.32) : 0.0;
-        self->_controlsContainer.alpha = dimmed ? 0.28 : 1.0;
-        self->_bottomStrip.alpha = dimmed ? 0.22 : 1.0;
-        self->_statusStrip.alpha = dimmed ? 0.45 : 1.0;
-        self->_titleLabel.alpha = dimmed ? 0.78 : 1.0;
-        self->_artistLabel.alpha = dimmed ? 0.58 : 1.0;
-    };
+    NSTimeInterval dur = dimmed ? 4.5 : 1.0;
+    CAMediaTimingFunctionName timing = dimmed ? kCAMediaTimingFunctionEaseInEaseOut : kCAMediaTimingFunctionEaseOut;
+    BOOL dark = BTIsDarkTrait(self);
 
-    if (dur <= 0.0) {
-        changes();
-    } else {
-        UIViewAnimationOptions curve = dimmed ? UIViewAnimationOptionCurveEaseInOut : UIViewAnimationOptionCurveEaseOut;
-        [UIView animateWithDuration:dur
-                              delay:0.0
-                            options:curve | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                         animations:changes
-                         completion:nil];
-    }
+    [self animateLayer:_dimVeil.layer toOpacity:(dimmed ? (dark ? 0.58f : 0.36f) : 0.0f) duration:dur timing:timing];
+    [self animateLayer:_cornerGlowPrimary toOpacity:(dimmed ? 0.52f : 1.0f) duration:dur timing:timing];
+    [self animateLayer:_cornerGlowSecondary toOpacity:(dimmed ? 0.52f : 1.0f) duration:dur timing:timing];
+    [self animateLayer:_cornerGlowAccent toOpacity:(dimmed ? 0.52f : 1.0f) duration:dur timing:timing];
+    [self animateLayer:_controlsContainer.layer toOpacity:(dimmed ? 0.28f : 1.0f) duration:dur timing:timing];
+    [self animateLayer:_bottomStrip.layer toOpacity:(dimmed ? 0.22f : 1.0f) duration:dur timing:timing];
+    [self animateLayer:_statusStrip.layer toOpacity:(dimmed ? 0.45f : 1.0f) duration:dur timing:timing];
+    [self animateLayer:_titleLabel.layer toOpacity:(dimmed ? 0.78f : 1.0f) duration:dur timing:timing];
+    [self animateLayer:_artistLabel.layer toOpacity:(dimmed ? 0.58f : 1.0f) duration:dur timing:timing];
+
     if (self.onIdleDimChanged) {
         self.onIdleDimChanged(dimmed, dur);
     }
@@ -677,7 +687,7 @@ static double BTNowNum(id val) {
 }
 
 - (void)animateGradientLayer:(CAGradientLayer *)layer toColors:(NSArray *)toColors duration:(NSTimeInterval)dur animated:(BOOL)animated {
-    if (!animated || UIAccessibilityIsReduceMotionEnabled()) {
+    if (!animated) {
         [layer removeAnimationForKey:@"ambientColors"];
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -685,14 +695,17 @@ static double BTNowNum(id val) {
         [CATransaction commit];
         return;
     }
-    NSArray *fromColors = layer.presentationLayer ? layer.presentationLayer.colors : layer.colors;
+    NSArray *fromColors = layer.presentationLayer ? ((CAGradientLayer *)layer.presentationLayer).colors : layer.colors;
     [layer removeAnimationForKey:@"ambientColors"];
     CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"colors"];
     anim.fromValue = fromColors ?: toColors;
     anim.toValue = toColors;
     anim.duration = dur;
     anim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     layer.colors = toColors;
+    [CATransaction commit];
     [layer addAnimation:anim forKey:@"ambientColors"];
 }
 
@@ -1273,6 +1286,8 @@ static double BTNowNum(id val) {
 }
 
 - (void)setOffloadPending:(BOOL)pending message:(nullable NSString *)message {
+    [_offloadTimeoutTimer invalidate];
+    _offloadTimeoutTimer = nil;
     _offloadPending = pending;
     _offloadButton.enabled = !pending;
     if (pending) {
@@ -1280,6 +1295,13 @@ static double BTNowNum(id val) {
         [_bufferingSpinner startAnimating];
         _statusLabel.text = message.length ? message : @"Đang lấy luồng sang iPhone…";
         _statusLabel.textColor = [BTTheme systemTintColor];
+        __weak typeof(self) weakSelf = self;
+        _offloadTimeoutTimer = [NSTimer scheduledTimerWithTimeInterval:18.0 repeats:NO block:^(NSTimer *timer) {
+            (void)timer;
+            BTNowPlayingView *strong = weakSelf;
+            if (!strong || !strong->_offloadPending) return;
+            [strong setOffloadPending:NO message:@"Hết thời gian chờ lấy luồng — thử lại hoặc dán link YouTube trên PC."];
+        }];
     } else {
         [_bufferingSpinner stopAnimating];
         if (message.length) {

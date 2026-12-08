@@ -421,6 +421,9 @@ static NSString *BTPlayerStr(id value, NSString *fallback) {
         BTDirectMediaPlayer *strong = weakSelf;
         if (!strong) return;
         strong->_positionSeconds = seconds;
+        if (!strong->_confirmed) {
+            strong->_baselinePosSeconds = seconds;
+        }
         [strong refreshThreadSafeSnapshotAndNotifyUI];
         [strong emitPeriodicTelemetryIfNeeded:YES];
     }];

@@ -147,7 +147,11 @@ public sealed class HostRuntime : IDisposable
 
         Spotify = new SpotifyProvider(spotifyTokens ?? new LocalSpotifyTokenStore(defaultTokenPath), httpHandler, config.SpotifyClientId);
         var youtube = new YouTubeProvider(httpHandler);
-        var prober = urlProber ?? (httpHandler != null ? new HttpMediaUrlProber(httpHandler) : null);
+        IMediaUrlProber? prober = urlProber;
+        if (prober is null && (httpHandler != null || !string.Equals(config.Transport, "localhost", StringComparison.OrdinalIgnoreCase)))
+        {
+            prober = new HttpMediaUrlProber(httpHandler);
+        }
         StreamResolver = new YtDlpStreamResolver(appDataRoot);
         Router = new MediaRouter(new DirectMediaProvider(prober), youtube, prober, config.DeviceHasInternet, config.AllowExperimentalYouTubeEmbed, StreamResolver)
         {
@@ -1512,11 +1516,26 @@ public sealed class HostRuntime : IDisposable
                 try
                 {
                     var result = await OffloadCurrentWindowsMediaAsync(requestedUrl, seekOverride, ct).ConfigureAwait(false);
+                    if (result.Stage == HandoffStage.Failed)
+                    {
+                        string failMsg = result.Error ?? "Không thể chuyển luồng video sang iPhone.";
+                        Log?.Invoke($"[Offload] Failed: {failMsg}");
+                        if (conn != null)
+                        {
+                            var errBody = global::BackThread.Transport.WireJson.Object(("error", failMsg));
+                            if (!string.IsNullOrEmpty(m.Id))
+                                await conn.SendAsync(f.Channel, Message.Create("error", errBody, replyTo: m.Id), ct);
+                            else
+                                await conn.SendAsync(LogicalChannel.Control, Message.Create("error", errBody), ct);
+                        }
+                        return;
+                    }
                     if (conn != null && !string.IsNullOrEmpty(m.Id))
                         await conn.SendAsync(f.Channel, Message.Create("ok", result, replyTo: m.Id), ct);
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
+                    Log?.Invoke($"[Offload] Error: {ex.Message}");
                     if (conn != null)
                     {
                         try
@@ -1919,18 +1938,20 @@ public sealed class HostRuntime : IDisposable
             ? cleanTitle
             : $"{cleanTitle} {snap.Artist.Trim()}";
 
+        Log?.Invoke($"[Offload] Searching stream for \"{cleanTitle}\" (pos={seekOverrideSeconds ?? snap.PositionSeconds:0.0}s)...");
         var resolved = await StreamResolver.SearchAndResolveAsync(query, config.DefaultQualityCap, ct).ConfigureAwait(false);
         if (resolved is null)
             throw new InvalidOperationException($"Không tìm được luồng video trực tiếp cho \"{cleanTitle}\". Hãy dán link YouTube trong mục Media & PiP.");
 
         double startSeconds = Math.Max(0, seekOverrideSeconds ?? snap.PositionSeconds);
+        Log?.Invoke($"[Offload] Resolved {(resolved.IsHls ? "HLS" : "MP4")} stream ({resolved.MimeType}) for \"{cleanTitle}\".");
         return await SubmitMediaAsync(new MediaSubmissionRequest(
             Url: resolved.StreamUrl.AbsoluteUri,
             Mode: PlaybackMode.DirectInternet,
             Title: cleanTitle,
             Artist: string.IsNullOrWhiteSpace(snap.Artist) ? resolved.Artist : snap.Artist,
             StartPositionSeconds: startSeconds,
-            AutoPauseWindowsOnConfirm: true), ct).ConfigureAwait(false);
+            MimeType: resolved.MimeType), ct).ConfigureAwait(false);
     }
 
     private async Task<object> SubmitMediaTaskAsync(MediaSubmissionRequest req, CancellationToken ct) => await SubmitMediaAsync(req, ct);

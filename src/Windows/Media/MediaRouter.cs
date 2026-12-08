@@ -216,7 +216,9 @@ public sealed class MediaRouter(
                 IsExperimentalEmbed: embedRequested);
         }
 
-        var directResult = await direct.EvaluateAsync(uri, DeviceHasInternet, ct);
+        var directResult = !string.IsNullOrWhiteSpace(request.MimeType)
+            ? direct.Inspect(uri, DeviceHasInternet, request.MimeType)
+            : await direct.EvaluateAsync(uri, DeviceHasInternet, ct);
         var effectiveCaps = directResult.Capabilities ?? new MediaCapabilities(directResult.Supported, false, true, false, false, false, false, false, false, directResult.Supported, directResult.Supported, true, false, directResult.Supported ? PlaybackMode.DirectInternet : PlaybackMode.LivePcm, directResult.Provider, directResult.Reason, []);
         PlaybackMode selected = request.Mode switch
         {

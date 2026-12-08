@@ -29,7 +29,7 @@ public interface IYouTubeStreamResolver
 public sealed class YtDlpStreamResolver : IYouTubeStreamResolver, IDisposable
 {
     private const string DownloadUrl = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
-    private static readonly TimeSpan ResolveTimeout = TimeSpan.FromSeconds(22);
+    private static readonly TimeSpan ResolveTimeout = TimeSpan.FromSeconds(12);
 
     private readonly string defaultInstallPath;
     private readonly SemaphoreSlim installLock = new(1, 1);
@@ -171,9 +171,9 @@ public sealed class YtDlpStreamResolver : IYouTubeStreamResolver, IDisposable
         string lower = (qualityCap ?? "auto").Trim().ToLowerInvariant();
         return lower switch
         {
-            "480p" => "231/230/best[ext=mp4][vcodec^=avc1][acodec!=none][height<=480]/best[vcodec!=none][acodec!=none]",
-            "720p" => "311/231/230/best[ext=mp4][vcodec^=avc1][acodec!=none][height<=720]/best[vcodec!=none][acodec!=none]",
-            _ => "312/311/231/230/best[ext=mp4][vcodec^=avc1][acodec!=none]/best[vcodec!=none][acodec!=none]"
+            "480p" => "231/230/best[protocol^=m3u8][vcodec^=avc1][height<=480]/best[ext=mp4][vcodec^=avc1][acodec!=none][height<=480]",
+            "720p" => "232/311/231/230/best[protocol^=m3u8][vcodec^=avc1][height<=720]/best[ext=mp4][vcodec^=avc1][acodec!=none][height<=720]",
+            _ => "270/312/232/311/231/230/best[protocol^=m3u8][vcodec^=avc1]/best[ext=mp4][vcodec^=avc1][acodec!=none]"
         };
     }
 
@@ -199,6 +199,7 @@ public sealed class YtDlpStreamResolver : IYouTubeStreamResolver, IDisposable
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
+        psi.Environment["PYTHONIOENCODING"] = "utf-8";
 
         psi.ArgumentList.Add("-4");
         psi.ArgumentList.Add("--no-playlist");

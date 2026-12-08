@@ -245,20 +245,25 @@
 }
 
 - (void)setStatusPillDimmed:(BOOL)dimmed duration:(NSTimeInterval)duration {
-    void (^changes)(void) = ^{
-        self->_floatingStatusPill.alpha = dimmed ? 0.28 : 1.0;
-    };
-    if (duration <= 0.0 || UIAccessibilityIsReduceMotionEnabled()) {
-        changes();
-    } else {
-        [UIView animateWithDuration:duration
-                              delay:0.0
-                            options:(dimmed ? UIViewAnimationOptionCurveEaseInOut : UIViewAnimationOptionCurveEaseOut)
-                                    | UIViewAnimationOptionBeginFromCurrentState
-                                    | UIViewAnimationOptionAllowUserInteraction
-                         animations:changes
-                         completion:nil];
+    float target = dimmed ? 0.28f : 1.0f;
+    CALayer *layer = _floatingStatusPill.layer;
+    if (duration <= 0.0) {
+        [layer removeAnimationForKey:@"btPillOpacity"];
+        layer.opacity = target;
+        return;
     }
+    float from = layer.presentationLayer ? ((CALayer *)layer.presentationLayer).opacity : layer.opacity;
+    CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    anim.fromValue = @(from);
+    anim.toValue = @(target);
+    anim.duration = duration;
+    anim.timingFunction = [CAMediaTimingFunction functionWithName:(dimmed ? kCAMediaTimingFunctionEaseInEaseOut : kCAMediaTimingFunctionEaseOut)];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.opacity = target;
+    [CATransaction commit];
+    [layer removeAnimationForKey:@"btPillOpacity"];
+    [layer addAnimation:anim forKey:@"btPillOpacity"];
 }
 
 - (void)updateVideoFullscreen:(BOOL)fullscreen ambient:(BOOL)ambient showCompact:(BOOL)showCompact {
@@ -682,7 +687,9 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 }
 
 - (void)updateVideoPresentation {
-    BOOL independentVideo = _directPlayer.independentActive && _directPlayer.hasVideoTrack;
+    NSString *stage = BTSafeStr(_latestPlayerSnapshot[@"stage"], @"idle");
+    BOOL startingVideo = [stage isEqualToString:@"connecting"] || [stage isEqualToString:@"buffering"] || [stage isEqualToString:@"ready"] || [stage isEqualToString:@"playing"];
+    BOOL independentVideo = (_directPlayer.independentActive || startingVideo) && _directPlayer.hasVideoTrack;
     BOOL showCompact = (independentVideo && !_embedController);
     [_mediaVC updateVideoFullscreen:_fullscreenVideo ambient:_ambientDimmed showCompact:showCompact];
     [self.view bringSubviewToFront:_notificationOverlay];

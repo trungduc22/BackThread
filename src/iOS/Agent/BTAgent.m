@@ -366,7 +366,7 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
 - (BOOL)send:(NSString *)type body:(NSDictionary *)body reply:(id)reply channel:(uint16_t)channel peer:(BTPeerLink *)peer {
     NSMutableDictionary *m = [@{@"type": type, @"body": body ?: @{}} mutableCopy];
     if ([reply isKindOfClass:NSString.class]) m[@"replyTo"] = reply;
-    if ([type isEqual:@"media.command"] || [type isEqual:@"action.invoke"] || [type isEqual:@"deck.invoke"] || [type isEqual:@"deck.profile.set"] || [type isEqual:@"deck.snapshot.get"] || [type isEqual:@"job.cancel"] || [type isEqual:@"audio.output.set"] || [type isEqual:@"audio.volume.set"] || [type isEqual:@"audio.control.get"])
+    if ([type isEqual:@"media.command"] || [type isEqual:@"media.offload.request"] || [type isEqual:@"action.invoke"] || [type isEqual:@"deck.invoke"] || [type isEqual:@"deck.profile.set"] || [type isEqual:@"deck.snapshot.get"] || [type isEqual:@"job.cancel"] || [type isEqual:@"audio.output.set"] || [type isEqual:@"audio.volume.set"] || [type isEqual:@"audio.control.get"])
         m[@"id"] = [[[NSUUID UUID] UUIDString] lowercaseString];
     NSData *data = [NSJSONSerialization dataWithJSONObject:m options:0 error:nil];
     return data && data.length <= ([type isEqualToString:@"sensor.pod.frame"] ? 256u : 65536u)

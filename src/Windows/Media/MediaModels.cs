@@ -139,7 +139,8 @@ public sealed record MediaSubmissionRequest(
     string? QualityCap = null,
     bool? KeepScreenAwake = null,
     bool AutoPauseWindowsOnConfirm = true,
-    double StartPositionSeconds = 0);
+    double StartPositionSeconds = 0,
+    string? MimeType = null);
 
 public sealed record MediaSessionState(
     string SessionId,
