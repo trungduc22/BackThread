@@ -167,7 +167,20 @@ public sealed partial class MediaPipPage : Page
         string trimmed = raw.Split('!').FirstOrDefault() ?? raw;
         if (trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             trimmed = trimmed[..^4];
-        return trimmed;
+        string[] known = ["Thorium", "Spotify", "Chrome", "Edge", "Firefox", "Brave", "Vivaldi", "Opera", "CocCoc", "Arc", "Zen", "VLC", "PotPlayer", "mpv"];
+        foreach (string app in known)
+        {
+            if (trimmed.Contains(app, StringComparison.OrdinalIgnoreCase))
+                return app;
+        }
+        int dotIdx = trimmed.IndexOf('.');
+        if (dotIdx > 0 && dotIdx < trimmed.Length - 1)
+        {
+            string prefix = trimmed[..dotIdx];
+            if (prefix.All(char.IsLetter))
+                return prefix;
+        }
+        return "Windows Media";
     }
 
     private void ShowStatus(InfoBarSeverity severity, string title, string message)

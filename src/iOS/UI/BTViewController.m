@@ -197,7 +197,7 @@
     _floatingStatusPill.layer.cornerRadius = 14.0;
     _floatingStatusPill.clipsToBounds = YES;
     _floatingStatusPill.translatesAutoresizingMaskIntoConstraints = NO;
-    UIView *pillBlur = [BTTheme nativeBlurBackgroundWithCornerRadius:14.0 darker:NO];
+    UIView *pillBlur = [BTTheme nativeBlurBackgroundWithCornerRadius:14.0 darker:YES];
     pillBlur.translatesAutoresizingMaskIntoConstraints = NO;
     [_floatingStatusPill addSubview:pillBlur];
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(statusPillTapped)];
@@ -209,8 +209,8 @@
     _statusDot.layer.cornerRadius = 3.5;
     _statusDot.translatesAutoresizingMaskIntoConstraints = NO;
 
-    _connectionLabel = [BTTheme labelWithSize:11.5 weight:UIFontWeightMedium color:[BTTheme textSecondary]];
-    _connectionLabel.text = @"Waiting for USB or Wi-Fi host";
+    _connectionLabel = [BTTheme labelWithSize:11.5 weight:UIFontWeightMedium color:[UIColor colorWithWhite:1.0 alpha:0.90]];
+    _connectionLabel.text = @"Chờ kết nối";
     _connectionLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_floatingStatusPill addSubview:_statusDot];
     [_floatingStatusPill addSubview:_connectionLabel];
@@ -245,7 +245,7 @@
 }
 
 - (void)setStatusPillDimmed:(BOOL)dimmed duration:(NSTimeInterval)duration {
-    float target = dimmed ? 0.28f : 1.0f;
+    float target = dimmed ? 0.65f : 1.0f;
     CALayer *layer = _floatingStatusPill.layer;
     if (duration <= 0.0) {
         [layer removeAnimationForKey:@"btPillOpacity"];
@@ -626,7 +626,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 }
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
-    return UIStatusBarStyleDefault;
+    return (self.selectedIndex == BTTabMedia) ? UIStatusBarStyleLightContent : UIStatusBarStyleDefault;
 }
 
 - (BOOL)prefersStatusBarHidden {
@@ -872,14 +872,14 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         if (connected) {
             BOOL isWifi = [route isEqualToString:@"Wi-Fi"] || [state containsString:@"Wi-Fi"];
             _mediaVC.statusDot.backgroundColor = BTSubtleConnectedDotColor();
-            _connectionText = isWifi ? (state.length ? state : @"Connected via Wi-Fi") : @"Connected via USB";
+            _connectionText = isWifi ? @"Wi-Fi" : @"USB";
             [self reportPhoneHealth];
         } else if (_directPlayer.independentActive || _embedController != nil) {
             _mediaVC.statusDot.backgroundColor = BTSubtleConnectedDotColor();
-            _connectionText = @"Wi-Fi Independent · Host Away";
+            _connectionText = @"Độc lập · Wi-Fi";
         } else {
             _mediaVC.statusDot.backgroundColor = [[BTTheme accentAmber] colorWithAlphaComponent:0.85];
-            _connectionText = state.length ? state : @"Waiting for USB or Wi-Fi host";
+            _connectionText = @"Chờ kết nối";
         }
         _mediaVC.connectionLabel.text = _connectionText;
         [_settingsVC updateConnectionText:_connectionText connected:connected];

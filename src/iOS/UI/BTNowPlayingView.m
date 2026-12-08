@@ -7,36 +7,24 @@
 #import <QuartzCore/QuartzCore.h>
 
 static BOOL BTIsDarkTrait(UIView * _Nullable view) {
-    if (@available(iOS 13.0, *)) {
-        UITraitCollection *tc = view ? view.traitCollection : [UITraitCollection currentTraitCollection];
-        return tc.userInterfaceStyle == UIUserInterfaceStyleDark;
-    }
-    return NO;
+    (void)view;
+    /* Now Playing stage always uses a rich dark obsidian backdrop so the 3 corner colors stay crisp and separated */
+    return YES;
 }
 
 static NSArray<UIColor *> *BTDefaultAmbientColors(BOOL darkMode) {
-    if (darkMode) {
-        return @[
-            [UIColor colorWithRed:0.19 green:0.32 blue:0.64 alpha:1.0],
-            [UIColor colorWithRed:0.12 green:0.50 blue:0.54 alpha:1.0],
-            [UIColor colorWithRed:0.42 green:0.24 blue:0.58 alpha:1.0]
-        ];
-    }
+    (void)darkMode;
     return @[
-        [UIColor colorWithRed:0.54 green:0.74 blue:0.98 alpha:1.0],
-        [UIColor colorWithRed:0.56 green:0.86 blue:0.84 alpha:1.0],
-        [UIColor colorWithRed:0.88 green:0.72 blue:0.96 alpha:1.0]
+        [UIColor colorWithRed:0.16 green:0.42 blue:0.96 alpha:1.0],
+        [UIColor colorWithRed:0.08 green:0.74 blue:0.68 alpha:1.0],
+        [UIColor colorWithRed:0.68 green:0.24 blue:0.92 alpha:1.0]
     ];
 }
 
 static UIColor *BTTuneCornerGlowColor(CGFloat h, CGFloat s, CGFloat v, BOOL darkMode) {
-    if (darkMode) {
-        CGFloat outS = fmax(0.45, fmin(0.74, s > 0.08 ? s * 1.15 : 0.45));
-        CGFloat outV = fmax(0.52, fmin(0.82, v * 0.92 + 0.16));
-        return [UIColor colorWithHue:h saturation:outS brightness:outV alpha:1.0];
-    }
-    CGFloat outS = fmax(0.26, fmin(0.46, s > 0.08 ? s * 0.72 : 0.28));
-    CGFloat outV = fmax(0.88, fmin(0.98, 0.88 + v * 0.10));
+    (void)darkMode;
+    CGFloat outS = fmax(0.60, fmin(0.86, s > 0.08 ? s * 1.25 : 0.62));
+    CGFloat outV = fmax(0.60, fmin(0.88, v * 0.86 + 0.22));
     return [UIColor colorWithHue:h saturation:outS brightness:outV alpha:1.0];
 }
 
@@ -96,7 +84,7 @@ static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image, BOOL darkM
             for (int prev = 0; prev < slot; prev++) {
                 if (picked[prev] < 0) continue;
                 int diff = abs(k - picked[prev]);
-                if (MIN(diff, BTBuckets - diff) < 2) {
+                if (MIN(diff, BTBuckets - diff) < 3) {
                     tooClose = YES;
                     break;
                 }
@@ -118,8 +106,8 @@ static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image, BOOL darkM
         if (![avg getHue:&h saturation:&s brightness:&v alpha:&a]) return BTDefaultAmbientColors(darkMode);
         return @[
             BTTuneCornerGlowColor(h, s, v, darkMode),
-            BTTuneCornerGlowColor(fmod(h + 0.10, 1.0), MAX(0.30, s * 0.9), v, darkMode),
-            BTTuneCornerGlowColor(fmod(h + 0.88, 1.0), MAX(0.30, s * 0.85), v, darkMode)
+            BTTuneCornerGlowColor(fmod(h + 0.18, 1.0), MAX(0.45, s), v, darkMode),
+            BTTuneCornerGlowColor(fmod(h + 0.82, 1.0), MAX(0.45, s), v, darkMode)
         ];
     }
 
@@ -132,9 +120,9 @@ static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image, BOOL darkM
             CGFloat a = 1.0;
             [raw getHue:&hues[slot] saturation:&sats[slot] brightness:&vals[slot] alpha:&a];
         } else {
-            CGFloat shift = (slot == 1) ? 0.10 : 0.88;
+            CGFloat shift = (slot == 1) ? 0.18 : 0.82;
             hues[slot] = fmod(hues[0] + shift, 1.0);
-            sats[slot] = MAX(0.32, sats[0] * 0.90);
+            sats[slot] = MAX(0.48, sats[0]);
             vals[slot] = vals[0];
         }
     }
@@ -323,9 +311,9 @@ static double BTNowNum(id val) {
         _ambientBaseLayer.backgroundColor = [self baseAmbientCGColorForDark:BTIsDarkTrait(self)];
         [self.layer insertSublayer:_ambientBaseLayer atIndex:0];
 
-        _cornerGlowPrimary = [self makeCornerGlowLayerWithStart:CGPointMake(0.04, 0.04) end:CGPointMake(0.92, 0.88) locations:@[@0.0, @0.46, @1.0]];
-        _cornerGlowSecondary = [self makeCornerGlowLayerWithStart:CGPointMake(0.96, 0.10) end:CGPointMake(0.12, 0.94) locations:@[@0.0, @0.46, @1.0]];
-        _cornerGlowAccent = [self makeCornerGlowLayerWithStart:CGPointMake(0.32, 0.98) end:CGPointMake(0.96, 0.14) locations:@[@0.0, @0.50, @1.0]];
+        _cornerGlowPrimary = [self makeCornerGlowLayerWithStart:CGPointMake(0.00, 0.00) end:CGPointMake(0.72, 0.68) locations:@[@0.0, @0.44, @1.0]];
+        _cornerGlowSecondary = [self makeCornerGlowLayerWithStart:CGPointMake(1.00, 0.04) end:CGPointMake(0.28, 0.72) locations:@[@0.0, @0.44, @1.0]];
+        _cornerGlowAccent = [self makeCornerGlowLayerWithStart:CGPointMake(0.24, 1.00) end:CGPointMake(0.82, 0.32) locations:@[@0.0, @0.46, @1.0]];
         [self.layer insertSublayer:_cornerGlowPrimary above:_ambientBaseLayer];
         [self.layer insertSublayer:_cornerGlowSecondary above:_cornerGlowPrimary];
         [self.layer insertSublayer:_cornerGlowAccent above:_cornerGlowSecondary];
@@ -348,12 +336,12 @@ static double BTNowNum(id val) {
 
         _clockLabel = [UILabel new];
         _clockLabel.font = [UIFont monospacedDigitSystemFontOfSize:16.5 weight:UIFontWeightSemibold];
-        _clockLabel.textColor = [BTTheme textPrimary];
+        _clockLabel.textColor = [UIColor whiteColor];
         [_statusStrip addSubview:_clockLabel];
 
         _wifiIndicator = [UILabel new];
         _wifiIndicator.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
-        _wifiIndicator.textColor = [BTTheme textSecondary];
+        _wifiIndicator.textColor = [UIColor colorWithWhite:1.0 alpha:0.74];
         _wifiIndicator.text = @"";
         [_statusStrip addSubview:_wifiIndicator];
 
@@ -370,7 +358,7 @@ static double BTNowNum(id val) {
 
         _batteryPercentLabel = [UILabel new];
         _batteryPercentLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightMedium];
-        _batteryPercentLabel.textColor = [BTTheme textSecondary];
+        _batteryPercentLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.74];
         [_statusStrip addSubview:_batteryPercentLabel];
 
         UIDevice.currentDevice.batteryMonitoringEnabled = YES;
@@ -379,16 +367,16 @@ static double BTNowNum(id val) {
         _artShadowContainer = [UIView new];
         _artShadowContainer.backgroundColor = [UIColor clearColor];
         _artShadowContainer.layer.shadowColor = [UIColor blackColor].CGColor;
-        _artShadowContainer.layer.shadowOpacity = 0.24f;
-        _artShadowContainer.layer.shadowRadius = 16.0;
-        _artShadowContainer.layer.shadowOffset = CGSizeMake(0.0, 8.0);
+        _artShadowContainer.layer.shadowOpacity = 0.36f;
+        _artShadowContainer.layer.shadowRadius = 18.0;
+        _artShadowContainer.layer.shadowOffset = CGSizeMake(0.0, 10.0);
         [self addSubview:_artShadowContainer];
 
         _videoSlotView = [UIView new];
-        _videoSlotView.backgroundColor = [BTTheme surfaceColor];
+        _videoSlotView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
         _videoSlotView.layer.cornerRadius = 12.0;
         _videoSlotView.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale;
-        _videoSlotView.layer.borderColor = [BTTheme hairlineColor].CGColor;
+        _videoSlotView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
         _videoSlotView.clipsToBounds = YES;
         [_artShadowContainer addSubview:_videoSlotView];
 
@@ -400,22 +388,22 @@ static double BTNowNum(id val) {
         [_videoSlotView addSubview:_artworkView];
 
         _placeholderGlyph = [[UIImageView alloc] initWithImage:[BTTheme glyphNamed:@"music" size:44.0]];
-        _placeholderGlyph.tintColor = [BTTheme textMuted];
+        _placeholderGlyph.tintColor = [UIColor colorWithWhite:1.0 alpha:0.45];
         _placeholderGlyph.contentMode = UIViewContentModeCenter;
         [_videoSlotView addSubview:_placeholderGlyph];
 
-        /* Typography: clean Apple-native hierarchy, zero promotional labels */
+        /* Typography: crisp light-on-dark Apple Music-grade hierarchy */
         _titleLabel = [UILabel new];
-        _titleLabel.font = [BTTheme dynamicFontForTextStyle:UIFontTextStyleTitle2 weight:UIFontWeightBold maxPointSize:26.0];
-        _titleLabel.textColor = [BTTheme textPrimary];
+        _titleLabel.font = [BTTheme dynamicFontForTextStyle:UIFontTextStyleTitle2 weight:UIFontWeightBold maxPointSize:25.0];
+        _titleLabel.textColor = [UIColor whiteColor];
         _titleLabel.numberOfLines = 2;
         _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _titleLabel.text = @"Not Connected";
         [self addSubview:_titleLabel];
 
         _artistLabel = [UILabel new];
-        _artistLabel.font = [BTTheme dynamicFontForTextStyle:UIFontTextStyleBody weight:UIFontWeightRegular maxPointSize:18.0];
-        _artistLabel.textColor = [BTTheme textSecondary];
+        _artistLabel.font = [BTTheme dynamicFontForTextStyle:UIFontTextStyleBody weight:UIFontWeightRegular maxPointSize:17.0];
+        _artistLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.78];
         _artistLabel.numberOfLines = 2;
         _artistLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _artistLabel.text = @"Connect over USB or pair over Wi-Fi in Settings.";
@@ -423,7 +411,7 @@ static double BTNowNum(id val) {
 
         _statusLabel = [UILabel new];
         _statusLabel.font = [BTTheme dynamicFontForTextStyle:UIFontTextStyleFootnote weight:UIFontWeightMedium maxPointSize:14.0];
-        _statusLabel.textColor = [BTTheme textMuted];
+        _statusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.60];
         _statusLabel.numberOfLines = 1;
         _statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _statusLabel.text = @"";
@@ -431,10 +419,11 @@ static double BTNowNum(id val) {
 
         if (@available(iOS 13.0, *)) {
             _bufferingSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+            _bufferingSpinner.color = [UIColor whiteColor];
         } else {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-            _bufferingSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+            _bufferingSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhite];
 #pragma clang diagnostic pop
         }
         _bufferingSpinner.hidesWhenStopped = YES;
@@ -451,8 +440,8 @@ static double BTNowNum(id val) {
 
         _seekSlider = [UISlider new];
         _seekSlider.enabled = NO;
-        _seekSlider.minimumTrackTintColor = [BTTheme systemTintColor];
-        _seekSlider.maximumTrackTintColor = [BTTheme pillColor];
+        _seekSlider.minimumTrackTintColor = [UIColor whiteColor];
+        _seekSlider.maximumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.24];
         [_seekSlider setThumbImage:[self smallThumbImage] forState:UIControlStateNormal];
         [_seekSlider addTarget:self action:@selector(commitSeek)
               forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
@@ -460,28 +449,28 @@ static double BTNowNum(id val) {
 
         _elapsedLabel = [UILabel new];
         _elapsedLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightMedium];
-        _elapsedLabel.textColor = [BTTheme textSecondary];
+        _elapsedLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
         _elapsedLabel.text = @"0:00";
         [_controlsContainer addSubview:_elapsedLabel];
 
         _durationLabel = [UILabel new];
         _durationLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightMedium];
-        _durationLabel.textColor = [BTTheme textSecondary];
+        _durationLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
         _durationLabel.textAlignment = NSTextAlignmentRight;
         _durationLabel.text = @"0:00";
         [_controlsContainer addSubview:_durationLabel];
 
         _prevButton = [UIButton buttonWithType:UIButtonTypeSystem];
         [_prevButton setImage:[BTTheme glyphNamed:@"previous" size:24.0] forState:UIControlStateNormal];
-        _prevButton.tintColor = [BTTheme textPrimary];
+        _prevButton.tintColor = [UIColor whiteColor];
         _prevButton.accessibilityLabel = @"Previous track";
         [_prevButton addTarget:self action:@selector(prevTapped) forControlEvents:UIControlEventTouchUpInside];
         [_controlsContainer addSubview:_prevButton];
 
         _playButton = [UIButton buttonWithType:UIButtonTypeSystem];
         [_playButton setImage:[BTTheme glyphNamed:@"play" size:28.0] forState:UIControlStateNormal];
-        _playButton.tintColor = [BTTheme textPrimary];
-        _playButton.backgroundColor = [BTTheme pillColor];
+        _playButton.tintColor = [UIColor whiteColor];
+        _playButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
         _playButton.layer.cornerRadius = 28.0;
         _playButton.accessibilityLabel = @"Play";
         [_playButton addTarget:self action:@selector(playTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -489,7 +478,7 @@ static double BTNowNum(id val) {
 
         _nextButton = [UIButton buttonWithType:UIButtonTypeSystem];
         [_nextButton setImage:[BTTheme glyphNamed:@"next" size:24.0] forState:UIControlStateNormal];
-        _nextButton.tintColor = [BTTheme textPrimary];
+        _nextButton.tintColor = [UIColor whiteColor];
         _nextButton.accessibilityLabel = @"Next track";
         [_nextButton addTarget:self action:@selector(nextTapped) forControlEvents:UIControlEventTouchUpInside];
         [_controlsContainer addSubview:_nextButton];
@@ -511,7 +500,7 @@ static double BTNowNum(id val) {
         [self addSubview:_bottomStrip];
 
         _volMinIcon = [[UIImageView alloc] initWithImage:BTSpeakerGlyphImage(NO, CGSizeMake(16.0, 16.0))];
-        _volMinIcon.tintColor = [BTTheme textSecondary];
+        _volMinIcon.tintColor = [UIColor colorWithWhite:1.0 alpha:0.75];
         _volMinIcon.contentMode = UIViewContentModeCenter;
         [_bottomStrip addSubview:_volMinIcon];
 
@@ -519,8 +508,8 @@ static double BTNowNum(id val) {
         _volumeSlider.minimumValue = 0.0f;
         _volumeSlider.maximumValue = 1.0f;
         _volumeSlider.value = 1.0f;
-        _volumeSlider.minimumTrackTintColor = [BTTheme textPrimary];
-        _volumeSlider.maximumTrackTintColor = [BTTheme pillColor];
+        _volumeSlider.minimumTrackTintColor = [UIColor whiteColor];
+        _volumeSlider.maximumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.24];
         [_volumeSlider setThumbImage:[self smallThumbImage] forState:UIControlStateNormal];
         [_volumeSlider addTarget:self action:@selector(volumeSliderChanged) forControlEvents:UIControlEventValueChanged];
         [_volumeSlider addTarget:self action:@selector(volumeSliderTouchDown) forControlEvents:UIControlEventTouchDown];
@@ -528,12 +517,12 @@ static double BTNowNum(id val) {
         [_bottomStrip addSubview:_volumeSlider];
 
         _volMaxIcon = [[UIImageView alloc] initWithImage:BTSpeakerGlyphImage(YES, CGSizeMake(18.0, 18.0))];
-        _volMaxIcon.tintColor = [BTTheme textSecondary];
+        _volMaxIcon.tintColor = [UIColor colorWithWhite:1.0 alpha:0.75];
         _volMaxIcon.contentMode = UIViewContentModeCenter;
         [_bottomStrip addSubview:_volMaxIcon];
 
         _routePicker = [[AVRoutePickerView alloc] initWithFrame:CGRectZero];
-        _routePicker.tintColor = [BTTheme textSecondary];
+        _routePicker.tintColor = [UIColor colorWithWhite:1.0 alpha:0.80];
         _routePicker.activeTintColor = [BTTheme systemTintColor];
         [_bottomStrip addSubview:_routePicker];
 
@@ -542,6 +531,8 @@ static double BTNowNum(id val) {
         [_bottomStrip addSubview:_videoFocusButton];
 
         _returnButton = [BTTheme pillButtonWithTitle:@"Return to PC" target:self action:@selector(returnToWindows)];
+        _returnButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+        [_returnButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         _returnButton.hidden = YES;
         [_bottomStrip addSubview:_returnButton];
 
@@ -646,17 +637,17 @@ static double BTNowNum(id val) {
 
     NSTimeInterval dur = dimmed ? 4.5 : 1.0;
     CAMediaTimingFunctionName timing = dimmed ? kCAMediaTimingFunctionEaseInEaseOut : kCAMediaTimingFunctionEaseOut;
-    BOOL dark = BTIsDarkTrait(self);
 
-    [self animateLayer:_dimVeil.layer toOpacity:(dimmed ? (dark ? 0.58f : 0.36f) : 0.0f) duration:dur timing:timing];
-    [self animateLayer:_cornerGlowPrimary toOpacity:(dimmed ? 0.52f : 1.0f) duration:dur timing:timing];
-    [self animateLayer:_cornerGlowSecondary toOpacity:(dimmed ? 0.52f : 1.0f) duration:dur timing:timing];
-    [self animateLayer:_cornerGlowAccent toOpacity:(dimmed ? 0.52f : 1.0f) duration:dur timing:timing];
-    [self animateLayer:_controlsContainer.layer toOpacity:(dimmed ? 0.28f : 1.0f) duration:dur timing:timing];
-    [self animateLayer:_bottomStrip.layer toOpacity:(dimmed ? 0.22f : 1.0f) duration:dur timing:timing];
-    [self animateLayer:_statusStrip.layer toOpacity:(dimmed ? 0.45f : 1.0f) duration:dur timing:timing];
-    [self animateLayer:_titleLabel.layer toOpacity:(dimmed ? 0.78f : 1.0f) duration:dur timing:timing];
-    [self animateLayer:_artistLabel.layer toOpacity:(dimmed ? 0.58f : 1.0f) duration:dur timing:timing];
+    [self animateLayer:_dimVeil.layer toOpacity:(dimmed ? 0.48f : 0.0f) duration:dur timing:timing];
+    [self animateLayer:_cornerGlowPrimary toOpacity:(dimmed ? 0.68f : 1.0f) duration:dur timing:timing];
+    [self animateLayer:_cornerGlowSecondary toOpacity:(dimmed ? 0.68f : 1.0f) duration:dur timing:timing];
+    [self animateLayer:_cornerGlowAccent toOpacity:(dimmed ? 0.68f : 1.0f) duration:dur timing:timing];
+    /* Keep interactive buttons, sliders, and title crystal-clear even while stage dims */
+    [self animateLayer:_controlsContainer.layer toOpacity:1.0f duration:dur timing:timing];
+    [self animateLayer:_bottomStrip.layer toOpacity:1.0f duration:dur timing:timing];
+    [self animateLayer:_titleLabel.layer toOpacity:1.0f duration:dur timing:timing];
+    [self animateLayer:_artistLabel.layer toOpacity:(dimmed ? 0.88f : 1.0f) duration:dur timing:timing];
+    [self animateLayer:_statusStrip.layer toOpacity:(dimmed ? 0.65f : 1.0f) duration:dur timing:timing];
 
     if (self.onIdleDimChanged) {
         self.onIdleDimChanged(dimmed, dur);
@@ -673,9 +664,8 @@ static double BTNowNum(id val) {
 }
 
 - (CGColorRef)baseAmbientCGColorForDark:(BOOL)darkMode {
-    return (darkMode
-        ? [UIColor colorWithRed:0.04 green:0.05 blue:0.08 alpha:1.0]
-        : [UIColor colorWithRed:0.955 green:0.962 blue:0.978 alpha:1.0]).CGColor;
+    (void)darkMode;
+    return [UIColor colorWithRed:0.045 green:0.055 blue:0.085 alpha:1.0].CGColor;
 }
 
 - (NSArray *)cornerColorsForColor:(UIColor *)color alphas:(const CGFloat[3])alphas {
@@ -734,7 +724,7 @@ static double BTNowNum(id val) {
     float level = UIDevice.currentDevice.batteryLevel;
     UIDeviceBatteryState st = UIDevice.currentDevice.batteryState;
     BOOL charging = (st == UIDeviceBatteryStateCharging || st == UIDeviceBatteryStateFull);
-    _batteryIconView.image = BTBatteryGlyphImage(level, charging, [BTTheme textPrimary]);
+    _batteryIconView.image = BTBatteryGlyphImage(level, charging, [UIColor whiteColor]);
     _batteryPercentLabel.text = (level >= 0.0f) ? [NSString stringWithFormat:@"%d%%", (int)lroundf(level * 100.0f)] : @"";
     [self setNeedsLayout];
 }
@@ -749,9 +739,9 @@ static double BTNowNum(id val) {
     if (_currentAmbientColors && [_currentAmbientColors isEqualToArray:colors]) return;
     _currentAmbientColors = [colors copy];
 
-    const CGFloat a1[3] = { darkMode ? 0.64 : 0.38, darkMode ? 0.24 : 0.14, 0.0 };
-    const CGFloat a2[3] = { darkMode ? 0.54 : 0.32, darkMode ? 0.20 : 0.11, 0.0 };
-    const CGFloat a3[3] = { darkMode ? 0.48 : 0.28, darkMode ? 0.18 : 0.10, 0.0 };
+    const CGFloat a1[3] = { 0.84, 0.34, 0.0 };
+    const CGFloat a2[3] = { 0.76, 0.28, 0.0 };
+    const CGFloat a3[3] = { 0.70, 0.24, 0.0 };
 
     _ambientBaseLayer.backgroundColor = [self baseAmbientCGColorForDark:darkMode];
     [self animateGradientLayer:_cornerGlowPrimary toColors:[self cornerColorsForColor:colors[0] alphas:a1] duration:1.25 animated:animated];
@@ -776,7 +766,7 @@ static double BTNowNum(id val) {
 - (UIImage *)smallThumbImage {
     CGSize sz = CGSizeMake(12.0, 12.0);
     UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:sz];
-    UIColor *fill = [BTTheme textPrimary];
+    UIColor *fill = [UIColor whiteColor];
     return [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         [fill setFill];
         CGContextFillEllipseInRect(ctx.CGContext, CGRectMake(1.0, 1.0, 10.0, 10.0));
@@ -875,9 +865,9 @@ static double BTNowNum(id val) {
     CGFloat contentH = MAX(120.0, usableH - stripH - 10.0);
 
     if (landscape) {
-        /* Generous landscape video/artwork thumbnail with balanced controls on right */
-        CGFloat artSide = floor(MIN(contentH * 0.94, usableW * 0.40));
-        artSide = MAX(140.0, MIN(artSide, 286.0));
+        /* Clean medium landscape thumbnail leaving generous room for controls & glow */
+        CGFloat artSide = floor(MIN(contentH * 0.78, usableW * 0.33));
+        artSide = MAX(124.0, MIN(artSide, 224.0));
         CGFloat artY = topY + floor((contentH - artSide) * 0.5);
         _artShadowContainer.frame = CGRectMake(padX, artY, artSide, artSide);
 
@@ -910,7 +900,7 @@ static double BTNowNum(id val) {
         CGFloat ctrlY = MIN(maxCtrlY, MAX(curY, topY + contentH - ctrlH));
         _controlsContainer.frame = CGRectMake(rightX, ctrlY, rightW, ctrlH);
     } else {
-        /* Measure text heights first so portrait thumbnail stays as large as possible without pushing controls into TabBar */
+        /* Measure text heights first so portrait thumbnail fits cleanly with balanced proportions */
         CGSize titleSz = [_titleLabel sizeThatFits:CGSizeMake(usableW, 56.0)];
         CGFloat titleH = MIN(56.0, MAX(26.0, ceil(titleSz.height)));
         CGSize artistSz = [_artistLabel sizeThatFits:CGSizeMake(usableW, 42.0)];
@@ -920,10 +910,10 @@ static double BTNowNum(id val) {
         CGFloat ctrlH = 104.0;
         CGFloat lowerReserved = _isDisconnected ? (54.0 + textBlockH) : (ctrlH + 16.0 + textBlockH);
         CGFloat maxArtH = contentH - lowerReserved - 16.0;
-        CGFloat maxArtW = usableW - 8.0;
-        CGFloat artSide = floor(MAX(116.0, MIN(MIN(maxArtW, maxArtH), 312.0)));
+        CGFloat maxArtW = usableW - 48.0;
+        CGFloat artSide = floor(MAX(116.0, MIN(MIN(maxArtW, maxArtH), 240.0)));
         CGFloat artX = floor((w - artSide) * 0.5);
-        _artShadowContainer.frame = CGRectMake(artX, topY + 4.0, artSide, artSide);
+        _artShadowContainer.frame = CGRectMake(artX, topY + 6.0, artSide, artSide);
 
         CGFloat curY = CGRectGetMaxY(_artShadowContainer.frame) + 14.0;
         _titleLabel.textAlignment = NSTextAlignmentLeft;
@@ -1262,10 +1252,28 @@ static double BTNowNum(id val) {
     if ([first.lowercaseString hasSuffix:@".exe"]) {
         first = [first substringToIndex:first.length - 4];
     }
-    if ([first rangeOfString:@"Spotify" options:NSCaseInsensitiveSearch].location != NSNotFound) return @"Spotify";
-    if ([first rangeOfString:@"Chrome" options:NSCaseInsensitiveSearch].location != NSNotFound) return @"Chrome";
-    if ([first rangeOfString:@"Edge" options:NSCaseInsensitiveSearch].location != NSNotFound) return @"Edge";
-    if ([first rangeOfString:@"Firefox" options:NSCaseInsensitiveSearch].location != NSNotFound) return @"Firefox";
+    NSArray<NSString *> *known = @[
+        @"Thorium", @"Spotify", @"Chrome", @"Edge", @"Firefox",
+        @"Brave", @"Vivaldi", @"Opera", @"CocCoc", @"Arc", @"Zen",
+        @"VLC", @"PotPlayer", @"mpv", @"YouTube", @"Apple Music"
+    ];
+    for (NSString *app in known) {
+        if ([first rangeOfString:app options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            return app;
+        }
+    }
+    NSRange dotRange = [first rangeOfString:@"."];
+    if (dotRange.location != NSNotFound && dotRange.location > 0) {
+        NSString *prefix = [first substringToIndex:dotRange.location];
+        NSCharacterSet *nonAlpha = [[NSCharacterSet letterCharacterSet] invertedSet];
+        if (prefix.length >= 3 && prefix.length <= 18 && [prefix rangeOfCharacterFromSet:nonAlpha].location == NSNotFound) {
+            return prefix;
+        }
+        return @"";
+    }
+    if (first.length >= 12 && [first rangeOfString:@" "].location == NSNotFound) {
+        return @"";
+    }
     return first;
 }
 

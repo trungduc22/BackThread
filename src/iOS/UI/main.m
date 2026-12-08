@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import "BTViewController.h"
 #import "../Agent/BTAgent.h"
+#import "../AudioReceiver/BTAudioReceiver.h"
 #import "../Transport/BTWifiClient.h"
 #include <unistd.h>
 
@@ -92,6 +93,26 @@ static void BTStartupException(NSException *exception) { BTStartup(@"uncaught-ex
     return YES;
 }
 
+- (void)applicationDidEnterBackground:(UIApplication *)application {
+    if (!self.agent) return;
+    BOOL hasLink = ![self.agent.activeRoute isEqualToString:@"Disconnected"] || self.agent.wifiClient.pairedPCs.count > 0;
+    if (!hasLink) return;
+    __block UIBackgroundTaskIdentifier bgTask = UIBackgroundTaskInvalid;
+    bgTask = [application beginBackgroundTaskWithName:@"BackThreadKeepAlive" expirationHandler:^{
+        if (bgTask != UIBackgroundTaskInvalid) {
+            [application endBackgroundTask:bgTask];
+            bgTask = UIBackgroundTaskInvalid;
+        }
+    }];
+    [self.agent.audio setBackgroundKeepAlive:YES];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (bgTask != UIBackgroundTaskInvalid) {
+            [application endBackgroundTask:bgTask];
+            bgTask = UIBackgroundTaskInvalid;
+        }
+    });
+}
+
 - (void)applicationWillEnterForeground:(UIApplication *)application {
     (void)application;
     if (self.agent && self.agent.wifiClient.pairedPCs.count > 0) {
@@ -102,9 +123,12 @@ static void BTStartupException(NSException *exception) { BTStartup(@"uncaught-ex
 
 - (void)applicationDidBecomeActive:(UIApplication *)application {
     (void)application;
-    if (self.agent && self.agent.wifiClient.pairedPCs.count > 0) {
-        [self.agent start];
-        [self.agent triggerWifiReconnect];
+    if (self.agent) {
+        [self.agent.audio setBackgroundKeepAlive:NO];
+        if (self.agent.wifiClient.pairedPCs.count > 0) {
+            [self.agent start];
+            [self.agent triggerWifiReconnect];
+        }
     }
 }
 

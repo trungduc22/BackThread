@@ -10,6 +10,7 @@
 - (void)setSyncAdditionalDelayMs:(int)delay enabled:(BOOL)enabled peer:(unsigned)slot;
 - (void)stopPeer:(unsigned)slot;
 - (void)setSuspended:(BOOL)suspended;
+- (void)setBackgroundKeepAlive:(BOOL)keepAlive;
 - (void)stopIfDisconnected;
 - (void)stop;
 - (NSDictionary *)statistics;

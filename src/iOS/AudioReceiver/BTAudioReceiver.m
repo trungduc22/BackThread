@@ -27,7 +27,7 @@ static void BTOutput(void *ctx, AudioQueueRef queue, AudioQueueBufferRef buffer)
     BTAudioRenderState _render;
     AudioQueueRef _queue;
     NSRecursiveLock *_lifecycle;
-    BOOL _sessionActive, _requested, _suspended, _lockFree;
+    BOOL _sessionActive, _requested, _suspended, _keepAlive, _lockFree;
     unsigned _basePrime[BT_MAX_PEERS], _baseCapacity[BT_MAX_PEERS], _delay[BT_MAX_PEERS];
 }
 
@@ -175,15 +175,27 @@ static void BTOutput(void *ctx, AudioQueueRef queue, AudioQueueBufferRef buffer)
     [_lifecycle unlock];
 }
 
+- (void)setBackgroundKeepAlive:(BOOL)keepAlive {
+    [_lifecycle lock];
+    _keepAlive = keepAlive;
+    if (keepAlive && !_suspended) {
+        [self openQueue:NULL];
+    } else if (!keepAlive && !_requested) {
+        [self closeQueue];
+    }
+    [_lifecycle unlock];
+}
+
 - (void)stopIfDisconnected {
     [_lifecycle lock];
-    if (atomic_load_explicit(&_render.mixer.connected, memory_order_acquire) == 0) [self stop];
+    if (!_keepAlive && atomic_load_explicit(&_render.mixer.connected, memory_order_acquire) == 0) [self stop];
     [_lifecycle unlock];
 }
 
 - (void)stop {
     [_lifecycle lock];
     _requested = NO;
+    _keepAlive = NO;
     [self closeQueue];
     for (unsigned i = 0; i < BT_MAX_PEERS; ++i) [self stopPeer:i];
     atomic_store_explicit(&_render.interrupted, false, memory_order_relaxed);

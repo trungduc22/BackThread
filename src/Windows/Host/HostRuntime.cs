@@ -1904,6 +1904,12 @@ public sealed class HostRuntime : IDisposable
 
     public Task<MediaSessionState> SubmitMediaAsync(MediaSubmissionRequest request, CancellationToken ct)
     {
+        if (request.Mode is PlaybackMode.Auto or PlaybackMode.DirectInternet
+            && !string.IsNullOrWhiteSpace(request.Url)
+            && peers.Selected?.Route is TransportRouteKind.WifiLan or TransportRouteKind.Tailscale)
+        {
+            Router.DeviceHasInternet = true;
+        }
         var resolved = request with
         {
             QualityCap = request.QualityCap ?? config.DefaultQualityCap,
@@ -1914,6 +1920,8 @@ public sealed class HostRuntime : IDisposable
 
     public async Task<MediaSessionState> OffloadCurrentWindowsMediaAsync(string? explicitUrl, double? seekOverrideSeconds, CancellationToken ct)
     {
+        // Phone explicitly initiated or requested direct internet playback, overriding any legacy config default.
+        Router.DeviceHasInternet = true;
         if (!string.IsNullOrWhiteSpace(explicitUrl))
         {
             return await SubmitMediaAsync(new MediaSubmissionRequest(
