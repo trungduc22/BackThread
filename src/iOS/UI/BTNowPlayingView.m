@@ -15,22 +15,24 @@ static BOOL BTIsDarkTrait(UIView * _Nullable view) {
 static NSArray<UIColor *> *BTDefaultAmbientColors(BOOL darkMode) {
     (void)darkMode;
     return @[
-        [UIColor colorWithRed:0.16 green:0.42 blue:0.96 alpha:1.0],
-        [UIColor colorWithRed:0.08 green:0.74 blue:0.68 alpha:1.0],
-        [UIColor colorWithRed:0.68 green:0.24 blue:0.92 alpha:1.0]
+        [UIColor colorWithRed:0.18 green:0.34 blue:0.62 alpha:1.0],
+        [UIColor colorWithRed:0.14 green:0.46 blue:0.48 alpha:1.0],
+        [UIColor colorWithRed:0.34 green:0.22 blue:0.56 alpha:1.0]
     ];
 }
 
 static UIColor *BTTuneCornerGlowColor(CGFloat h, CGFloat s, CGFloat v, BOOL darkMode) {
     (void)darkMode;
-    CGFloat outS = fmax(0.60, fmin(0.86, s > 0.08 ? s * 1.25 : 0.62));
-    CGFloat outV = fmax(0.60, fmin(0.88, v * 0.86 + 0.22));
-    return [UIColor colorWithHue:h saturation:outS brightness:outV alpha:1.0];
+    CGFloat wrappedH = fmod(h, 1.0);
+    if (wrappedH < 0.0) wrappedH += 1.0;
+    CGFloat outS = fmax(0.28, fmin(0.68, s * 0.95 + 0.06));
+    CGFloat outV = fmax(0.36, fmin(0.66, v * 0.72 + 0.16));
+    return [UIColor colorWithHue:wrappedH saturation:outS brightness:outV alpha:1.0];
 }
 
 static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image, BOOL darkMode) {
     if (!image || !image.CGImage) return BTDefaultAmbientColors(darkMode);
-    enum { BTAmbientDim = 24, BTBuckets = 12 };
+    enum { BTAmbientDim = 32, BTBuckets = 24 };
     const size_t dim = BTAmbientDim;
     uint8_t pixels[BTAmbientDim * BTAmbientDim * 4];
     memset(pixels, 0, sizeof(pixels));
@@ -45,37 +47,65 @@ static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image, BOOL darkM
     double totalWeight = 0.0;
     double fallbackR = 0, fallbackG = 0, fallbackB = 0, fallbackCount = 0;
 
-    for (size_t i = 0; i < dim * dim; i++) {
-        size_t idx = i * 4;
-        if (pixels[idx + 3] < 64) continue;
-        CGFloat r = pixels[idx] / 255.0;
-        CGFloat g = pixels[idx + 1] / 255.0;
-        CGFloat b = pixels[idx + 2] / 255.0;
-        fallbackR += r;
-        fallbackG += g;
-        fallbackB += b;
-        fallbackCount += 1.0;
+    /* Crop top/bottom 14% and outer 6% margins to ignore YouTube 4:3 letterbox bars & corner badges */
+    const size_t yStart = 4, yEnd = dim - 4;
+    const size_t xStart = 2, xEnd = dim - 2;
+    for (size_t y = yStart; y < yEnd; y++) {
+        for (size_t x = xStart; x < xEnd; x++) {
+            size_t idx = (y * dim + x) * 4;
+            uint8_t alphaByte = pixels[idx + 3];
+            if (alphaByte < 64) continue;
+            double invAlpha = 255.0 / (double)alphaByte;
+            CGFloat r = fmin(1.0, (pixels[idx] / 255.0) * invAlpha);
+            CGFloat g = fmin(1.0, (pixels[idx + 1] / 255.0) * invAlpha);
+            CGFloat b = fmin(1.0, (pixels[idx + 2] / 255.0) * invAlpha);
+            fallbackR += r;
+            fallbackG += g;
+            fallbackB += b;
+            fallbackCount += 1.0;
 
-        CGFloat h = 0, s = 0, v = 0, a = 1;
-        UIColor *c = [UIColor colorWithRed:r green:g blue:b alpha:1.0];
-        if (![c getHue:&h saturation:&s brightness:&v alpha:&a]) continue;
-        if (s < 0.06 || v < 0.05) continue;
+            CGFloat h = 0, s = 0, v = 0, a = 1;
+            UIColor *c = [UIColor colorWithRed:r green:g blue:b alpha:1.0];
+            if (![c getHue:&h saturation:&s brightness:&v alpha:&a]) continue;
+            if (s < 0.14 || v < 0.12) continue;
+            if (s < 0.20 && v > 0.90) continue;
 
-        double weight = s * (0.35 + 0.65 * v);
-        int bucket = ((int)floor(h * BTBuckets)) % BTBuckets;
-        if (bucket < 0) bucket += BTBuckets;
-        wSum[bucket] += weight;
-        rSum[bucket] += r * weight;
-        gSum[bucket] += g * weight;
-        bSum[bucket] += b * weight;
-        totalWeight += weight;
+            double weight = (0.35 + 0.65 * s) * (0.25 + 0.75 * v);
+            int bucket = ((int)floor(h * BTBuckets)) % BTBuckets;
+            if (bucket < 0) bucket += BTBuckets;
+            wSum[bucket] += weight;
+            rSum[bucket] += r * weight;
+            gSum[bucket] += g * weight;
+            bSum[bucket] += b * weight;
+            totalWeight += weight;
+        }
     }
 
     if (totalWeight <= 0.01 || fallbackCount < 1.0) {
+        if (fallbackCount >= 1.0) {
+            CGFloat h = 0, s = 0, v = 0, a = 1;
+            UIColor *avg = [UIColor colorWithRed:fallbackR / fallbackCount green:fallbackG / fallbackCount blue:fallbackB / fallbackCount alpha:1.0];
+            if ([avg getHue:&h saturation:&s brightness:&v alpha:&a]) {
+                return @[
+                    BTTuneCornerGlowColor(h, MAX(0.28, s), MAX(0.36, v), darkMode),
+                    BTTuneCornerGlowColor(h + 0.055, MAX(0.25, s * 0.85), MAX(0.32, v * 0.92), darkMode),
+                    BTTuneCornerGlowColor(h - 0.055, MAX(0.25, s * 0.85), MAX(0.38, v * 1.06), darkMode)
+                ];
+            }
+        }
         return BTDefaultAmbientColors(darkMode);
     }
 
+    /* Circular 3-tap smoothing so split hue boundaries merge into accurate dominant peaks */
+    double smoothW[BTBuckets] = {0};
+    for (int k = 0; k < BTBuckets; k++) {
+        int prev = (k + BTBuckets - 1) % BTBuckets;
+        int next = (k + 1) % BTBuckets;
+        smoothW[k] = 0.25 * wSum[prev] + 0.50 * wSum[k] + 0.25 * wSum[next];
+    }
+
     int picked[3] = {-1, -1, -1};
+    const double minFraction[3] = { 0.0, 0.08, 0.06 };
     for (int slot = 0; slot < 3; slot++) {
         double bestW = 0.0;
         int bestIdx = -1;
@@ -84,18 +114,18 @@ static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image, BOOL darkM
             for (int prev = 0; prev < slot; prev++) {
                 if (picked[prev] < 0) continue;
                 int diff = abs(k - picked[prev]);
-                if (MIN(diff, BTBuckets - diff) < 3) {
+                if (MIN(diff, BTBuckets - diff) < 2) {
                     tooClose = YES;
                     break;
                 }
             }
             if (tooClose) continue;
-            if (wSum[k] > bestW) {
-                bestW = wSum[k];
+            if (smoothW[k] > bestW) {
+                bestW = smoothW[k];
                 bestIdx = k;
             }
         }
-        if (bestIdx >= 0 && bestW > totalWeight * 0.04) {
+        if (bestIdx >= 0 && bestW >= totalWeight * minFraction[slot] && wSum[bestIdx] > 0.001) {
             picked[slot] = bestIdx;
         }
     }
@@ -106,8 +136,8 @@ static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image, BOOL darkM
         if (![avg getHue:&h saturation:&s brightness:&v alpha:&a]) return BTDefaultAmbientColors(darkMode);
         return @[
             BTTuneCornerGlowColor(h, s, v, darkMode),
-            BTTuneCornerGlowColor(fmod(h + 0.18, 1.0), MAX(0.45, s), v, darkMode),
-            BTTuneCornerGlowColor(fmod(h + 0.82, 1.0), MAX(0.45, s), v, darkMode)
+            BTTuneCornerGlowColor(h + 0.055, MAX(0.25, s * 0.85), v * 0.92, darkMode),
+            BTTuneCornerGlowColor(h - 0.055, MAX(0.25, s * 0.85), v * 1.06, darkMode)
         ];
     }
 
@@ -115,15 +145,21 @@ static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image, BOOL darkM
     for (int slot = 0; slot < 3; slot++) {
         int b = picked[slot];
         if (b >= 0) {
-            double w = wSum[b];
-            UIColor *raw = [UIColor colorWithRed:rSum[b] / w green:gSum[b] / w blue:bSum[b] / w alpha:1.0];
+            int prev = (b + BTBuckets - 1) % BTBuckets;
+            int next = (b + 1) % BTBuckets;
+            double rw = rSum[prev] * 0.5 + rSum[b] + rSum[next] * 0.5;
+            double gw = gSum[prev] * 0.5 + gSum[b] + gSum[next] * 0.5;
+            double bw = bSum[prev] * 0.5 + bSum[b] + bSum[next] * 0.5;
+            double w = wSum[prev] * 0.5 + wSum[b] + wSum[next] * 0.5;
+            UIColor *raw = [UIColor colorWithRed:rw / w green:gw / w blue:bw / w alpha:1.0];
             CGFloat a = 1.0;
             [raw getHue:&hues[slot] saturation:&sats[slot] brightness:&vals[slot] alpha:&a];
         } else {
-            CGFloat shift = (slot == 1) ? 0.18 : 0.82;
-            hues[slot] = fmod(hues[0] + shift, 1.0);
-            sats[slot] = MAX(0.48, sats[0]);
-            vals[slot] = vals[0];
+            /* Mono or dual-tone artwork: derive gentle analogous shades (+-20 deg) instead of fake clashing hues */
+            CGFloat shift = (slot == 1) ? 0.055 : -0.055;
+            hues[slot] = hues[0] + shift;
+            sats[slot] = fmax(0.25, sats[0] * 0.85);
+            vals[slot] = (slot == 1) ? (vals[0] * 0.92) : fmin(1.0, vals[0] * 1.06);
         }
     }
 
@@ -311,9 +347,9 @@ static double BTNowNum(id val) {
         _ambientBaseLayer.backgroundColor = [self baseAmbientCGColorForDark:BTIsDarkTrait(self)];
         [self.layer insertSublayer:_ambientBaseLayer atIndex:0];
 
-        _cornerGlowPrimary = [self makeCornerGlowLayerWithStart:CGPointMake(0.00, 0.00) end:CGPointMake(0.72, 0.68) locations:@[@0.0, @0.44, @1.0]];
-        _cornerGlowSecondary = [self makeCornerGlowLayerWithStart:CGPointMake(1.00, 0.04) end:CGPointMake(0.28, 0.72) locations:@[@0.0, @0.44, @1.0]];
-        _cornerGlowAccent = [self makeCornerGlowLayerWithStart:CGPointMake(0.24, 1.00) end:CGPointMake(0.82, 0.32) locations:@[@0.0, @0.46, @1.0]];
+        _cornerGlowPrimary = [self makeCornerGlowLayerWithStart:CGPointMake(0.04, 0.02) end:CGPointMake(1.05, 0.92) locations:@[@0.0, @0.55, @1.0]];
+        _cornerGlowSecondary = [self makeCornerGlowLayerWithStart:CGPointMake(0.96, 0.06) end:CGPointMake(-0.05, 0.95) locations:@[@0.0, @0.55, @1.0]];
+        _cornerGlowAccent = [self makeCornerGlowLayerWithStart:CGPointMake(0.46, 1.02) end:CGPointMake(0.54, 0.05) locations:@[@0.0, @0.58, @1.0]];
         [self.layer insertSublayer:_cornerGlowPrimary above:_ambientBaseLayer];
         [self.layer insertSublayer:_cornerGlowSecondary above:_cornerGlowPrimary];
         [self.layer insertSublayer:_cornerGlowAccent above:_cornerGlowSecondary];
@@ -526,11 +562,11 @@ static double BTNowNum(id val) {
         _routePicker.activeTintColor = [BTTheme systemTintColor];
         [_bottomStrip addSubview:_routePicker];
 
-        _videoFocusButton = [BTTheme primaryButtonWithTitle:@"Open PiP" target:self action:@selector(openVideoFocus)];
+        _videoFocusButton = [BTTheme primaryButtonWithTitle:@"Xem video" target:self action:@selector(openVideoFocus)];
         _videoFocusButton.hidden = YES;
         [_bottomStrip addSubview:_videoFocusButton];
 
-        _returnButton = [BTTheme pillButtonWithTitle:@"Return to PC" target:self action:@selector(returnToWindows)];
+        _returnButton = [BTTheme pillButtonWithTitle:@"Về PC" target:self action:@selector(returnToWindows)];
         _returnButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
         [_returnButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         _returnButton.hidden = YES;
@@ -739,11 +775,35 @@ static double BTNowNum(id val) {
     if (_currentAmbientColors && [_currentAmbientColors isEqualToArray:colors]) return;
     _currentAmbientColors = [colors copy];
 
-    const CGFloat a1[3] = { 0.84, 0.34, 0.0 };
-    const CGFloat a2[3] = { 0.76, 0.28, 0.0 };
-    const CGFloat a3[3] = { 0.70, 0.24, 0.0 };
+    CGFloat h0 = 0, s0 = 0, v0 = 0, a0 = 1.0;
+    [colors[0] getHue:&h0 saturation:&s0 brightness:&v0 alpha:&a0];
+    UIColor *baseTint = [UIColor colorWithHue:h0 saturation:fmin(0.40, s0 * 0.65) brightness:0.12 alpha:1.0];
+    CGColorRef targetBaseCG = baseTint.CGColor;
+    if (!animated) {
+        [_ambientBaseLayer removeAnimationForKey:@"ambientBaseBg"];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _ambientBaseLayer.backgroundColor = targetBaseCG;
+        [CATransaction commit];
+    } else {
+        CGColorRef fromBaseCG = _ambientBaseLayer.presentationLayer ? ((CALayer *)_ambientBaseLayer.presentationLayer).backgroundColor : _ambientBaseLayer.backgroundColor;
+        [_ambientBaseLayer removeAnimationForKey:@"ambientBaseBg"];
+        CABasicAnimation *baseAnim = [CABasicAnimation animationWithKeyPath:@"backgroundColor"];
+        baseAnim.fromValue = (__bridge id)(fromBaseCG ?: targetBaseCG);
+        baseAnim.toValue = (__bridge id)targetBaseCG;
+        baseAnim.duration = 1.25;
+        baseAnim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _ambientBaseLayer.backgroundColor = targetBaseCG;
+        [CATransaction commit];
+        [_ambientBaseLayer addAnimation:baseAnim forKey:@"ambientBaseBg"];
+    }
 
-    _ambientBaseLayer.backgroundColor = [self baseAmbientCGColorForDark:darkMode];
+    const CGFloat a1[3] = { 0.56, 0.24, 0.0 };
+    const CGFloat a2[3] = { 0.46, 0.20, 0.0 };
+    const CGFloat a3[3] = { 0.42, 0.18, 0.0 };
+
     [self animateGradientLayer:_cornerGlowPrimary toColors:[self cornerColorsForColor:colors[0] alphas:a1] duration:1.25 animated:animated];
     [self animateGradientLayer:_cornerGlowSecondary toColors:[self cornerColorsForColor:colors[1] alphas:a2] duration:1.25 animated:animated];
     [self animateGradientLayer:_cornerGlowAccent toColors:[self cornerColorsForColor:colors[2] alphas:a3] duration:1.25 animated:animated];
@@ -960,12 +1020,14 @@ static double BTNowNum(id val) {
     _bottomStrip.frame = CGRectMake(padX, bottomY - stripH, usableW, stripH);
     CGFloat rightEdge = usableW;
     if (!_returnButton.hidden) {
-        CGFloat rw = 114.0;
+        CGSize rsz = [_returnButton sizeThatFits:CGSizeMake(120.0, 36.0)];
+        CGFloat rw = MAX(72.0, MIN(114.0, ceil(rsz.width)));
         _returnButton.frame = CGRectMake(rightEdge - rw, 2.0, rw, 36.0);
         rightEdge -= (rw + 8.0);
     }
     if (!_videoFocusButton.hidden) {
-        CGFloat vw = 96.0;
+        CGSize vsz = [_videoFocusButton sizeThatFits:CGSizeMake(120.0, 36.0)];
+        CGFloat vw = MAX(88.0, MIN(116.0, ceil(vsz.width)));
         _videoFocusButton.frame = CGRectMake(rightEdge - vw, 2.0, vw, 36.0);
         rightEdge -= (vw + 8.0);
     }
@@ -1023,7 +1085,7 @@ static double BTNowNum(id val) {
         [self setLabel:_titleLabel textSmoothly:@"Not Connected"];
         [self setLabel:_artistLabel textSmoothly:@"Connect over USB or pair over Wi-Fi in Settings."];
         _statusLabel.text = @"";
-        _statusLabel.textColor = [BTTheme textMuted];
+        _statusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.60];
         _setupButton.hidden = NO;
         _controlsContainer.hidden = YES;
         _videoFocusButton.hidden = YES;
@@ -1088,23 +1150,24 @@ static double BTNowNum(id val) {
     if (errorText.length) {
         _offloadPending = NO;
         _statusLabel.text = errorText;
-        _statusLabel.textColor = [BTTheme accentRed];
+        _statusLabel.textColor = [UIColor colorWithRed:1.0 green:0.44 blue:0.42 alpha:1.0];
     } else if (_offloadErrorText.length) {
         _statusLabel.text = _offloadErrorText;
-        _statusLabel.textColor = [BTTheme accentRed];
-    } else if (_offloadPending) {
+        _statusLabel.textColor = [UIColor colorWithRed:1.0 green:0.44 blue:0.42 alpha:1.0];
+    } else if (_offloadPending || [stage isEqualToString:@"validating"] || [stage isEqualToString:@"connecting"]) {
         [_bufferingSpinner startAnimating];
-        _statusLabel.text = @"Đang lấy luồng sang iPhone…";
-        _statusLabel.textColor = [BTTheme systemTintColor];
-    } else if (buffering) {
-        _statusLabel.text = @"Buffering…";
-        _statusLabel.textColor = [BTTheme textSecondary];
+        _statusLabel.text = @"Đang lấy video sang iPhone…";
+        _statusLabel.textColor = [UIColor colorWithRed:0.45 green:0.80 blue:1.0 alpha:1.0];
+    } else if (buffering || [stage isEqualToString:@"ready"]) {
+        [_bufferingSpinner startAnimating];
+        _statusLabel.text = @"Đang đệm video…";
+        _statusLabel.textColor = [UIColor colorWithRed:0.45 green:0.80 blue:1.0 alpha:1.0];
     } else if (independent) {
         _statusLabel.text = [BTTheme displayModeName:BTNowStr(snap[@"mode"], @"DirectInternet")];
-        _statusLabel.textColor = [BTTheme systemTintColor];
+        _statusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.78];
     } else {
         _statusLabel.text = @"";
-        _statusLabel.textColor = [BTTheme textMuted];
+        _statusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.60];
     }
 
     BOOL playing = independent
@@ -1289,7 +1352,7 @@ static double BTNowNum(id val) {
 
 - (void)offloadToPhoneTapped {
     if (_offloadPending) return;
-    [self setOffloadPending:YES message:@"Đang lấy luồng sang iPhone…"];
+    [self setOffloadPending:YES message:@"Đang lấy video sang iPhone…"];
     if (self.onOffloadToPhoneTapped) self.onOffloadToPhoneTapped();
 }
 
@@ -1301,21 +1364,21 @@ static double BTNowNum(id val) {
     if (pending) {
         _offloadErrorText = nil;
         [_bufferingSpinner startAnimating];
-        _statusLabel.text = message.length ? message : @"Đang lấy luồng sang iPhone…";
-        _statusLabel.textColor = [BTTheme systemTintColor];
+        _statusLabel.text = message.length ? message : @"Đang lấy video sang iPhone…";
+        _statusLabel.textColor = [UIColor colorWithRed:0.45 green:0.80 blue:1.0 alpha:1.0];
         __weak typeof(self) weakSelf = self;
         _offloadTimeoutTimer = [NSTimer scheduledTimerWithTimeInterval:18.0 repeats:NO block:^(NSTimer *timer) {
             (void)timer;
             BTNowPlayingView *strong = weakSelf;
             if (!strong || !strong->_offloadPending) return;
-            [strong setOffloadPending:NO message:@"Hết thời gian chờ lấy luồng — thử lại hoặc dán link YouTube trên PC."];
+            [strong setOffloadPending:NO message:@"Hết thời gian chờ lấy video — thử lại hoặc mở video YouTube khác."];
         }];
     } else {
         [_bufferingSpinner stopAnimating];
         if (message.length) {
             _offloadErrorText = [message copy];
             _statusLabel.text = message;
-            _statusLabel.textColor = [BTTheme accentRed];
+            _statusLabel.textColor = [UIColor colorWithRed:1.0 green:0.44 blue:0.42 alpha:1.0];
         } else {
             _offloadErrorText = nil;
         }

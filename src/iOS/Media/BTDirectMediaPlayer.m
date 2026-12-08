@@ -190,7 +190,7 @@ static NSString *BTPlayerStr(id value, NSString *fallback) {
         @"positionSeconds": @(isfinite(_positionSeconds) ? _positionSeconds : 0),
         @"durationSeconds": @(isfinite(_durationSeconds) ? _durationSeconds : 0),
         @"bufferedSeconds": @(isfinite(_bufferedSeconds) ? _bufferedSeconds : 0),
-        @"readyForDisplay": @(_playerLayer.readyForDisplay),
+        @"readyForDisplay": @(_playerLayer.readyForDisplay || _videoWidth > 0 || (_expectsVideo && _observedItem.status == AVPlayerItemStatusReadyToPlay)),
         @"videoWidth": @(_videoWidth),
         @"videoHeight": @(_videoHeight),
         @"qualityCap": _qualityCap ?: @"auto",
@@ -223,7 +223,7 @@ static NSString *BTPlayerStr(id value, NSString *fallback) {
             @"durationSeconds": @(isfinite(_durationSeconds) ? _durationSeconds : 0),
             @"bufferedSeconds": @(isfinite(_bufferedSeconds) ? _bufferedSeconds : 0),
             @"isPlaying": @(self.isPlaying),
-            @"readyForDisplay": @(_playerLayer.readyForDisplay),
+            @"readyForDisplay": @(_playerLayer.readyForDisplay || _videoWidth > 0 || (_expectsVideo && _observedItem.status == AVPlayerItemStatusReadyToPlay)),
             @"videoWidth": @(_videoWidth),
             @"videoHeight": @(_videoHeight)
         } mutableCopy];
@@ -246,7 +246,7 @@ static NSString *BTPlayerStr(id value, NSString *fallback) {
         @"positionSeconds": @(isfinite(_positionSeconds) ? _positionSeconds : 0),
         @"durationSeconds": @(isfinite(_durationSeconds) ? _durationSeconds : 0),
         @"bufferedSeconds": @(isfinite(_bufferedSeconds) ? _bufferedSeconds : 0),
-        @"readyForDisplay": @(_playerLayer.readyForDisplay),
+        @"readyForDisplay": @(_playerLayer.readyForDisplay || _videoWidth > 0 || (_expectsVideo && _observedItem.status == AVPlayerItemStatusReadyToPlay)),
         @"videoWidth": @(_videoWidth),
         @"videoHeight": @(_videoHeight)
     }];
@@ -307,7 +307,7 @@ static NSString *BTPlayerStr(id value, NSString *fallback) {
         [_bufferedEngine closeStream];
         NSURL *url = [NSURL URLWithString:_activeUrl ?: @""];
         if (!url || ![url.scheme.lowercaseString isEqual:@"https"] || url.user || url.password) {
-            [self emitHandoffStage:@"failed" error:@"Only credential-free HTTPS URLs are allowed for Mode A"];
+            [self emitHandoffStage:@"failed" error:@"Chỉ hỗ trợ đường dẫn HTTPS hợp lệ để phát trực tiếp"];
             return;
         }
         NSString *mime = BTPlayerStr(payload[@"mimeType"], @"");
@@ -491,6 +491,14 @@ static NSString *BTPlayerStr(id value, NSString *fallback) {
                         self->_durationSeconds = MAX(0, CMTimeGetSeconds(dur));
                     }
                     CGSize nat = self->_observedItem.presentationSize;
+                    if (nat.width <= 0 || nat.height <= 0) {
+                        for (AVPlayerItemTrack *track in self->_observedItem.tracks) {
+                            if ([track.assetTrack.mediaType isEqualToString:AVMediaTypeVideo]) {
+                                nat = track.assetTrack.naturalSize;
+                                if (nat.width > 0 && nat.height > 0) break;
+                            }
+                        }
+                    }
                     if (nat.width > 0 && nat.height > 0) {
                         self->_videoWidth = (int)nat.width;
                         self->_videoHeight = (int)nat.height;
@@ -584,7 +592,7 @@ static NSString *BTPlayerStr(id value, NSString *fallback) {
         _progressTicks++;
     }
 
-    BOOL videoCondition = !_expectsVideo || _playerLayer.readyForDisplay || _videoWidth > 0;
+    BOOL videoCondition = !_expectsVideo || _playerLayer.readyForDisplay || _videoWidth > 0 || (_expectsVideo && _observedItem.status == AVPlayerItemStatusReadyToPlay);
     BOOL timeCondition = advanced >= 0.25 || _progressTicks >= 2;
 
     if (!_confirmed && timeCondition && videoCondition) {

@@ -244,11 +244,11 @@ int32_t __isOSVersionAtLeast(int32_t major, int32_t minor, int32_t subminor) {
 }
 
 + (NSString *)displayModeName:(NSString *)mode {
-    if ([mode isEqualToString:@"DirectInternet"]) return @"Direct Wi-Fi";
-    if ([mode isEqualToString:@"BufferedUsb"]) return @"Buffered USB";
-    if ([mode isEqualToString:@"LivePcm"]) return @"Live USB Audio";
-    if ([mode isEqualToString:@"RemoteControl"]) return @"Remote Control";
-    return mode.length ? mode : @"Live Audio";
+    if ([mode isEqualToString:@"DirectInternet"]) return @"Đang phát trực tiếp trên iPhone";
+    if ([mode isEqualToString:@"BufferedUsb"]) return @"Đang phát qua USB";
+    if ([mode isEqualToString:@"LivePcm"]) return @"Âm thanh trực tiếp";
+    if ([mode isEqualToString:@"RemoteControl"]) return @"Điều khiển từ xa";
+    return mode.length ? mode : @"Âm thanh trực tiếp";
 }
 
 + (NSString *)displayOwnerName:(NSString *)owner stage:(NSString *)stage {

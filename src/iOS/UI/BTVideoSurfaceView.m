@@ -40,12 +40,12 @@
         [self addSubview:_videoContainer];
 
         _emptyStateView = [UIView new];
-        _emptyStateView.backgroundColor = [BTTheme surfaceColor];
+        _emptyStateView.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
         _emptyStateView.translatesAutoresizingMaskIntoConstraints = NO;
-        _emptyStateLabel = [BTTheme labelWithSize:13 weight:UIFontWeightMedium color:[BTTheme textSecondary]];
+        _emptyStateLabel = [BTTheme labelWithSize:13 weight:UIFontWeightMedium color:[UIColor colorWithWhite:1.0 alpha:0.86]];
         _emptyStateLabel.numberOfLines = 2;
         _emptyStateLabel.textAlignment = NSTextAlignmentCenter;
-        _emptyStateLabel.text = @"External PiP ready\nSend HTTPS or local video from Windows";
+        _emptyStateLabel.text = @"Sẵn sàng phát video trên iPhone";
         _emptyStateLabel.translatesAutoresizingMaskIntoConstraints = NO;
         [_emptyStateView addSubview:_emptyStateLabel];
         [self addSubview:_emptyStateView];
@@ -56,16 +56,18 @@
         _topHud.translatesAutoresizingMaskIntoConstraints = NO;
 
         _modeBadge = [BTTheme labelWithSize:11 weight:UIFontWeightBold color:[BTTheme accentTeal]];
-        _modeBadge.text = @" Mode A ";
-        [BTTheme styleChipLabel:_modeBadge accent:[BTTheme accentTeal]];
-        [_modeBadge.heightAnchor constraintEqualToConstant:24].active = YES;
+        _modeBadge.text = @"";
+        _modeBadge.hidden = YES;
 
-        _titleLabel = [BTTheme labelWithSize:14 weight:UIFontWeightSemibold color:[BTTheme textPrimary]];
+        _titleLabel = [BTTheme labelWithSize:14 weight:UIFontWeightSemibold color:[UIColor whiteColor]];
         _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
 
         _aspectButton = [BTTheme compactPillButtonWithTitle:@"Fill" target:self action:@selector(toggleAspect)];
-        _returnButton = [BTTheme compactPillButtonWithTitle:@"To Windows" target:self action:@selector(returnToWindows)];
-        _collapseButton = [BTTheme compactPillButtonWithTitle:@"Done" target:self action:@selector(collapseFocus)];
+        [_aspectButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _returnButton = [BTTheme compactPillButtonWithTitle:@"Về PC" target:self action:@selector(returnToWindows)];
+        [_returnButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _collapseButton = [BTTheme compactPillButtonWithTitle:@"Thoát" target:self action:@selector(collapseFocus)];
+        [_collapseButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
 
         [_modeBadge setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         [_aspectButton setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -94,12 +96,13 @@
         [_seekSlider addTarget:self action:@selector(seekDone) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
         [_seekSlider addTarget:self action:@selector(resetHudTimer) forControlEvents:UIControlEventTouchDown];
 
-        _timeLabel = [BTTheme labelWithSize:12 weight:UIFontWeightMedium color:[BTTheme textSecondary]];
+        _timeLabel = [BTTheme labelWithSize:12 weight:UIFontWeightMedium color:[UIColor colorWithWhite:1.0 alpha:0.82]];
         _timeLabel.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
         _timeLabel.text = @"0:00 / 0:00";
         [_timeLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
         _ambientButton = [BTTheme pillButtonWithTitle:@"Ambient" target:self action:@selector(toggleAmbient)];
+        [_ambientButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         [_ambientButton setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
         UIStackView *bottomRow = [[UIStackView alloc] initWithArrangedSubviews:@[_playPauseButton, _seekSlider, _timeLabel, _ambientButton]];
@@ -112,10 +115,11 @@
 
         _compactExpandButton = [BTTheme pillButtonWithTitle:@"Full PiP" target:self action:@selector(expandFocus)];
         _compactExpandButton.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.82];
+        [_compactExpandButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         _compactExpandButton.translatesAutoresizingMaskIntoConstraints = NO;
         [self addSubview:_compactExpandButton];
 
-        _ambientChip = [BTTheme labelWithSize:11 weight:UIFontWeightSemibold color:[BTTheme textPrimary]];
+        _ambientChip = [BTTheme labelWithSize:11 weight:UIFontWeightSemibold color:[UIColor whiteColor]];
         _ambientChip.backgroundColor = [UIColor colorWithWhite:0.05 alpha:0.55];
         _ambientChip.layer.cornerRadius = 8;
         _ambientChip.clipsToBounds = YES;
@@ -315,11 +319,13 @@
 }
 
 - (void)updateWithSnapshot:(NSDictionary *)snapshot usbConnected:(BOOL)usbConnected {
+    (void)usbConnected;
     BOOL active = [snapshot[@"independentActive"] boolValue];
     _isPlaying = [snapshot[@"isPlaying"] boolValue];
     BOOL ready = [snapshot[@"readyForDisplay"] boolValue] || [snapshot[@"videoWidth"] intValue] > 0;
     NSString *mode = [snapshot[@"mode"] isKindOfClass:NSString.class] ? snapshot[@"mode"] : @"DirectInternet";
-    NSString *title = [snapshot[@"title"] isKindOfClass:NSString.class] ? snapshot[@"title"] : @"External PiP";
+    (void)mode;
+    NSString *title = [snapshot[@"title"] isKindOfClass:NSString.class] ? snapshot[@"title"] : @"BackThread Video";
     double pos = [snapshot[@"positionSeconds"] doubleValue];
     double dur = [snapshot[@"durationSeconds"] doubleValue];
 
@@ -328,22 +334,19 @@
         NSString *stage = [snapshot[@"stage"] isKindOfClass:NSString.class] ? snapshot[@"stage"] : @"idle";
         NSString *err = [snapshot[@"error"] isKindOfClass:NSString.class] ? snapshot[@"error"] : @"";
         if (err.length > 0) {
-            _emptyStateLabel.text = [NSString stringWithFormat:@"Handoff Error: %@", err];
+            _emptyStateLabel.text = [NSString stringWithFormat:@"Lỗi: %@", err];
         } else if ([stage isEqual:@"connecting"] || [stage isEqual:@"buffering"] || [stage isEqual:@"validating"]) {
-            _emptyStateLabel.text = [NSString stringWithFormat:@"Starting External PiP (%@)...", stage];
+            _emptyStateLabel.text = @"Đang lấy video sang iPhone…";
         } else {
-            _emptyStateLabel.text = @"External PiP ready\nSend HTTPS or local video from Windows";
+            _emptyStateLabel.text = @"Sẵn sàng phát video trên iPhone";
         }
     } else if (!ready) {
-        _emptyStateLabel.text = [NSString stringWithFormat:@"Audio playing on iPhone\n%@", title];
+        _emptyStateLabel.text = [NSString stringWithFormat:@"Đang phát âm thanh trên iPhone\n%@", title];
     }
 
-    NSString *shortMode = [mode isEqual:@"BufferedUsb"] ? @"Mode B" : @"Mode A";
-    UIColor *accent = [mode isEqual:@"BufferedUsb"] ? [BTTheme accentAmber] : [BTTheme accentTeal];
-    _modeBadge.text = usbConnected ? [NSString stringWithFormat:@" %@ ", shortMode] : [NSString stringWithFormat:@" %@ · Wi-Fi ", shortMode];
-    [BTTheme styleChipLabel:_modeBadge accent:accent];
+    _modeBadge.hidden = YES;
 
-    _titleLabel.text = title.length ? title : @"External PiP Media";
+    _titleLabel.text = title.length ? title : @"BackThread Video";
     [_playPauseButton setTitle:_isPlaying ? @"Pause" : @"Play" forState:UIControlStateNormal];
 
     double maxDur = MAX(1.0, isfinite(dur) ? dur : 1.0);
@@ -353,7 +356,7 @@
     }
     _seekSlider.enabled = active && dur > 0.5;
     _timeLabel.text = [NSString stringWithFormat:@"%@ / %@", [BTTheme formatDuration:pos], [BTTheme formatDuration:dur]];
-    _ambientChip.text = [NSString stringWithFormat:@" %@ · %@ ", shortMode, [BTTheme formatDuration:pos]];
+    _ambientChip.text = [NSString stringWithFormat:@" Video · %@ ", [BTTheme formatDuration:pos]];
 
     if (_ambientProgressTrack.bounds.size.width > 0) {
         double ratio = dur > 0.5 ? MAX(0.0, MIN(1.0, pos / maxDur)) : 0.0;

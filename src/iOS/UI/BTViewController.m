@@ -14,7 +14,25 @@
 #import "../Media/BTYouTubeEmbedController.h"
 #import "../Transport/BTWifiClient.h"
 #import <AVFoundation/AVFoundation.h>
+#import <AVKit/AVKit.h>
 #import <UserNotifications/UserNotifications.h>
+
+@interface BTNativeVideoViewController : AVPlayerViewController
+@property(nonatomic, copy, nullable) void (^onDismissed)(void);
+@end
+
+@implementation BTNativeVideoViewController
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    if (self.isBeingDismissed || self.presentingViewController == nil) {
+        if (self.onDismissed) {
+            void (^cb)(void) = self.onDismissed;
+            self.onDismissed = nil;
+            cb();
+        }
+    }
+}
+@end
 
 #pragma mark - Native QR Scanner Modal
 
@@ -353,6 +371,8 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 
     BTDirectMediaPlayer *_directPlayer;
     BTYouTubeEmbedController *_embedController;
+    BTNativeVideoViewController *_nativeVideoVC;
+    BOOL _dismissingVideoProgrammatically;
 
     BOOL _fullscreenVideo;
     BOOL _ambientDimmed;
@@ -409,9 +429,6 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         [bufferedRef ingestChunkForStreamId:streamId offset:offset bytes:bytes];
     };
 
-    if (_mediaVC.videoSurfaceView) {
-        [_mediaVC.videoSurfaceView attachPlayerLayer:_directPlayer.playerLayer];
-    }
     if (_mediaVC.nowPlayingView) {
         [_mediaVC.nowPlayingView updateVolume:[agent currentVolume]];
     }
@@ -487,7 +504,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     np.onNextTapped = ^{ [weakSelf sendWindowsMediaCommand:@"next" seconds:0]; };
     np.onSeekCommitted = ^(double seconds) { [weakSelf handleSeek:seconds]; };
     np.onReturnToWindowsTapped = ^{ [weakSelf handleReturnToWindows]; };
-    np.onOpenVideoFocusTapped = ^{ [weakSelf setVideoFullscreen:YES ambient:NO]; };
+    np.onOpenVideoFocusTapped = ^{ [weakSelf presentNativeVideoPlayer]; };
     np.onOpenSettingsTapped = ^{ weakSelf.selectedIndex = BTTabSettings; };
     np.onVolumeChanged = ^(float value) {
         BTViewController *strong = weakSelf;
@@ -687,12 +704,52 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 }
 
 - (void)updateVideoPresentation {
-    NSString *stage = BTSafeStr(_latestPlayerSnapshot[@"stage"], @"idle");
-    BOOL startingVideo = [stage isEqualToString:@"connecting"] || [stage isEqualToString:@"buffering"] || [stage isEqualToString:@"ready"] || [stage isEqualToString:@"playing"];
-    BOOL independentVideo = (_directPlayer.independentActive || startingVideo) && _directPlayer.hasVideoTrack;
-    BOOL showCompact = (independentVideo && !_embedController);
-    [_mediaVC updateVideoFullscreen:_fullscreenVideo ambient:_ambientDimmed showCompact:showCompact];
+    [_mediaVC updateVideoFullscreen:NO ambient:NO showCompact:NO];
     [self.view bringSubviewToFront:_notificationOverlay];
+}
+
+- (void)presentNativeVideoPlayer {
+    if (_nativeVideoVC || !_directPlayer.player) return;
+    BTNativeVideoViewController *vc = [BTNativeVideoViewController new];
+    vc.player = _directPlayer.player;
+    vc.showsPlaybackControls = YES;
+    vc.entersFullScreenWhenPlaybackBegins = NO;
+    vc.modalPresentationStyle = UIModalPresentationFullScreen;
+    __weak typeof(self) weakSelf = self;
+    vc.onDismissed = ^{
+        BTViewController *strong = weakSelf;
+        if (!strong) return;
+        BOOL wasProgrammatic = strong->_dismissingVideoProgrammatically;
+        strong->_nativeVideoVC = nil;
+        strong->_autoEnteredSessionId = nil;
+        strong->_fullscreenVideo = NO;
+        strong->_dismissingVideoProgrammatically = NO;
+        if (!wasProgrammatic && (strong->_directPlayer.independentActive || strong->_directPlayer.player.currentItem != nil)) {
+            [strong handleReturnToWindows];
+        } else {
+            [strong updateTabBarVisibilityForSize:strong.view.bounds.size];
+            [strong updateVideoPresentation];
+            [strong refreshMediaUI];
+        }
+    };
+    _nativeVideoVC = vc;
+    self.selectedIndex = BTTabMedia;
+    [self presentViewController:vc animated:YES completion:nil];
+}
+
+- (void)dismissNativeVideoPlayerProgrammatically {
+    if (!_nativeVideoVC) return;
+    _dismissingVideoProgrammatically = YES;
+    BTNativeVideoViewController *vc = _nativeVideoVC;
+    __weak typeof(self) weakSelf = self;
+    [vc dismissViewControllerAnimated:YES completion:^{
+        BTViewController *strong = weakSelf;
+        if (!strong) return;
+        strong->_dismissingVideoProgrammatically = NO;
+        if (strong->_nativeVideoVC == vc) {
+            strong->_nativeVideoVC = nil;
+        }
+    }];
 }
 
 #pragma mark - Media & Agent Actions
@@ -722,6 +779,8 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 }
 
 - (void)handleReturnToWindows {
+    _autoEnteredSessionId = nil;
+    [self dismissNativeVideoPlayerProgrammatically];
     double pos = 0;
     if (_embedController) {
         [self teardownYouTubeEmbed];
@@ -767,7 +826,6 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 
 - (void)handleDirectPlayerSnapshot:(NSDictionary *)snapshot {
     _latestPlayerSnapshot = snapshot ?: @{@"independentActive": @NO};
-    [_mediaVC.videoSurfaceView updateWithSnapshot:_latestPlayerSnapshot usbConnected:_usbConnected];
 
     NSString *sid = BTSafeStr(_latestPlayerSnapshot[@"sessionId"], @"");
     BOOL active = [_latestPlayerSnapshot[@"independentActive"] boolValue];
@@ -776,9 +834,11 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     if (active || [stage isEqualToString:@"failed"] || [stage isEqualToString:@"cancelled"]) {
         [_mediaVC.nowPlayingView setOffloadPending:NO message:nil];
     }
-    if (active && hasVideo && sid.length && ![sid isEqualToString:_autoEnteredSessionId]) {
+    if ((active || [stage isEqualToString:@"ready"] || [stage isEqualToString:@"playing"]) &&
+        (_directPlayer.hasVideoTrack || hasVideo) &&
+        sid.length && ![sid isEqualToString:_autoEnteredSessionId]) {
         _autoEnteredSessionId = [sid copy];
-        [self setVideoFullscreen:YES ambient:NO];
+        [self presentNativeVideoPlayer];
     } else {
         [self updateVideoPresentation];
     }
@@ -933,10 +993,14 @@ static UIColor *BTSubtleConnectedDotColor(void) {
             [_directPlayer startHandoffWithPayload:body ?: @{}];
         }
     } else if ([type isEqualToString:@"media.handoff.cancel"]) {
+        _autoEnteredSessionId = nil;
+        [self dismissNativeVideoPlayerProgrammatically];
         [self teardownYouTubeEmbed];
         [_directPlayer cancelHandoffWithReason:BTSafeStr(body[@"reason"], @"Cancelled by Windows")];
         if (_fullscreenVideo) [self setVideoFullscreen:NO ambient:NO];
     } else if ([type isEqualToString:@"media.return_to_windows"]) {
+        _autoEnteredSessionId = nil;
+        [self dismissNativeVideoPlayerProgrammatically];
         [self teardownYouTubeEmbed];
         [_directPlayer stopAndReturnToWindows];
         if (_fullscreenVideo) [self setVideoFullscreen:NO ambient:NO];
