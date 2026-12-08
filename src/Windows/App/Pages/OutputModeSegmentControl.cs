@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Media;
 
 namespace BackThread.App.Pages;
 
-internal sealed class OutputModeSegmentControl : UserControl
+internal sealed partial class OutputModeSegmentControl : UserControl
 {
     private readonly Button phoneButton;
     private readonly Button bothButton;
