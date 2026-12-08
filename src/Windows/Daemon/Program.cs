@@ -205,7 +205,9 @@ public static class Program
                 KeyFile = Path.Combine(userConfigDir, "session.key"),
                 Transport = "auto",
                 Lan = new LanConfig { Enabled = false },
-                AudioOutputMode = AudioOutputMode.Both
+                AudioOutputMode = AudioOutputMode.Both,
+                CollectWindowsNotifications = true,
+                HideSensitive = false
             };
             File.WriteAllText(userConfig, WireJson.String(defaults));
         }

@@ -403,7 +403,6 @@ static NSString *BTNotifStr(id val, NSString *fallback) {
         NSInteger p = [ev[@"priority"] integerValue];
         BOOL isRead = [ev[@"read"] boolValue];
         NSString *meta = BTNotifStr(ev[@"appName"], BTNotifStr(ev[@"source"], @"Windows"));
-        NSString *ts = [self formattedTimestampForEvent:ev];
 
         UIView *unreadDot = [UIView new];
         unreadDot.backgroundColor = [BTTheme systemTintColor];
@@ -414,7 +413,7 @@ static NSString *BTNotifStr(id val, NSString *fallback) {
         [unreadDot.heightAnchor constraintEqualToConstant:7.0].active = YES;
 
         UILabel *metaLbl = [BTTheme labelWithSize:11 weight:UIFontWeightBold color:p >= 3 ? [BTTheme accentRed] : (p == 2 ? [BTTheme accentAmber] : [BTTheme accentBlue])];
-        metaLbl.text = ts.length ? [NSString stringWithFormat:@"%@ · %@", meta, ts] : meta;
+        metaLbl.text = meta;
 
         UIStackView *leftMeta = [[UIStackView alloc] initWithArrangedSubviews:@[unreadDot, metaLbl]];
         leftMeta.axis = UILayoutConstraintAxisHorizontal;

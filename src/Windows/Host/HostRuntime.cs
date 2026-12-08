@@ -1275,7 +1275,7 @@ public sealed partial class HostRuntime : IDisposable
             {
                 if (peers.Selected is not null || OmniPush.IsEnabled)
                     await collector.CollectAsync(async (e, token) => { await PublishAsync(e, token); }, ct, config);
-                await Task.Delay(5000, ct);
+                await Task.Delay(2000, ct);
             }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested) { Log?.Invoke("Windows notification collection unavailable: " + ex.Message + "; use the opt-in /v1/events API"); }
@@ -1882,7 +1882,7 @@ public sealed partial class HostRuntime : IDisposable
         var health = await OmniPush.CheckHealthAsync(ct).ConfigureAwait(false);
         string title = "Đồng bộ thông báo đã sẵn sàng";
         string subtitle = $"Từ {Environment.MachineName}";
-        string body = $"Thông báo Windows sẽ hiển thị tức thì trên iPhone ({DateTime.Now:HH:mm}).";
+        string body = "Thông báo Windows sẽ hiển thị tức thì trên iPhone.";
 
         bool alertSent = false;
         string summary = health.Summary;

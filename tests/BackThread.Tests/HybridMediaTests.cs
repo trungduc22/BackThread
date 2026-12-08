@@ -987,6 +987,76 @@ internal static class HybridMediaTests
             Check.True(!HostRuntime.TitlesHaveReasonableOverlap("Funny Cat Compilation 2026", "Unrelated Cooking Pasta Recipe Tutorial"));
             return Task.CompletedTask;
         });
+
+        await test("events.wpndatabase-phone-link-and-windows-toast-xml-parser", () =>
+        {
+            const string phoneLinkZalo = """
+                <toast launch="ms-phone:phonenotifications?deviceid=dev1&amp;packagename=vn.com.vng.zingalo" activationType="protocol">
+                  <visual><binding template="ToastGeneric">
+                    <text id="1">Zalo</text>
+                    <text id="2">zStyle – Phong cách Zalo</text>
+                    <text id="3">Tin nhắn mới</text>
+                  </binding></visual>
+                </toast>
+                """;
+            Check.True(NotificationCollector.TryParseWindowsToastXml(
+                "Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_vn.com.vng.zingalo",
+                phoneLinkZalo,
+                out string zaloApp,
+                out string zaloTitle,
+                out string zaloBody,
+                out _));
+            Check.Equal("Zalo", zaloApp);
+            Check.Equal("zStyle – Phong cách Zalo", zaloTitle);
+            Check.Equal("Tin nhắn mới", zaloBody);
+
+            const string phoneLinkSingleLine = """
+                <toast launch="ms-phone:phonenotifications?deviceid=dev1">
+                  <visual><binding template="ToastGeneric">
+                    <text id="1">Bạn có 1 bình luận mới</text>
+                  </binding></visual>
+                  <actions><action arguments="ToastNotificationAppName=Facebook&amp;deviceId=dev1" /></actions>
+                </toast>
+                """;
+            Check.True(NotificationCollector.TryParseWindowsToastXml(
+                "Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_com.facebook.Facebook",
+                phoneLinkSingleLine,
+                out string fbApp,
+                out string fbTitle,
+                out _,
+                out _));
+            Check.Equal("Facebook", fbApp);
+            Check.Equal("Bạn có 1 bình luận mới", fbTitle);
+
+            const string winToast = """
+                <toast><visual><binding template="ToastGeneric">
+                  <text>Antigravity</text>
+                  <text>Agent finished</text>
+                </binding></visual></toast>
+                """;
+            Check.True(NotificationCollector.TryParseWindowsToastXml(
+                "electron.app.Antigravity",
+                winToast,
+                out string winApp,
+                out string winTitle,
+                out string winBody,
+                out _));
+            Check.Equal("Antigravity", winApp);
+            Check.Equal("Agent finished", winTitle);
+            Check.Equal("", winBody);
+
+            const string selfToast = """
+                <toast launch="action=open;appId=backthread;notificationId=123"><visual><binding template="ToastGeneric">
+                  <text>BackThread</text>
+                  <text>Test</text>
+                </binding></visual></toast>
+                """;
+            Check.True(!NotificationCollector.TryParseWindowsToastXml(
+                "{BC85270F-E55D-45D4-879F-2ED8323DA89E}",
+                selfToast,
+                out _, out _, out _, out _));
+            return Task.CompletedTask;
+        });
     }
 
     private sealed class StubYouTubeStreamResolver(ResolvedDirectStream stream) : IYouTubeStreamResolver
