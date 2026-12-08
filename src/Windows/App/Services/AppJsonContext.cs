@@ -32,7 +32,8 @@ internal sealed record OmniPushSettingsRequest(
     bool EnableSignals = false,
     int BatteryIntervalSec = 90,
     string? CaDerBase64 = null,
-    string? SpkiSha256Base64 = null);
+    string? SpkiSha256Base64 = null,
+    string? Mode = null);
 
 internal sealed record PeerTargetRequest(string PeerId, long Generation);
 internal sealed record PeerGainUpdate(string PeerId, long Generation, float Gain);

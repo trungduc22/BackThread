@@ -5,26 +5,87 @@
     xmlns:ds="using:NativeShellKit.DesignSystem.Controls"
     Background="Transparent">
     <ds:SettingsPageLayout
-        Title="Notifications"
-        Subtitle="Windows notification listener status and in-app notification preferences.">
+        x:Name="PageLayout"
+        Title="Thông báo &amp; OmniPush"
+        Subtitle="Đồng bộ thông báo Windows sang iPhone tự động ngay khi quét mã QR.">
         <ds:SettingsPageLayout.HeaderAction>
-            <Button Content="Refresh" Click="OnRefreshClick" />
+            <Button x:Name="RefreshBtn" Content="Làm mới" Click="OnRefreshClick" />
         </ds:SettingsPageLayout.HeaderAction>
         <ds:SettingsPageLayout.BannerContent>
             <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="True" Severity="Informational" />
         </ds:SettingsPageLayout.BannerContent>
 
-        <StackPanel Spacing="8">
-            <TextBlock Text="Forwarding listener" Style="{StaticResource SettingsSectionHeaderStyle}" />
+        <StackPanel Spacing="10">
+            <!-- Hero Status + 1-Click Test Card -->
+            <Border Style="{StaticResource SettingsRowBorderStyle}" Padding="18,16">
+                <StackPanel Spacing="12">
+                    <Grid ColumnSpacing="14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border
+                            x:Name="HeroIconHost"
+                            Width="42"
+                            Height="42"
+                            CornerRadius="10"
+                            Background="{ThemeResource NskAccentSubtleBrush}"
+                            VerticalAlignment="Top" />
+                        <StackPanel Grid.Column="1" Spacing="4">
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <TextBlock
+                                    x:Name="HeroTitleText"
+                                    Text="Đồng bộ tức thì qua OmniPush"
+                                    Style="{StaticResource SubtitleTextBlockStyle}"
+                                    TextWrapping="Wrap" />
+                                <Border
+                                    x:Name="HeroBadge"
+                                    CornerRadius="10"
+                                    Padding="10,3"
+                                    VerticalAlignment="Center"
+                                    Background="{ThemeResource NskStatusOfflineBgBrush}">
+                                    <TextBlock
+                                        x:Name="HeroBadgeText"
+                                        Text="Đang kiểm tra…"
+                                        FontSize="12"
+                                        FontWeight="SemiBold"
+                                        Foreground="{ThemeResource NskStatusOfflineFgBrush}" />
+                                </Border>
+                            </StackPanel>
+                            <TextBlock
+                                x:Name="HeroSubtitleText"
+                                Text="Quét mã QR trong mục Thiết bị — nếu iPhone có tweak OmniPush, đồng bộ thông báo sẽ tự nối ngay mà không cần cấu hình."
+                                Style="{StaticResource SettingsDescriptionStyle}" />
+                            <TextBlock
+                                x:Name="HeroEndpointText"
+                                Text="Đang kiểm tra máy chủ cục bộ…"
+                                Style="{StaticResource SettingsDescriptionStyle}"
+                                Opacity="0.85" />
+                        </StackPanel>
+                    </Grid>
 
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="2">
-                    <TextBlock Text="Windows notification listener" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                    <TextBlock x:Name="ListenerStatusText" Text="Checking listener diagnostics…" Style="{StaticResource SettingsDescriptionStyle}" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button
+                            x:Name="SendTestToIphoneBtn"
+                            Content="Gửi thông báo thử sang iPhone"
+                            Style="{StaticResource AccentButtonStyle}"
+                            Click="OnOmniPushTestClick" />
+                        <Button
+                            x:Name="OpenQrPairBtn"
+                            Content="Quét mã QR ghép nối"
+                            Click="OnOpenQrPairClick" />
+                        <Button
+                            x:Name="SendLocalToastBtn"
+                            Content="Thử trên PC"
+                            Click="OnTestNotificationClick" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
 
-            <TextBlock Text="Desktop preferences" Style="{StaticResource SettingsSectionHeaderStyle}" />
+            <TextBlock
+                x:Name="GeneralSectionHeader"
+                Text="Tùy chọn đồng bộ"
+                Style="{StaticResource SettingsSectionHeaderStyle}" />
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
                 <Grid ColumnSpacing="12">
@@ -33,111 +94,148 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Spacing="2" VerticalAlignment="Center">
-                        <TextBlock Text="Quiet hours" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="Suppresses non-critical in-app notification banners in BackThread Settings." Style="{StaticResource SettingsDescriptionStyle}" />
-                    </StackPanel>
-                    <ToggleSwitch
-                        x:Name="QuietHoursToggle"
-                        Grid.Column="1"
-                        VerticalAlignment="Center"
-                        OnContent="On"
-                        OffContent="Off"
-                        MinWidth="0"
-                        Toggled="OnQuietHoursToggled" />
-                </Grid>
-            </Border>
-
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Spacing="2" VerticalAlignment="Center">
-                        <TextBlock Text="Test notification" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="Send a sample notification through BackThread's notification channel." Style="{StaticResource SettingsDescriptionStyle}" />
-                    </StackPanel>
-                    <Button Grid.Column="1" VerticalAlignment="Center" Content="Send test" Click="OnTestNotificationClick" />
-                </Grid>
-            </Border>
-
-            <TextBlock Text="OmniPush (APNs-free iPhone alerts)" Style="{StaticResource SettingsSectionHeaderStyle}" />
-
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Spacing="2" VerticalAlignment="Center">
-                        <TextBlock Text="Auto-pair OmniPush with QR &amp; USB" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="Registers iPhone as a desk-only receiver and provisions its config when scanning BackThread QR." Style="{StaticResource SettingsDescriptionStyle}" />
+                        <TextBlock
+                            x:Name="AutoPairTitleText"
+                            Text="Tự động nối OmniPush khi quét mã QR &amp; USB"
+                            Style="{StaticResource BodyTextBlockStyle}"
+                            TextWrapping="Wrap" />
+                        <TextBlock
+                            x:Name="AutoPairDescText"
+                            Text="Tự tạo khóa bảo mật và cấp cấu hình cho tweak OmniPush trên iPhone ngay trong lúc ghép nối BackThread."
+                            Style="{StaticResource SettingsDescriptionStyle}" />
                     </StackPanel>
                     <ToggleSwitch
                         x:Name="OmniPushEnabledToggle"
                         Grid.Column="1"
                         VerticalAlignment="Center"
-                        OnContent="On"
-                        OffContent="Off"
-                        MinWidth="0" />
+                        OnContent="Bật"
+                        OffContent="Tắt"
+                        MinWidth="0"
+                        Toggled="OnOmniPushEnabledToggled" />
                 </Grid>
             </Border>
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="12">
-                    <TextBox
-                        x:Name="OmniPushUrlsBox"
-                        Header="Relay HTTPS URL(s) (LAN / Cloudflare Workers)"
-                        PlaceholderText="https://192.168.1.117:8443&#10;https://omnipush.example.workers.dev"
-                        AcceptsReturn="True"
-                        MaxHeight="96"
-                        TextWrapping="Wrap" />
-                    <PasswordBox
-                        x:Name="OmniPushAdminTokenBox"
-                        Header="Relay Admin Token"
-                        PlaceholderText="Enter admin bearer token" />
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <PasswordBox
-                            x:Name="OmniPushDeskKeyBox"
-                            Header="Desk Zone Key (64 hex)"
-                            PlaceholderText="64 hex characters (32 bytes)" />
-                        <Button
-                            Grid.Column="1"
-                            VerticalAlignment="Bottom"
-                            Content="Generate key"
-                            Click="OnOmniPushGenerateKeyClick" />
-                    </Grid>
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBox
-                            x:Name="OmniPushCaDerBox"
-                            Header="LAN CA Certificate (Base64 DER, optional)"
-                            PlaceholderText="Optional for LAN HTTPS; keeps existing CA when unchanged"
-                            MaxHeight="72"
-                            TextWrapping="Wrap" />
-                        <Button
-                            Grid.Column="1"
-                            VerticalAlignment="Bottom"
-                            Content="Browse .cer…"
-                            Click="OnOmniPushBrowseCaClick" />
-                    </Grid>
-                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
-                        <Button Content="Save OmniPush" Style="{StaticResource AccentButtonStyle}" Click="OnOmniPushSaveClick" />
-                        <Button Content="Test relay" Click="OnOmniPushTestClick" />
-                    </StackPanel>
+                <StackPanel Spacing="2">
                     <TextBlock
-                        x:Name="OmniPushStatusText"
-                        Text="Loading OmniPush configuration…"
+                        x:Name="ListenerHeaderText"
+                        Text="Nguồn thông báo Windows"
+                        Style="{StaticResource BodyTextBlockStyle}"
+                        TextWrapping="Wrap" />
+                    <TextBlock
+                        x:Name="ListenerStatusText"
+                        Text="Đang kiểm tra trình lắng nghe thông báo Windows…"
                         Style="{StaticResource SettingsDescriptionStyle}" />
                 </StackPanel>
             </Border>
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock
+                            x:Name="QuietHoursTitleText"
+                            Text="Giờ yên lặng trên PC"
+                            Style="{StaticResource BodyTextBlockStyle}"
+                            TextWrapping="Wrap" />
+                        <TextBlock
+                            x:Name="QuietHoursDescText"
+                            Text="Ẩn tạm thời các thông báo phụ trong ứng dụng BackThread trên Windows."
+                            Style="{StaticResource SettingsDescriptionStyle}" />
+                    </StackPanel>
+                    <ToggleSwitch
+                        x:Name="QuietHoursToggle"
+                        Grid.Column="1"
+                        VerticalAlignment="Center"
+                        OnContent="Bật"
+                        OffContent="Tắt"
+                        MinWidth="0"
+                        Toggled="OnQuietHoursToggled" />
+                </Grid>
+            </Border>
+
+            <!-- Advanced External Relay Settings (collapsed by default) -->
+            <Expander
+                x:Name="AdvancedRelayExpander"
+                Header="Cấu hình máy chủ OmniPush riêng (nâng cao)"
+                IsExpanded="False"
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch"
+                Margin="0,6,0,0">
+                <StackPanel Spacing="12" Padding="4,8">
+                    <RadioButtons
+                        x:Name="RelayModeSelector"
+                        Header="Chế độ máy chủ OmniPush"
+                        SelectedIndex="0"
+                        SelectionChanged="OnRelayModeChanged">
+                        <x:String>Tích hợp sẵn trong BackThread (khuyên dùng · không cần cấu hình)</x:String>
+                        <x:String>Máy chủ OmniPush bên ngoài (Cloudflare Workers / Relay riêng)</x:String>
+                    </RadioButtons>
+
+                    <StackPanel x:Name="ExternalRelayPanel" Spacing="10" Visibility="Collapsed">
+                        <TextBox
+                            x:Name="OmniPushUrlsBox"
+                            Header="Địa chỉ HTTPS Relay (LAN / Cloudflare Workers)"
+                            PlaceholderText="https://192.168.1.128:8443&#10;https://omnipush.example.workers.dev"
+                            AcceptsReturn="True"
+                            MaxHeight="96"
+                            TextWrapping="Wrap" />
+                        <PasswordBox
+                            x:Name="OmniPushAdminTokenBox"
+                            Header="Admin Token"
+                            PlaceholderText="Nhập admin bearer token" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <PasswordBox
+                                x:Name="OmniPushDeskKeyBox"
+                                Header="Desk Zone Key (64 ký tự hex)"
+                                PlaceholderText="64 ký tự hex (32 byte)" />
+                            <Button
+                                x:Name="GenerateDeskKeyBtn"
+                                Grid.Column="1"
+                                VerticalAlignment="Bottom"
+                                Content="Tạo khóa"
+                                Click="OnOmniPushGenerateKeyClick" />
+                        </Grid>
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox
+                                x:Name="OmniPushCaDerBox"
+                                Header="Chứng chỉ LAN CA (Base64 DER, tùy chọn)"
+                                PlaceholderText="Để trống nếu giữ CA hiện tại"
+                                MaxHeight="72"
+                                TextWrapping="Wrap" />
+                            <Button
+                                x:Name="BrowseCaBtn"
+                                Grid.Column="1"
+                                VerticalAlignment="Bottom"
+                                Content="Chọn .cer…"
+                                Click="OnOmniPushBrowseCaClick" />
+                        </Grid>
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                        <Button
+                            x:Name="SaveAdvancedBtn"
+                            Content="Lưu cấu hình nâng cao"
+                            Style="{StaticResource AccentButtonStyle}"
+                            Click="OnOmniPushSaveClick" />
+                    </StackPanel>
+                    <TextBlock
+                        x:Name="OmniPushStatusText"
+                        Text="Đang tải cấu hình…"
+                        Style="{StaticResource SettingsDescriptionStyle}" />
+                </StackPanel>
+            </Expander>
         </StackPanel>
     </ds:SettingsPageLayout>
 </Page>

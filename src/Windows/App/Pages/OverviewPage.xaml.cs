@@ -149,7 +149,8 @@ public sealed partial class OverviewPage : Page
         });
         var chevron = NskIcon.Create("chevron_right");
         chevron.VerticalAlignment = VerticalAlignment.Center;
-        chevron.Opacity = 0.7;
+        chevron.Opacity = 0.6;
+        chevron.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(160) };
 
         Grid.SetColumn(icon, 0);
         Grid.SetColumn(labels, 1);
@@ -161,14 +162,11 @@ public sealed partial class OverviewPage : Page
         var btn = new Button
         {
             Content = grid,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(14, 10, 14, 10),
-            CornerRadius = new CornerRadius(8),
-            Background = ResBrush("NskSurfaceCardBrush"),
-            BorderBrush = ResBrush("NskStrokeCardBrush"),
-            BorderThickness = new Thickness(1)
+            Style = (Style)Application.Current.Resources["QuickActionCardButtonStyle"]
         };
+        btn.PointerEntered += (_, _) => chevron.Opacity = 1.0;
+        btn.PointerExited += (_, _) => chevron.Opacity = 0.6;
+        btn.PointerCanceled += (_, _) => chevron.Opacity = 0.6;
         btn.Click += (_, _) => navigate(route);
         return btn;
     }

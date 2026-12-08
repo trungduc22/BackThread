@@ -195,7 +195,7 @@ public sealed partial class MainWindow : Window
         Add("deck", localization.T("nav.deck"), "grid", () => new StreamDeckPage(daemon, localization), 11, hidden: true);
         Add("connection", localization.T("nav.connection"), "wifi_1", () => new ConnectionPage(daemon, NavigateTo, localization), 12, hidden: true);
         Add("media", localization.T("nav.media"), "play", () => new MediaPipPage(daemon), 13, hidden: true);
-        Add("notifications", localization.T("nav.notifications"), "alert", () => new NotificationsIntegrationsPage(daemon, notifications), 14, hidden: true);
+        Add("notifications", localization.T("nav.notifications"), "alert", () => new NotificationsIntegrationsPage(daemon, notifications, localization, NavigateTo), 14, hidden: true);
         Add("workers", localization.T("nav.workers"), "bot", () => new WorkersRulesPage(daemon), 15, hidden: true);
         Add("settings", sdkText["Settings"], "settings", CreateSettings, 9, footer: true);
         Add("diagnostics", sdkText["Diagnostics"], "stethoscope", () => new DiagnosticsPage(sdkText, logger),

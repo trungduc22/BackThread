@@ -122,7 +122,8 @@ public sealed class HostRuntime : IDisposable
             Path.Combine(appDataRoot, "omnipush.json"),
             omniPushSecrets,
             httpHandler,
-            allowLoopbackOmniPushForTests);
+            allowLoopbackOmniPushForTests,
+            enableBuiltInByDefault: config.Transport != "localhost" && httpHandler is null && config.OmniPush.ServerUrls.Length == 0);
         OmniPush.Log += msg => Log?.Invoke(msg);
 
         string defaultRegistryName = string.Equals(config.Transport, "localhost", StringComparison.OrdinalIgnoreCase)
@@ -329,6 +330,7 @@ public sealed class HostRuntime : IDisposable
     public PairingSessionSnapshot StartQrPairing()
     {
         EnsureLanServerStarted();
+        OmniPush.EnsureStartedIfEnabled();
         var server = lanServer ?? throw new InvalidOperationException("Wi-Fi TLS listener is not enabled");
         var hosts = LanNetworkDiscovery.GetReachableAddresses();
         return Pairing.CreateSession(Environment.MachineName, server.Fingerprint, server.Port, hosts);
@@ -571,6 +573,8 @@ public sealed class HostRuntime : IDisposable
             try { EnsureLanServerStarted(); }
             catch (Exception ex) { Log?.Invoke("Wi-Fi TLS listener unavailable: " + ex.Message); }
         }
+        try { OmniPush.EnsureStartedIfEnabled(); }
+        catch (Exception ex) { Log?.Invoke("OmniPush built-in relay unavailable: " + ex.Message); }
 
         // Bounded 2-worker command queue replaces unbounded Task.Run dispatch on weak PCs.
         var queue = Channel.CreateBounded<Func<Task>>(new BoundedChannelOptions(32) { FullMode = BoundedChannelFullMode.Wait });
@@ -1232,7 +1236,7 @@ public sealed class HostRuntime : IDisposable
         {
             while (!ct.IsCancellationRequested)
             {
-                if (peers.Selected is not null)
+                if (peers.Selected is not null || OmniPush.IsEnabled)
                     await collector.CollectAsync(async (e, token) => { await PublishAsync(e, token); }, ct, config);
                 await Task.Delay(5000, ct);
             }
@@ -1730,11 +1734,99 @@ public sealed class HostRuntime : IDisposable
     public async Task<object> PublishAsync(CompanionEvent e, CancellationToken ct)
     {
         var accepted = events.Accept(e); if (accepted is null) return global::BackThread.Transport.WireJson.Object(("accepted", false));
-        var c = connection ?? throw new IOException("Agent is not connected");
+
+        bool omniSent = false;
+        if (OmniPush.IsEnabled)
+        {
+            try
+            {
+                var omniResult = await OmniPush.SendAlertAsync(
+                    appId: accepted.Source,
+                    appName: string.IsNullOrWhiteSpace(accepted.AppName) ? accepted.Source : accepted.AppName!,
+                    title: accepted.Title,
+                    body: accepted.Body,
+                    category: accepted.Category ?? "windows.toast",
+                    priority: accepted.Priority,
+                    redactWhenLocked: accepted.Sensitive,
+                    ct: ct).ConfigureAwait(false);
+                omniSent = omniResult.Sent;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                Log?.Invoke("OmniPush publish warning: " + ex.Message);
+            }
+        }
+
+        var c = connection;
+        if (c is null)
+        {
+            if (omniSent)
+            {
+                notificationPreviews.Add(accepted);
+                return global::BackThread.Transport.WireJson.Object(("accepted", true), ("omniPushSent", true));
+            }
+            throw new IOException("Agent is not connected");
+        }
+
         var reply = await c.RequestAsync(LogicalChannel.Notifications, "event.publish", accepted, ct);
         if (reply.Body.TryGetProperty("accepted", out var acknowledged) && acknowledged.ValueKind == JsonValueKind.True)
             notificationPreviews.Add(accepted);
         return reply.Body;
+    }
+
+    public async Task<OmniPushHealthSnapshot> SendTestNotificationAsync(CancellationToken ct)
+    {
+        var health = await OmniPush.CheckHealthAsync(ct).ConfigureAwait(false);
+        string title = "BackThread · Kiểm tra đồng bộ";
+        string body = $"Thông báo thử từ {Environment.MachineName} ({DateTime.Now:HH:mm:ss})";
+
+        bool alertSent = false;
+        string summary = health.Summary;
+        if (OmniPush.IsEnabled)
+        {
+            var dispatch = await OmniPush.SendAlertAsync(
+                appId: "backthread",
+                appName: "BackThread",
+                title: title,
+                body: body,
+                category: "backthread.test",
+                priority: 2,
+                redactWhenLocked: false,
+                ct: ct).ConfigureAwait(false);
+            alertSent = dispatch.Sent;
+            if (!string.IsNullOrWhiteSpace(dispatch.Summary))
+                summary = dispatch.Summary;
+        }
+
+        bool peerNotified = false;
+        if (connection is { } c)
+        {
+            try
+            {
+                var evt = new BackThread.Events.CompanionEvent(
+                    Id: "bt-test-" + Guid.NewGuid().ToString("N")[..12],
+                    Source: "backthread.test",
+                    Title: title,
+                    Body: body,
+                    Priority: 2,
+                    ExpiresUtc: DateTimeOffset.UtcNow.AddMinutes(3),
+                    Sensitive: false,
+                    AppName: "BackThread",
+                    Category: "backthread.test",
+                    CreatedUtc: DateTimeOffset.UtcNow);
+                var reply = await c.RequestAsync(LogicalChannel.Notifications, "event.publish", evt, ct).ConfigureAwait(false);
+                peerNotified = reply.Body.TryGetProperty("accepted", out var ack) && ack.ValueKind == JsonValueKind.True;
+            }
+            catch { }
+        }
+
+        return health with
+        {
+            Healthy = health.Healthy || peerNotified,
+            Summary = summary,
+            TestAlertSent = alertSent,
+            BackThreadPeerNotified = peerNotified
+        };
     }
 
     public CompanionEvent[] History() => events.History();

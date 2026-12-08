@@ -84,7 +84,7 @@ public sealed class LanCertificateStore
         RestrictToOwner(path);
     }
 
-    internal static void RestrictToOwner(string path)
+    public static void RestrictToOwner(string path)
     {
         try
         {

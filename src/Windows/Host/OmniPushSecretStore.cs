@@ -14,6 +14,7 @@ public static class OmniPushSecretKeys
 {
     public const string AdminToken = "AdminToken";
     public const string DeskKey = "DeskKey";
+    public const string BuiltInSenderSecret = "BuiltInSenderSecret";
 }
 
 /// <summary>

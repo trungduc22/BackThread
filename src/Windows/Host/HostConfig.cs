@@ -21,6 +21,9 @@ public sealed record LanConfig
 public sealed record OmniPushConfig
 {
     public bool Enabled { get; set; }
+    /// <summary>builtin | external (empty infers external when ServerUrls is non-empty, otherwise builtin)</summary>
+    public string Mode { get; set; } = "";
+    public int BuiltInPort { get; set; } = 23454;
     public string[] ServerUrls { get; set; } = [];
     public string? CaDerBase64 { get; set; }
     public string? SpkiSha256Base64 { get; set; }
@@ -94,12 +97,17 @@ public sealed record HostConfig
             throw new InvalidDataException("defaultQualityCap must be auto, 720p, 480p, or audio-only");
         if (c.Rules.Length > 64)
             throw new InvalidDataException("At most 64 automation rules are supported");
+        string opMode = string.IsNullOrWhiteSpace(c.OmniPush.Mode) ? "builtin" : c.OmniPush.Mode.Trim().ToLowerInvariant();
+        if (opMode is not ("builtin" or "external"))
+            throw new InvalidDataException("omniPush.mode must be builtin or external");
+        if (c.OmniPush.BuiltInPort != 0 && (c.OmniPush.BuiltInPort is < 1024 or > 65535 || c.OmniPush.BuiltInPort == c.ApiPort || c.OmniPush.BuiltInPort == c.DevicePort))
+            throw new InvalidDataException("Invalid omniPush.builtInPort");
         if (c.OmniPush.BatteryIntervalSec is < 15 or > 600)
             throw new InvalidDataException("omniPush.batteryIntervalSec must be between 15 and 600");
         if (c.OmniPush.ServerUrls.Length > 8 || c.OmniPush.ServerUrls.Any(u => !IsValidHttpsOrigin(u)))
             throw new InvalidDataException("omniPush.serverUrls must contain up to 8 valid HTTPS origins");
-        if (c.OmniPush.Enabled && c.OmniPush.ServerUrls.Length == 0)
-            throw new InvalidDataException("omniPush.serverUrls requires at least 1 HTTPS origin when enabled");
+        if (c.OmniPush.Enabled && opMode == "external" && c.OmniPush.ServerUrls.Length == 0)
+            throw new InvalidDataException("omniPush.serverUrls requires at least 1 HTTPS origin when enabled in external mode");
         return c;
     }
 

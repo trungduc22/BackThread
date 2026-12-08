@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using BackThread.Host;
@@ -304,6 +306,163 @@ internal static class OmniPushPairingTests
                 }
             });
         }
+
+        await test("omnipush.builtin-zero-config-qr-stream-and-alert", async () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(root, "op-builtin")).FullName;
+            using var cert = LanCertificateStore.LoadOrCreate(Path.Combine(dir, "host.pfx"), "ZeroConfigPC");
+            string fp = LanCertificateStore.GetFingerprint(cert);
+            var pairing = new QrPairingService();
+            var devices = new DeviceRegistry(Path.Combine(dir, "devices.json"));
+            var secrets = new InMemoryOmniPushSecretStore();
+
+            // Zero-config: enableBuiltInByDefault=true, no server URLs, no keys pre-created!
+            using var svc = new OmniPushProvisioningService(
+                new OmniPushConfig { BuiltInPort = 0 },
+                Path.Combine(dir, "omnipush.json"),
+                secrets,
+                httpHandler: null,
+                allowLoopbackHttpForTests: false,
+                enableBuiltInByDefault: true,
+                builtInBindAddress: IPAddress.Loopback);
+            svc.EnsureStartedIfEnabled();
+
+            var st = svc.GetStatus();
+            Check.True(st.Enabled);
+            Check.Equal("builtin", st.Mode);
+            Check.True(st.BuiltInRunning);
+            Check.True(st.HasAdminToken);
+            Check.True(st.HasDeskKey);
+            Check.True(st.BuiltInPort > 0);
+
+            await using var server = new LanTlsServer(cert, key, pairing, 0, IPAddress.Loopback, "ZeroConfigPC", devices)
+            {
+                OmniPushProvisioner = svc.ProvisionReceiverAsync
+            };
+            server.Start();
+
+            string deviceId, authSecret, keyDesk, serverUrl, caDerB64;
+            var snap = pairing.CreateSession("ZeroConfigPC", fp, server.Port, ["127.0.0.1"]);
+            var (tcp, ssl) = await LanTlsServer.ConnectPinnedClientAsync("127.0.0.1", server.Port, fp, ct);
+            using (tcp) using (ssl)
+            {
+                await Wire.WriteAsync(ssl, new(LogicalChannel.Control, 0, 0,
+                    Message.Create("pair.claim", new { code = snap.OneTimeCode, deviceId = "iphone6-zc", deviceName = "iPhone 6 Zero" }, "zc1").Encode()), ct);
+                var reply = Message.Decode((await Wire.ReadAsync(ssl, ct)).Payload);
+                Check.Equal("pair.ok", reply.Type);
+                Check.Equal("provisioned", reply.Body.GetProperty("omnipushStatus").GetString());
+                var op = reply.Body.GetProperty("omnipush");
+                deviceId = op.GetProperty("device_id").GetString()!;
+                authSecret = op.GetProperty("auth_secret").GetString()!;
+                keyDesk = op.GetProperty("key_desk").GetString()!;
+                serverUrl = op.GetProperty("server_urls")[0].GetString()!;
+                caDerB64 = op.GetProperty("ca_der_b64").GetString()!;
+                Check.True(serverUrl.StartsWith("https://127.0.0.1:", StringComparison.Ordinal));
+                Check.True(!op.TryGetProperty("key_private", out _));
+            }
+
+            using var caCert = X509CertificateLoader.LoadCertificate(Convert.FromBase64String(caDerB64));
+            Uri BuildBuiltInWssUri()
+            {
+                long ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                string mac = Convert.ToBase64String(HMACSHA256.HashData(
+                    Convert.FromHexString(authSecret),
+                    Encoding.UTF8.GetBytes($"STREAM\n{deviceId}\n0\n{ts}")));
+                string wss = serverUrl.Replace("https://", "wss://", StringComparison.OrdinalIgnoreCase);
+                return new Uri($"{wss}/v1/stream?device_id={Uri.EscapeDataString(deviceId)}&after_seq=0&ts={ts}&mac={Uri.EscapeDataString(mac)}");
+            }
+
+            void ConfigurePinnedCa(ClientWebSocket ws)
+            {
+                ws.Options.RemoteCertificateValidationCallback = (_, leafCert, _, errors) =>
+                {
+                    if (leafCert is null) return false;
+                    using var leaf = new X509Certificate2(leafCert);
+                    // Verify Apple ATS max leaf cert lifetime (< 398 days)
+                    if ((leaf.NotAfter - leaf.NotBefore).TotalDays > 398) return false;
+                    using var chain = new X509Chain();
+                    chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+                    chain.ChainPolicy.CustomTrustStore.Add(caCert);
+                    chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                    return chain.Build(leaf);
+                };
+            }
+
+            using (var ws = new ClientWebSocket())
+            {
+                ConfigurePinnedCa(ws);
+                await ws.ConnectAsync(BuildBuiltInWssUri(), ct);
+                byte[] buf = new byte[16384];
+
+                // 1. Receive hello_ack
+                var r1 = await ws.ReceiveAsync(buf, ct);
+                using var helloDoc = JsonDocument.Parse(buf.AsMemory(0, r1.Count));
+                Check.Equal("hello_ack", helloDoc.RootElement.GetProperty("type").GetString());
+                Check.Equal(deviceId, helloDoc.RootElement.GetProperty("device_id").GetString());
+                Check.Equal("desk", helloDoc.RootElement.GetProperty("trust_zone").GetString());
+
+                // 2. Verify ping -> pong
+                await ws.SendAsync("ping"u8.ToArray(), WebSocketMessageType.Text, true, ct);
+                var r2 = await ws.ReceiveAsync(buf, ct);
+                Check.Equal("pong", Encoding.UTF8.GetString(buf, 0, r2.Count));
+
+                // 3. Push encrypted alert via OmniPushProvisioningService and decrypt with key_desk
+                var dispatch = await svc.SendAlertAsync("backthread", "BackThread", "Xin chào", "Thử đồng bộ không cấu hình", "backthread.test", 2, false, ct);
+                Check.True(dispatch.Sent);
+                Check.Equal(1, dispatch.ActiveStreamsDelivered);
+
+                var r3 = await ws.ReceiveAsync(buf, ct);
+                using var envDoc = JsonDocument.Parse(buf.AsMemory(0, r3.Count));
+                var env = envDoc.RootElement;
+                Check.Equal(1, env.GetProperty("v").GetInt32());
+                Check.Equal("alert", env.GetProperty("kind").GetString());
+                Check.Equal("desk", env.GetProperty("trust_zone").GetString());
+                string msgId = env.GetProperty("msg_id").GetString()!;
+                long tsUnix = env.GetProperty("ts_unix").GetInt64();
+                string senderId = env.GetProperty("sender_id").GetString()!;
+                string targetGroup = env.GetProperty("target_group").GetString()!;
+                byte[] nonce = Convert.FromBase64String(env.GetProperty("nonce_b64").GetString()!);
+                byte[] cipher = Convert.FromBase64String(env.GetProperty("ciphertext_b64").GetString()!);
+                byte[] tag = Convert.FromBase64String(env.GetProperty("tag_b64").GetString()!);
+                string aad = $"1|{msgId}|{senderId}|{targetGroup}|desk|alert|{tsUnix}";
+                byte[] plain = new byte[cipher.Length];
+                using (var aes = new AesGcm(Convert.FromHexString(keyDesk), 16))
+                    aes.Decrypt(nonce, cipher, tag, plain, Encoding.UTF8.GetBytes(aad));
+
+                using var alertDoc = JsonDocument.Parse(plain);
+                var alert = alertDoc.RootElement;
+                Check.Equal("backthread", alert.GetProperty("app_id").GetString());
+                Check.Equal("BackThread", alert.GetProperty("app_name").GetString());
+                Check.Equal("Xin chào", alert.GetProperty("title").GetString());
+                Check.Equal("Thử đồng bộ không cấu hình", alert.GetProperty("body").GetString());
+                Check.Equal("backthread.test", alert.GetProperty("category").GetString());
+                Check.Equal(2, alert.GetProperty("priority").GetInt32());
+                Check.True(alert.GetProperty("actions").ValueKind == JsonValueKind.Array);
+
+                var health = await svc.CheckHealthAsync(ct);
+                Check.True(health.Healthy);
+                Check.Equal(1, health.ActiveStreams);
+
+                await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", ct);
+            }
+
+            // 4. Revoke device and verify reconnect fails
+            await svc.RevokeReceiverAsync("iphone6-zc", ct);
+            using (var wsRevoked = new ClientWebSocket())
+            {
+                ConfigurePinnedCa(wsRevoked);
+                bool rejected = false;
+                try
+                {
+                    await wsRevoked.ConnectAsync(BuildBuiltInWssUri(), ct);
+                }
+                catch (WebSocketException)
+                {
+                    rejected = true;
+                }
+                Check.True(rejected, "Revoked device must be rejected by BuiltInOmniPushRelay");
+            }
+        });
     }
 
     private static Uri BuildSignedStreamUri(string httpOrigin, string deviceId, string authSecretHex)

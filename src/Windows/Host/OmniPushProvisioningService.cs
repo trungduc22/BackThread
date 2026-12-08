@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Security;
 using System.Security.Cryptography;
@@ -28,7 +29,14 @@ public sealed record OmniPushStatusSnapshot(
     int BatteryIntervalSec,
     string? CaDerBase64,
     string? SpkiSha256Base64,
-    string LastStatus);
+    string LastStatus,
+    string Mode = "builtin",
+    int BuiltInPort = 23454,
+    bool BuiltInRunning = false,
+    int ActiveStreams = 0,
+    int RegisteredDevices = 0,
+    string[]? ConnectedDeviceIds = null,
+    string[]? ActiveUrls = null);
 
 public sealed record OmniPushSettingsUpdateRequest(
     bool Enabled,
@@ -39,27 +47,45 @@ public sealed record OmniPushSettingsUpdateRequest(
     bool EnableSignals = false,
     int BatteryIntervalSec = 90,
     string? CaDerBase64 = null,
-    string? SpkiSha256Base64 = null);
+    string? SpkiSha256Base64 = null,
+    string? Mode = null);
 
 public sealed record OmniPushOriginHealth(string Origin, bool Healthy, string Detail);
 
-public sealed record OmniPushHealthSnapshot(bool Healthy, OmniPushOriginHealth[] Origins, string Summary);
+public sealed record OmniPushHealthSnapshot(
+    bool Healthy,
+    OmniPushOriginHealth[] Origins,
+    string Summary,
+    bool TestAlertSent = false,
+    int ActiveStreams = 0,
+    int RegisteredDevices = 0,
+    bool BackThreadPeerNotified = false,
+    string[]? ConnectedDeviceIds = null);
+
+public sealed record OmniPushAlertDispatchResult(
+    bool Sent,
+    string Summary,
+    int ActiveStreamsDelivered);
 
 /// <summary>
-/// Manages OmniPush configuration, DPAPI-protected credentials, receiver registration on
-/// OmniPush relays during BackThread QR/USB pairing, and revocation synchronization.
+/// Manages OmniPush configuration, DPAPI-protected credentials, embedded zero-config local relay hosting,
+/// receiver registration during BackThread QR/USB pairing, revocation synchronization, and alert dispatch.
 /// </summary>
 public sealed class OmniPushProvisioningService : IDisposable
 {
     private readonly Lock gate = new();
     private readonly string configPath;
+    private readonly string dataDirectory;
     private readonly IOmniPushSecretStore secrets;
     private readonly HttpMessageHandler? customHandler;
     private readonly bool ownsHttp;
     private readonly bool allowLoopbackHttpForTests;
+    private readonly IPAddress builtInBindAddress;
+    private BuiltInOmniPushRelay? builtInRelay;
     private HttpClient http;
     private OmniPushConfig config;
     private string lastStatus = "Not configured";
+    private bool externalSenderRegistered;
 
     public event Action<string>? Log;
 
@@ -68,17 +94,25 @@ public sealed class OmniPushProvisioningService : IDisposable
         string configFilePath,
         IOmniPushSecretStore? secretStore = null,
         HttpMessageHandler? httpHandler = null,
-        bool allowLoopbackHttpForTests = false)
+        bool allowLoopbackHttpForTests = false,
+        bool enableBuiltInByDefault = false,
+        IPAddress? builtInBindAddress = null)
     {
         this.configPath = configFilePath;
+        this.dataDirectory = Path.GetDirectoryName(Path.GetFullPath(configFilePath)) ?? AppContext.BaseDirectory;
         this.secrets = secretStore ?? (OperatingSystem.IsWindows()
             ? new WindowsOmniPushSecretStore()
             : new InMemoryOmniPushSecretStore());
         this.customHandler = httpHandler;
         this.allowLoopbackHttpForTests = allowLoopbackHttpForTests;
-        this.config = LoadPersistedOrInitial(configFilePath, initialConfig);
+        this.builtInBindAddress = builtInBindAddress ?? IPAddress.Any;
+        this.config = LoadPersistedOrInitial(configFilePath, initialConfig, enableBuiltInByDefault);
         this.ownsHttp = httpHandler is null;
         this.http = BuildHttpClient(this.config.CaDerBase64, httpHandler);
+
+        if (this.config.Enabled && IsBuiltIn(this.config))
+            EnsureBuiltInSecrets();
+
         this.lastStatus = ComputeIdleStatus(this.config);
     }
 
@@ -87,10 +121,31 @@ public sealed class OmniPushProvisioningService : IDisposable
         get { lock (gate) return config.Enabled; }
     }
 
+    public bool IsBuiltInMode
+    {
+        get { lock (gate) return IsBuiltIn(config); }
+    }
+
+    public void EnsureStartedIfEnabled()
+    {
+        OmniPushConfig cfg;
+        lock (gate) cfg = config;
+        if (!cfg.Enabled || !IsBuiltIn(cfg))
+            return;
+        _ = EnsureBuiltInRelayStarted();
+    }
+
     public OmniPushStatusSnapshot GetStatus()
     {
         lock (gate)
         {
+            string mode = NormalizeMode(config);
+            bool builtIn = mode == "builtin";
+            BuiltInOmniPushRelay? relay = builtIn ? builtInRelay : null;
+            string[] activeUrls = builtIn
+                ? (relay is { IsRunning: true } ? relay.GetServerOrigins() : BuildPlannedBuiltInOrigins(config.BuiltInPort))
+                : [.. config.ServerUrls];
+
             return new OmniPushStatusSnapshot(
                 Enabled: config.Enabled,
                 ServerUrls: [.. config.ServerUrls],
@@ -98,9 +153,16 @@ public sealed class OmniPushProvisioningService : IDisposable
                 HasDeskKey: IsHex64(secrets.TryReadSecret(OmniPushSecretKeys.DeskKey)),
                 EnableSignals: config.EnableSignals,
                 BatteryIntervalSec: config.BatteryIntervalSec,
-                CaDerBase64: config.CaDerBase64,
+                CaDerBase64: builtIn && relay is not null ? relay.CaDerBase64 : config.CaDerBase64,
                 SpkiSha256Base64: config.SpkiSha256Base64,
-                LastStatus: lastStatus);
+                LastStatus: lastStatus,
+                Mode: mode,
+                BuiltInPort: relay is { IsRunning: true } ? relay.Port : config.BuiltInPort,
+                BuiltInRunning: relay is { IsRunning: true },
+                ActiveStreams: relay?.ActiveStreamCount ?? 0,
+                RegisteredDevices: relay?.RegisteredDeviceCount ?? 0,
+                ConnectedDeviceIds: relay?.ConnectedDeviceIds ?? [],
+                ActiveUrls: activeUrls);
         }
     }
 
@@ -119,8 +181,31 @@ public sealed class OmniPushProvisioningService : IDisposable
         if (normalizedUrls.Length > 8 || normalizedUrls.Any(u => !HostConfig.IsValidHttpsOrigin(u, allowLoopbackHttpForTests)))
             throw new InvalidDataException("Server URLs must contain up to 8 valid HTTPS origins (no path, query, or credentials).");
 
-        if (update.Enabled && normalizedUrls.Length == 0)
-            throw new InvalidDataException("At least one Relay HTTPS origin is required when OmniPush is enabled.");
+        string currentMode;
+        int builtInPort;
+        lock (gate)
+        {
+            currentMode = NormalizeMode(config);
+            builtInPort = config.BuiltInPort;
+        }
+
+        string targetMode;
+        if (!string.IsNullOrWhiteSpace(update.Mode))
+        {
+            string m = update.Mode.Trim().ToLowerInvariant();
+            if (m is not ("builtin" or "external"))
+                throw new InvalidDataException("OmniPush mode must be 'builtin' or 'external'.");
+            targetMode = m;
+        }
+        else
+        {
+            targetMode = normalizedUrls.Length > 0 || (currentMode == "external" && update.Enabled)
+                ? "external"
+                : "builtin";
+        }
+
+        if (update.Enabled && targetMode == "external" && normalizedUrls.Length == 0)
+            throw new InvalidDataException("At least one Relay HTTPS origin is required when OmniPush is enabled in external mode.");
 
         string? caDer;
         if (update.CaDerBase64 is null)
@@ -153,6 +238,7 @@ public sealed class OmniPushProvisioningService : IDisposable
             string trimmedToken = update.AdminToken.Trim();
             if (!secrets.SaveSecret(OmniPushSecretKeys.AdminToken, trimmedToken))
                 throw new InvalidOperationException("Failed to save OmniPush Admin Token to credential store.");
+            builtInRelay?.UpdateAdminToken(trimmedToken);
         }
 
         if (update.GenerateDeskKey)
@@ -170,9 +256,14 @@ public sealed class OmniPushProvisioningService : IDisposable
                 throw new InvalidOperationException("Failed to save OmniPush Desk Key to credential store.");
         }
 
+        if (targetMode == "builtin" && update.Enabled)
+            EnsureBuiltInSecrets();
+
         var next = new OmniPushConfig
         {
             Enabled = update.Enabled,
+            Mode = targetMode,
+            BuiltInPort = builtInPort,
             ServerUrls = normalizedUrls,
             CaDerBase64 = caDer,
             SpkiSha256Base64 = spki,
@@ -180,7 +271,7 @@ public sealed class OmniPushProvisioningService : IDisposable
             BatteryIntervalSec = update.BatteryIntervalSec
         };
 
-        if (next.Enabled)
+        if (next.Enabled && targetMode == "external")
         {
             if (string.IsNullOrWhiteSpace(secrets.TryReadSecret(OmniPushSecretKeys.AdminToken)))
                 throw new InvalidDataException("Admin Token is required when enabling OmniPush.");
@@ -190,18 +281,33 @@ public sealed class OmniPushProvisioningService : IDisposable
 
         PersistConfig(configPath, next);
 
+        BuiltInOmniPushRelay? toStop = null;
         lock (gate)
         {
             bool rebuildHttp = customHandler is null && !string.Equals(config.CaDerBase64, next.CaDerBase64, StringComparison.Ordinal);
             config = next;
+            externalSenderRegistered = false;
             if (rebuildHttp)
             {
                 var old = http;
                 http = BuildHttpClient(next.CaDerBase64, null);
                 old.Dispose();
             }
+            if (!next.Enabled || targetMode != "builtin")
+            {
+                toStop = builtInRelay;
+                builtInRelay = null;
+            }
             lastStatus = ComputeIdleStatus(next);
         }
+
+        if (toStop is not null)
+        {
+            try { toStop.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+        }
+
+        if (next.Enabled && targetMode == "builtin")
+            _ = EnsureBuiltInRelayStarted();
 
         return GetStatus();
     }
@@ -222,20 +328,40 @@ public sealed class OmniPushProvisioningService : IDisposable
         if (!cfg.Enabled)
             return new OmniPushProvisionResult("disabled", null);
 
+        string omniDeviceId = SanitizeDeviceId(backThreadDeviceId);
+
+        if (IsBuiltIn(cfg))
+        {
+            var (_, deskKey, _) = EnsureBuiltInSecrets();
+            var relay = EnsureBuiltInRelayStarted();
+            string builtInAuth = GenerateDistinctAuthSecret(deskKey);
+            relay.RegisterDevice(omniDeviceId, builtInAuth);
+
+            string[] origins = relay.GetServerOrigins();
+            var bundle = new OmniPushProvisionBundle(
+                DeviceId: omniDeviceId,
+                ServerUrls: origins,
+                AuthSecret: builtInAuth,
+                KeyDesk: deskKey,
+                EnableSignals: cfg.EnableSignals,
+                BatteryIntervalSec: cfg.BatteryIntervalSec,
+                ApprovedWorkflows: [],
+                CaDerBase64: relay.CaDerBase64,
+                SpkiSha256Base64: null);
+
+            SetStatus($"Built-in relay ready ({origins.Length} LAN URL(s), provisioned {omniDeviceId})");
+            return new OmniPushProvisionResult("provisioned", bundle);
+        }
+
         string? adminToken = secrets.TryReadSecret(OmniPushSecretKeys.AdminToken)?.Trim();
-        string? deskKey = secrets.TryReadSecret(OmniPushSecretKeys.DeskKey)?.Trim().ToLowerInvariant();
-        if (cfg.ServerUrls.Length == 0 || string.IsNullOrWhiteSpace(adminToken) || !IsHex64(deskKey))
+        string? deskKeyExt = secrets.TryReadSecret(OmniPushSecretKeys.DeskKey)?.Trim().ToLowerInvariant();
+        if (cfg.ServerUrls.Length == 0 || string.IsNullOrWhiteSpace(adminToken) || !IsHex64(deskKeyExt))
         {
             SetStatus("Incomplete configuration (missing Relay URL, Admin Token, or Desk Key)");
             return new OmniPushProvisionResult("disabled", null, "Incomplete OmniPush credentials");
         }
 
-        string omniDeviceId = SanitizeDeviceId(backThreadDeviceId);
-        string authSecret;
-        do
-        {
-            authSecret = GenerateHexKey32();
-        } while (string.Equals(authSecret, deskKey, StringComparison.OrdinalIgnoreCase));
+        string authSecret = GenerateDistinctAuthSecret(deskKeyExt!);
 
         var reqBody = new OmniPushRegisterRequest(
             DeviceId: omniDeviceId,
@@ -282,11 +408,11 @@ public sealed class OmniPushProvisioningService : IDisposable
         }
 
         // Strict H11 isolation: NEVER include key_private in receiver provisioning bundles.
-        var bundle = new OmniPushProvisionBundle(
+        var extBundle = new OmniPushProvisionBundle(
             DeviceId: omniDeviceId,
             ServerUrls: registeredOrigins.ToArray(),
             AuthSecret: authSecret,
-            KeyDesk: deskKey!,
+            KeyDesk: deskKeyExt!,
             EnableSignals: cfg.EnableSignals,
             BatteryIntervalSec: cfg.BatteryIntervalSec,
             ApprovedWorkflows: [],
@@ -294,17 +420,28 @@ public sealed class OmniPushProvisioningService : IDisposable
             SpkiSha256Base64: cfg.SpkiSha256Base64);
 
         SetStatus($"Provisioned {omniDeviceId} on {registeredOrigins.Count}/{cfg.ServerUrls.Length} relay(s)");
-        return new OmniPushProvisionResult("provisioned", bundle);
+        return new OmniPushProvisionResult("provisioned", extBundle);
     }
 
     public async Task RevokeReceiverAsync(string backThreadDeviceId, CancellationToken ct)
     {
         OmniPushConfig cfg;
         HttpClient client;
+        BuiltInOmniPushRelay? relay;
         lock (gate)
         {
             cfg = config;
             client = http;
+            relay = builtInRelay;
+        }
+
+        string omniDeviceId = SanitizeDeviceId(backThreadDeviceId);
+
+        if (IsBuiltIn(cfg))
+        {
+            if (relay is not null && relay.RevokeDevice(omniDeviceId))
+                Log?.Invoke($"OmniPush revoked {omniDeviceId} on built-in relay");
+            return;
         }
 
         if (!cfg.Enabled || cfg.ServerUrls.Length == 0)
@@ -314,7 +451,6 @@ public sealed class OmniPushProvisioningService : IDisposable
         if (string.IsNullOrWhiteSpace(adminToken))
             return;
 
-        string omniDeviceId = SanitizeDeviceId(backThreadDeviceId);
         string json = JsonSerializer.Serialize(new OmniPushRevokeRequest(omniDeviceId), HostJsonContext.Default.OmniPushRevokeRequest);
 
         foreach (string rawOrigin in cfg.ServerUrls)
@@ -338,6 +474,118 @@ public sealed class OmniPushProvisioningService : IDisposable
         }
     }
 
+    public async Task<OmniPushAlertDispatchResult> SendAlertAsync(
+        string appId,
+        string appName,
+        string title,
+        string body,
+        string category = "windows.toast",
+        int priority = 1,
+        bool redactWhenLocked = true,
+        CancellationToken ct = default)
+    {
+        OmniPushConfig cfg;
+        HttpClient client;
+        lock (gate)
+        {
+            cfg = config;
+            client = http;
+        }
+
+        if (!cfg.Enabled)
+            return new OmniPushAlertDispatchResult(false, "OmniPush is disabled.", 0);
+
+        if (IsBuiltIn(cfg))
+        {
+            var (_, deskKey, senderSecret) = EnsureBuiltInSecrets();
+            var relay = EnsureBuiltInRelayStarted();
+            var receipt = relay.PushAlert(
+                senderId: "backthread-pc",
+                senderAuthSecretHex: senderSecret,
+                deskKey: Convert.FromHexString(deskKey),
+                appId: appId,
+                appName: appName,
+                title: title,
+                body: body,
+                category: category,
+                priority: priority,
+                redactWhenLocked: redactWhenLocked);
+
+            string summary = receipt.ActiveStreamsDelivered > 0
+                ? $"Delivered to {receipt.ActiveStreamsDelivered} connected iPhone(s)"
+                : $"Queued (#{receipt.Seq}); waiting for iPhone OmniPush connection";
+            return new OmniPushAlertDispatchResult(receipt.Accepted, summary, receipt.ActiveStreamsDelivered);
+        }
+
+        string? adminToken = secrets.TryReadSecret(OmniPushSecretKeys.AdminToken)?.Trim();
+        string? deskKeyExt = secrets.TryReadSecret(OmniPushSecretKeys.DeskKey)?.Trim().ToLowerInvariant();
+        if (cfg.ServerUrls.Length == 0 || !IsHex64(deskKeyExt))
+            return new OmniPushAlertDispatchResult(false, "OmniPush external configuration incomplete.", 0);
+
+        string extSenderSecret = EnsureSenderSecret();
+        if (!string.IsNullOrWhiteSpace(adminToken) && !externalSenderRegistered)
+        {
+            var senderReg = new OmniPushRegisterRequest("backthread-pc", "sender", "desk", ["desk"], extSenderSecret);
+            string regJson = JsonSerializer.Serialize(senderReg, HostJsonContext.Default.OmniPushRegisterRequest);
+            bool anyReg = false;
+            foreach (string rawOrigin in cfg.ServerUrls)
+            {
+                string origin = rawOrigin.TrimEnd('/');
+                try
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Post, $"{origin}/v1/admin/devices");
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+                    req.Content = new StringContent(regJson, Encoding.UTF8, "application/json");
+                    using var resp = await client.SendAsync(req, ct).ConfigureAwait(false);
+                    if (resp.IsSuccessStatusCode)
+                        anyReg = true;
+                }
+                catch { }
+            }
+            if (anyReg)
+                lock (gate) externalSenderRegistered = true;
+        }
+
+        var (_, envJson) = BuiltInOmniPushRelay.CreateEncryptedAlertEnvelope(
+            seq: 0,
+            tsUnix: DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            senderId: "backthread-pc",
+            senderAuthSecretHex: extSenderSecret,
+            deskKey: Convert.FromHexString(deskKeyExt!),
+            appId: appId,
+            appName: appName,
+            title: title,
+            body: body,
+            category: category,
+            priority: priority,
+            redactWhenLocked: redactWhenLocked);
+
+        int sentOrigins = 0;
+        string? firstErr = null;
+        foreach (string rawOrigin in cfg.ServerUrls)
+        {
+            string origin = rawOrigin.TrimEnd('/');
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Post, $"{origin}/v1/push");
+                req.Content = new StringContent(envJson, Encoding.UTF8, "application/json");
+                using var resp = await client.SendAsync(req, ct).ConfigureAwait(false);
+                if (resp.IsSuccessStatusCode)
+                    sentOrigins++;
+                else
+                    firstErr ??= $"HTTP {(int)resp.StatusCode} from {origin}";
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                firstErr ??= ex.Message;
+            }
+        }
+
+        return sentOrigins > 0
+            ? new OmniPushAlertDispatchResult(true, $"Pushed via {sentOrigins}/{cfg.ServerUrls.Length} external relay(s)", sentOrigins)
+            : new OmniPushAlertDispatchResult(false, firstErr ?? "External push failed", 0);
+    }
+
     public async Task<OmniPushHealthSnapshot> CheckHealthAsync(CancellationToken ct)
     {
         OmniPushConfig cfg;
@@ -346,6 +594,32 @@ public sealed class OmniPushProvisioningService : IDisposable
         {
             cfg = config;
             client = http;
+        }
+
+        if (IsBuiltIn(cfg))
+        {
+            if (!cfg.Enabled)
+                return new OmniPushHealthSnapshot(false, [], "Built-in OmniPush sync is disabled.");
+
+            var relay = EnsureBuiltInRelayStarted();
+            string[] origins = relay.GetServerOrigins();
+            int streams = relay.ActiveStreamCount;
+            int reg = relay.RegisteredDeviceCount;
+            string[] connected = relay.ConnectedDeviceIds;
+            var originList = origins
+                .Select(o => new OmniPushOriginHealth(o, true, streams > 0 ? $"Connected ({streams} stream(s))" : "Listening for QR pairing"))
+                .ToArray();
+            string summary = streams > 0
+                ? $"Built-in relay ready · {streams} iPhone connected"
+                : $"Built-in relay ready ({origins.FirstOrDefault() ?? "LAN"}) · Waiting for QR scan";
+            SetStatus(summary);
+            return new OmniPushHealthSnapshot(
+                Healthy: true,
+                Origins: originList,
+                Summary: summary,
+                ActiveStreams: streams,
+                RegisteredDevices: reg,
+                ConnectedDeviceIds: connected);
         }
 
         if (cfg.ServerUrls.Length == 0)
@@ -376,9 +650,9 @@ public sealed class OmniPushProvisioningService : IDisposable
 
         int ok = list.Count(x => x.Healthy);
         bool allOk = ok == list.Count && ok > 0;
-        string summary = $"{ok}/{list.Count} relay(s) healthy";
-        SetStatus(summary);
-        return new OmniPushHealthSnapshot(allOk, list.ToArray(), summary);
+        string extSummary = $"{ok}/{list.Count} relay(s) healthy";
+        SetStatus(extSummary);
+        return new OmniPushHealthSnapshot(allOk, list.ToArray(), extSummary);
     }
 
     public static string SanitizeDeviceId(string? backThreadDeviceId)
@@ -411,6 +685,91 @@ public sealed class OmniPushProvisioningService : IDisposable
         return true;
     }
 
+    private BuiltInOmniPushRelay EnsureBuiltInRelayStarted()
+    {
+        var (adminToken, _, _) = EnsureBuiltInSecrets();
+        lock (gate)
+        {
+            if (builtInRelay is not null && builtInRelay.IsRunning)
+                return builtInRelay;
+
+            var relay = new BuiltInOmniPushRelay(dataDirectory, config.BuiltInPort, adminToken, builtInBindAddress);
+            relay.Log += msg => Log?.Invoke(msg);
+            relay.Start();
+            builtInRelay = relay;
+            lastStatus = ComputeIdleStatus(config);
+            return relay;
+        }
+    }
+
+    private (string AdminToken, string DeskKey, string SenderSecret) EnsureBuiltInSecrets()
+    {
+        string? adminToken = secrets.TryReadSecret(OmniPushSecretKeys.AdminToken)?.Trim();
+        if (string.IsNullOrWhiteSpace(adminToken))
+        {
+            adminToken = "bt-adm-" + GenerateHexKey32();
+            if (!secrets.SaveSecret(OmniPushSecretKeys.AdminToken, adminToken))
+                throw new InvalidOperationException("Failed to initialize OmniPush Admin Token.");
+        }
+
+        string? deskKey = secrets.TryReadSecret(OmniPushSecretKeys.DeskKey)?.Trim().ToLowerInvariant();
+        if (!IsHex64(deskKey))
+        {
+            deskKey = GenerateHexKey32();
+            if (!secrets.SaveSecret(OmniPushSecretKeys.DeskKey, deskKey))
+                throw new InvalidOperationException("Failed to initialize OmniPush Desk Key.");
+        }
+
+        string senderSecret = EnsureSenderSecret(deskKey);
+        return (adminToken, deskKey!, senderSecret);
+    }
+
+    private string EnsureSenderSecret(string? avoidHex = null)
+    {
+        string? senderSecret = secrets.TryReadSecret(OmniPushSecretKeys.BuiltInSenderSecret)?.Trim().ToLowerInvariant();
+        if (!IsHex64(senderSecret) || string.Equals(senderSecret, avoidHex, StringComparison.OrdinalIgnoreCase))
+        {
+            senderSecret = GenerateDistinctAuthSecret(avoidHex ?? "");
+            if (!secrets.SaveSecret(OmniPushSecretKeys.BuiltInSenderSecret, senderSecret))
+                throw new InvalidOperationException("Failed to initialize OmniPush sender key.");
+        }
+        return senderSecret!;
+    }
+
+    private static string GenerateDistinctAuthSecret(string deskKey)
+    {
+        string auth;
+        do
+        {
+            auth = GenerateHexKey32();
+        } while (string.Equals(auth, deskKey, StringComparison.OrdinalIgnoreCase));
+        return auth;
+    }
+
+    private static string NormalizeMode(OmniPushConfig cfg)
+    {
+        if (string.Equals(cfg.Mode, "external", StringComparison.OrdinalIgnoreCase))
+            return "external";
+        if (string.Equals(cfg.Mode, "builtin", StringComparison.OrdinalIgnoreCase))
+            return "builtin";
+        return cfg.ServerUrls.Length > 0 ? "external" : "builtin";
+    }
+
+    private static bool IsBuiltIn(OmniPushConfig cfg) => NormalizeMode(cfg) == "builtin";
+
+    private string[] BuildPlannedBuiltInOrigins(int port)
+    {
+        int p = port > 0 ? port : 23454;
+        if (IPAddress.IsLoopback(builtInBindAddress))
+            return [$"https://127.0.0.1:{p}"];
+        var ips = LanNetworkDiscovery.GetReachableAddresses()
+            .Where(h => IPAddress.TryParse(h, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+            .Select(h => $"https://{h}:{p}")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        return ips.Length > 0 ? ips : [$"https://127.0.0.1:{p}"];
+    }
+
     private void SetStatus(string status)
     {
         lock (gate) lastStatus = status;
@@ -420,6 +779,13 @@ public sealed class OmniPushProvisioningService : IDisposable
     {
         if (!cfg.Enabled)
             return "Disabled";
+        if (IsBuiltIn(cfg))
+        {
+            int streams = builtInRelay?.ActiveStreamCount ?? 0;
+            return streams > 0
+                ? $"Built-in ready ({streams} connected)"
+                : "Built-in ready (auto-pairs on QR)";
+        }
         bool hasToken = !string.IsNullOrWhiteSpace(secrets.TryReadSecret(OmniPushSecretKeys.AdminToken));
         bool hasKey = IsHex64(secrets.TryReadSecret(OmniPushSecretKeys.DeskKey));
         if (cfg.ServerUrls.Length == 0 || !hasToken || !hasKey)
@@ -427,18 +793,36 @@ public sealed class OmniPushProvisioningService : IDisposable
         return $"Ready ({cfg.ServerUrls.Length} relay(s))";
     }
 
-    private static OmniPushConfig LoadPersistedOrInitial(string path, OmniPushConfig initial)
+    private static OmniPushConfig LoadPersistedOrInitial(string path, OmniPushConfig initial, bool enableBuiltInByDefault)
     {
         try
         {
             if (File.Exists(path))
             {
-                var loaded = WireJson.Read<OmniPushConfig>(File.ReadAllText(path));
+                string raw = File.ReadAllText(path);
+                var loaded = WireJson.Read<OmniPushConfig>(raw);
                 if (loaded is not null)
+                {
+                    // Migrate legacy unconfigured disabled config (no explicit "mode" key) to zero-config built-in mode.
+                    bool hasExplicitMode = raw.Contains("\"mode\"", StringComparison.OrdinalIgnoreCase);
+                    if (enableBuiltInByDefault && !hasExplicitMode && !loaded.Enabled && loaded.ServerUrls.Length == 0)
+                    {
+                        var migrated = loaded with { Enabled = true, Mode = "builtin" };
+                        PersistConfig(path, migrated);
+                        return migrated;
+                    }
                     return loaded;
+                }
             }
         }
         catch { }
+
+        if (enableBuiltInByDefault && !initial.Enabled && initial.ServerUrls.Length == 0)
+        {
+            var auto = initial with { Enabled = true, Mode = "builtin" };
+            PersistConfig(path, auto);
+            return auto;
+        }
         return initial;
     }
 
@@ -485,6 +869,16 @@ public sealed class OmniPushProvisioningService : IDisposable
 
     public void Dispose()
     {
+        BuiltInOmniPushRelay? relay;
+        lock (gate)
+        {
+            relay = builtInRelay;
+            builtInRelay = null;
+        }
+        if (relay is not null)
+        {
+            try { relay.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+        }
         if (ownsHttp)
             http.Dispose();
     }

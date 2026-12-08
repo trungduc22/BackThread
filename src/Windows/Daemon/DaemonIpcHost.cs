@@ -329,7 +329,7 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             return Done(runtime.OmniPush.UpdateSettings(update));
         });
         Register(DaemonOperations.OmniPushTest, async (_, ct) =>
-            await runtime.OmniPush.CheckHealthAsync(ct).ConfigureAwait(false));
+            await runtime.SendTestNotificationAsync(ct).ConfigureAwait(false));
         Register(DaemonOperations.CompatibilityProbe, (_, _) => Done(WireJson.Object(("protocolVersion", "2.0"), ("sdkVersion", "1.1.4"))));
         Register(DaemonOperations.LiveActivityQuery, (_, _) =>
         {
