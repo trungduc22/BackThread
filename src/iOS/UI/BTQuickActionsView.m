@@ -228,8 +228,8 @@ static UIColor *BTColorFromHex(NSString *hex, UIColor *fallback) {
                 btn.titleLabel.textAlignment = NSTextAlignmentCenter;
                 btn.backgroundColor = [BTTheme surfaceColor];
                 btn.layer.cornerRadius = 12;
-                btn.layer.borderWidth = 1.5;
-                btn.layer.borderColor = [accent colorWithAlphaComponent:available ? 0.65 : 0.2].CGColor;
+                btn.layer.borderWidth = 1.0;
+                btn.layer.borderColor = [accent colorWithAlphaComponent:available ? 0.35 : 0.14].CGColor;
                 btn.contentEdgeInsets = UIEdgeInsetsMake(10, 8, 10, 8);
                 btn.enabled = available;
                 btn.alpha = available ? 1.0 : 0.45;

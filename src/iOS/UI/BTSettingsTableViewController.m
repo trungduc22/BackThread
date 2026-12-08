@@ -42,9 +42,10 @@ typedef NS_ENUM(NSInteger, BTSettingsSection) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
     self.tableView.backgroundColor = [BTTheme groupedBackgroundColor];
     self.tableView.separatorColor = [BTTheme hairlineColor];
-    self.tableView.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+    self.tableView.indicatorStyle = UIScrollViewIndicatorStyleDefault;
     self.tableView.cellLayoutMarginsFollowReadableWidth = YES;
 }
 

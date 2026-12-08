@@ -5,27 +5,49 @@
 #import <MediaPlayer/MediaPlayer.h>
 #import <ImageIO/ImageIO.h>
 
-static NSArray<UIColor *> *BTDefaultAmbientColors(void) {
+static BOOL BTIsDarkTrait(UIView * _Nullable view) {
+    if (@available(iOS 13.0, *)) {
+        UITraitCollection *tc = view ? view.traitCollection : [UITraitCollection currentTraitCollection];
+        return tc.userInterfaceStyle == UIUserInterfaceStyleDark;
+    }
+    return NO;
+}
+
+static NSArray<UIColor *> *BTDefaultAmbientColors(BOOL darkMode) {
+    if (darkMode) {
+        return @[
+            [UIColor colorWithRed:0.08 green:0.10 blue:0.16 alpha:1.0],
+            [UIColor colorWithRed:0.05 green:0.06 blue:0.10 alpha:1.0],
+            [UIColor colorWithRed:0.02 green:0.03 blue:0.05 alpha:1.0]
+        ];
+    }
     return @[
-        [UIColor colorWithRed:0.10 green:0.12 blue:0.18 alpha:1.0],
-        [UIColor colorWithRed:0.07 green:0.08 blue:0.12 alpha:1.0],
-        [UIColor colorWithRed:0.04 green:0.05 blue:0.08 alpha:1.0]
+        [UIColor colorWithRed:0.965 green:0.976 blue:0.996 alpha:1.0],
+        [UIColor colorWithRed:0.955 green:0.961 blue:0.976 alpha:1.0],
+        [UIColor colorWithRed:0.937 green:0.937 blue:0.957 alpha:1.0]
     ];
 }
 
-static UIColor *BTSoftenAmbientColor(CGFloat r, CGFloat g, CGFloat b, CGFloat targetMax) {
+static UIColor *BTSoftenAmbientColor(CGFloat r, CGFloat g, CGFloat b, CGFloat cap, BOOL darkMode) {
     CGFloat h = 0, s = 0, v = 0, a = 1;
     UIColor *raw = [UIColor colorWithRed:r green:g blue:b alpha:1.0];
     if ([raw getHue:&h saturation:&s brightness:&v alpha:&a]) {
-        s = MIN(s, 0.58);
-        v = MAX(0.10, MIN(v * 0.62, targetMax));
+        if (darkMode) {
+            s = MIN(s, 0.56);
+            v = MAX(0.08, MIN(v * 0.55, cap));
+        } else {
+            s = MIN(s, 0.14);
+            v = MAX(0.91, MIN(0.98, cap));
+        }
         return [UIColor colorWithHue:h saturation:s brightness:v alpha:1.0];
     }
-    return [UIColor colorWithRed:r * 0.45 green:g * 0.45 blue:b * 0.45 alpha:1.0];
+    return darkMode
+        ? [UIColor colorWithRed:r * 0.40 green:g * 0.40 blue:b * 0.40 alpha:1.0]
+        : [UIColor colorWithRed:0.95 green:0.96 blue:0.98 alpha:1.0];
 }
 
-static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image) {
-    if (!image || !image.CGImage) return BTDefaultAmbientColors();
+static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image, BOOL darkMode) {
+    if (!image || !image.CGImage) return BTDefaultAmbientColors(darkMode);
     enum { BTAmbientDim = 16 };
     const size_t dim = BTAmbientDim;
     uint8_t pixels[BTAmbientDim * BTAmbientDim * 4];
@@ -33,7 +55,7 @@ static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image) {
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx = CGBitmapContextCreate(pixels, dim, dim, 8, dim * 4, cs, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(cs);
-    if (!ctx) return BTDefaultAmbientColors();
+    if (!ctx) return BTDefaultAmbientColors(darkMode);
     CGContextDrawImage(ctx, CGRectMake(0, 0, dim, dim), image.CGImage);
     CGContextRelease(ctx);
 
@@ -50,12 +72,13 @@ static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image) {
         }
     }
     NSMutableArray<UIColor *> *colors = [NSMutableArray arrayWithCapacity:3];
-    const CGFloat caps[3] = {0.38, 0.28, 0.22};
+    const CGFloat darkCaps[3] = {0.34, 0.24, 0.16};
+    const CGFloat lightCaps[3] = {0.97, 0.95, 0.93};
     for (int i = 0; i < 3; i++) {
         if (cnt[i] > 0.5) {
-            [colors addObject:BTSoftenAmbientColor(rSum[i] / cnt[i], gSum[i] / cnt[i], bSum[i] / cnt[i], caps[i])];
+            [colors addObject:BTSoftenAmbientColor(rSum[i] / cnt[i], gSum[i] / cnt[i], bSum[i] / cnt[i], darkMode ? darkCaps[i] : lightCaps[i], darkMode)];
         } else {
-            [colors addObject:BTDefaultAmbientColors()[i]];
+            [colors addObject:BTDefaultAmbientColors(darkMode)[i]];
         }
     }
     return [colors copy];
@@ -186,7 +209,7 @@ static double BTNowNum(id val) {
         _ambientLayer.startPoint = CGPointMake(0.0, 0.0);
         _ambientLayer.endPoint = CGPointMake(1.0, 1.0);
         _ambientLayer.locations = @[@0.0, @0.52, @1.0];
-        NSArray<UIColor *> *defaults = BTDefaultAmbientColors();
+        NSArray<UIColor *> *defaults = BTDefaultAmbientColors(BTIsDarkTrait(self));
         _currentAmbientColors = defaults;
         _ambientLayer.colors = @[(id)defaults[0].CGColor, (id)defaults[1].CGColor, (id)defaults[2].CGColor];
         [self.layer insertSublayer:_ambientLayer atIndex:0];
@@ -291,7 +314,7 @@ static double BTNowNum(id val) {
         } else {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-            _bufferingSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhite];
+            _bufferingSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
 #pragma clang diagnostic pop
         }
         _bufferingSpinner.hidesWhenStopped = YES;
@@ -308,7 +331,7 @@ static double BTNowNum(id val) {
 
         _seekSlider = [UISlider new];
         _seekSlider.enabled = NO;
-        _seekSlider.minimumTrackTintColor = [BTTheme textPrimary];
+        _seekSlider.minimumTrackTintColor = [BTTheme systemTintColor];
         _seekSlider.maximumTrackTintColor = [BTTheme pillColor];
         [_seekSlider setThumbImage:[self smallThumbImage] forState:UIControlStateNormal];
         [_seekSlider addTarget:self action:@selector(commitSeek)
@@ -429,7 +452,8 @@ static double BTNowNum(id val) {
     [_statusStrip.layer removeAllAnimations];
 
     void (^changes)(void) = ^{
-        self->_dimVeil.alpha = dimmed ? 0.34 : 0.0;
+        BOOL dark = BTIsDarkTrait(self);
+        self->_dimVeil.alpha = dimmed ? (dark ? 0.34 : 0.12) : 0.0;
         self->_controlsContainer.alpha = dimmed ? 0.44 : 1.0;
         self->_bottomStrip.alpha = dimmed ? 0.36 : 1.0;
         self->_statusStrip.alpha = dimmed ? 0.62 : 1.0;
@@ -480,7 +504,7 @@ static double BTNowNum(id val) {
 }
 
 - (void)applyAmbientColors:(NSArray<UIColor *> *)colors {
-    if (colors.count < 3) colors = BTDefaultAmbientColors();
+    if (colors.count < 3) colors = BTDefaultAmbientColors(BTIsDarkTrait(self));
     if (_currentAmbientColors && [_currentAmbientColors isEqualToArray:colors]) return;
     _currentAmbientColors = [colors copy];
     NSArray *cgColors = @[(id)colors[0].CGColor, (id)colors[1].CGColor, (id)colors[2].CGColor];
@@ -527,12 +551,6 @@ static double BTNowNum(id val) {
     }];
 }
 
-- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
-    [super traitCollectionDidChange:previousTraitCollection];
-    _videoSlotView.layer.borderColor = [BTTheme hairlineColor].CGColor;
-    [_seekSlider setThumbImage:[self smallThumbImage] forState:UIControlStateNormal];
-}
-
 - (void)layoutSubviews {
     [super layoutSubviews];
 
@@ -555,9 +573,8 @@ static double BTNowNum(id val) {
     }
 
     if (landscape) {
-        /* Trailing [w - safe.right - 68] leaves room for top-right 44x44 menu button; leading leaves room for pill */
         CGFloat reservedLeading = MAX(safe.left + 150.0, 150.0);
-        CGFloat trailingMargin = MAX(68.0, safe.right + 64.0);
+        CGFloat trailingMargin = MAX(20.0, safe.right + 16.0);
         CGFloat maxStatusW = MAX(120.0, w - reservedLeading - trailingMargin);
         CGFloat clockSize = 16.0;
         _clockLabel.font = [UIFont monospacedDigitSystemFontOfSize:clockSize weight:UIFontWeightSemibold];
@@ -889,7 +906,7 @@ static double BTNowNum(id val) {
             _artworkKey = nil;
             _artworkView.image = nil;
             _placeholderGlyph.hidden = NO;
-            [self applyAmbientColors:BTDefaultAmbientColors()];
+            [self applyAmbientColors:BTDefaultAmbientColors(BTIsDarkTrait(self))];
         }
         return;
     }
@@ -897,12 +914,13 @@ static double BTNowNum(id val) {
     _artworkKey = [b64 copy];
 
     NSArray<UIColor *> *cachedPalette = [_paletteCache objectForKey:b64];
+    BOOL darkMode = BTIsDarkTrait(self);
     __weak typeof(self) weakSelf = self;
     NSString *token = _artworkKey;
     dispatch_async(_artQueue, ^{
         NSData *data = [[NSData alloc] initWithBase64EncodedString:token options:NSDataBase64DecodingIgnoreUnknownCharacters];
         UIImage *img = data.length ? [UIImage imageWithData:data] : nil;
-        NSArray<UIColor *> *palette = cachedPalette ?: (img ? BTExtractThreeColorPalette(img) : nil);
+        NSArray<UIColor *> *palette = cachedPalette ?: (img ? BTExtractThreeColorPalette(img, darkMode) : nil);
         dispatch_async(dispatch_get_main_queue(), ^{
             BTNowPlayingView *strong = weakSelf;
             if (!strong || ![strong->_artworkKey isEqualToString:token]) return;
@@ -931,7 +949,18 @@ static double BTNowNum(id val) {
     _artworkView.image = nil;
     _placeholderGlyph.hidden = NO;
     [_paletteCache removeAllObjects];
-    [self applyAmbientColors:BTDefaultAmbientColors()];
+    [self applyAmbientColors:BTDefaultAmbientColors(BTIsDarkTrait(self))];
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    _videoSlotView.layer.borderColor = [BTTheme hairlineColor].CGColor;
+    [_seekSlider setThumbImage:[self smallThumbImage] forState:UIControlStateNormal];
+    [_paletteCache removeAllObjects];
+    if (!_artworkView.image) {
+        [self applyAmbientColors:BTDefaultAmbientColors(BTIsDarkTrait(self))];
+    }
+    [self refreshStatusStrip];
 }
 
 - (NSString *)cleanSourceName:(NSString *)raw {

@@ -315,7 +315,7 @@ static NSString *BTSafeStr(id val, NSString *fallback) {
 }
 
 static UIColor *BTSubtleConnectedDotColor(void) {
-    return [UIColor colorWithRed:0.28 green:0.74 blue:0.56 alpha:0.86];
+    return [BTTheme accentGreen];
 }
 
 @interface BTViewController () <UNUserNotificationCenterDelegate, UITabBarControllerDelegate>
@@ -395,7 +395,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     [super viewDidLoad];
     self.delegate = self;
     self.view.backgroundColor = [BTTheme canvasColor];
-    [BTTheme applyDarkBarAppearanceToTabBar:self.tabBar];
+    [BTTheme applyNativeBarAppearanceToTabBar:self.tabBar];
 
     [UIDevice currentDevice].batteryMonitoringEnabled = YES;
     _events = [NSMutableArray new];
@@ -436,10 +436,12 @@ static UIColor *BTSubtleConnectedDotColor(void) {
                                              tag:(NSInteger)tag {
     root.title = title;
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:root];
-    [BTTheme applyDarkBarAppearanceToNavigationBar:nav.navigationBar];
-    nav.tabBarItem = [[UITabBarItem alloc] initWithTitle:title
-                                                   image:[BTTheme symbolNamed:symbolName size:20.0]
-                                                     tag:tag];
+    [BTTheme applyNativeBarAppearanceToNavigationBar:nav.navigationBar];
+    UITabBarItem *item = [[UITabBarItem alloc] initWithTitle:title
+                                                       image:[BTTheme tabIconNamed:symbolName selected:NO]
+                                               selectedImage:[BTTheme tabIconNamed:symbolName selected:YES]];
+    item.tag = tag;
+    nav.tabBarItem = item;
     return nav;
 }
 
@@ -475,6 +477,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 
     _actionsVC = [BTActionsHostViewController new];
     [_actionsVC loadViewIfNeeded];
+    _actionsVC.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
     _actionsVC.quickActionsView.onActionInvoked = ^(NSString *actionId) {
         [weakSelf invokeQuickAction:actionId];
     };
@@ -558,7 +561,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 }
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
-    return UIStatusBarStyleLightContent;
+    return UIStatusBarStyleDefault;
 }
 
 - (BOOL)prefersStatusBarHidden {
@@ -1172,7 +1175,8 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
         if (url) [weakSelf handlePairingURL:url];
     };
     UINavigationController *modalNav = [[UINavigationController alloc] initWithRootViewController:scanner];
-    [BTTheme applyDarkBarAppearanceToNavigationBar:modalNav.navigationBar];
+    [BTTheme applyNativeBarAppearanceToNavigationBar:modalNav.navigationBar];
+    modalNav.navigationBar.prefersLargeTitles = NO;
     modalNav.modalPresentationStyle = UIModalPresentationFullScreen;
     [self presentViewController:modalNav animated:YES completion:nil];
 }

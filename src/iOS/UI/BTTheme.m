@@ -13,56 +13,56 @@ int32_t __isOSVersionAtLeast(int32_t major, int32_t minor, int32_t subminor) {
     if (@available(iOS 13.0, *)) {
         return [UIColor systemBackgroundColor];
     }
-    return [UIColor colorWithRed:0.0 green:0.0 blue:0.0 alpha:1.0];
+    return [UIColor colorWithRed:1.0 green:1.0 blue:1.0 alpha:1.0];
 }
 
 + (UIColor *)groupedBackgroundColor {
     if (@available(iOS 13.0, *)) {
         return [UIColor systemGroupedBackgroundColor];
     }
-    return [UIColor colorWithRed:0.0 green:0.0 blue:0.0 alpha:1.0];
+    return [UIColor colorWithRed:0.937 green:0.937 blue:0.957 alpha:1.0];
 }
 
 + (UIColor *)surfaceColor {
     if (@available(iOS 13.0, *)) {
         return [UIColor secondarySystemGroupedBackgroundColor];
     }
-    return [UIColor colorWithRed:0.110 green:0.110 blue:0.118 alpha:1.0];
+    return [UIColor colorWithRed:1.0 green:1.0 blue:1.0 alpha:1.0];
 }
 
 + (UIColor *)elevatedColor {
     if (@available(iOS 13.0, *)) {
         return [UIColor tertiarySystemBackgroundColor];
     }
-    return [UIColor colorWithRed:0.173 green:0.173 blue:0.180 alpha:1.0];
+    return [UIColor colorWithRed:0.949 green:0.949 blue:0.969 alpha:1.0];
 }
 
 + (UIColor *)pillColor {
     if (@available(iOS 13.0, *)) {
         return [UIColor secondarySystemFillColor];
     }
-    return [UIColor colorWithRed:0.173 green:0.173 blue:0.180 alpha:1.0];
+    return [UIColor colorWithRed:0.463 green:0.463 blue:0.502 alpha:0.12];
 }
 
 + (UIColor *)hairlineColor {
     if (@available(iOS 13.0, *)) {
         return [UIColor separatorColor];
     }
-    return [UIColor colorWithRed:0.220 green:0.220 blue:0.227 alpha:1.0];
+    return [UIColor colorWithRed:0.235 green:0.235 blue:0.263 alpha:0.22];
 }
 
 + (UIColor *)systemTintColor {
     if (@available(iOS 13.0, *)) {
         return [UIColor systemBlueColor];
     }
-    return [UIColor colorWithRed:0.039 green:0.518 blue:1.000 alpha:1.0];
+    return [UIColor colorWithRed:0.000 green:0.478 blue:1.000 alpha:1.0];
 }
 
 + (UIColor *)accentTeal {
     if (@available(iOS 13.0, *)) {
         return [UIColor systemBlueColor];
     }
-    return [UIColor colorWithRed:0.039 green:0.518 blue:1.000 alpha:1.0];
+    return [UIColor colorWithRed:0.000 green:0.478 blue:1.000 alpha:1.0];
 }
 
 + (UIColor *)accentBlue {
@@ -73,42 +73,42 @@ int32_t __isOSVersionAtLeast(int32_t major, int32_t minor, int32_t subminor) {
     if (@available(iOS 13.0, *)) {
         return [UIColor systemOrangeColor];
     }
-    return [UIColor colorWithRed:1.000 green:0.624 blue:0.039 alpha:1.0];
+    return [UIColor colorWithRed:1.000 green:0.584 blue:0.000 alpha:1.0];
 }
 
 + (UIColor *)accentGreen {
     if (@available(iOS 13.0, *)) {
         return [UIColor systemGreenColor];
     }
-    return [UIColor colorWithRed:0.188 green:0.820 blue:0.345 alpha:1.0];
+    return [UIColor colorWithRed:0.204 green:0.780 blue:0.349 alpha:1.0];
 }
 
 + (UIColor *)accentRed {
     if (@available(iOS 13.0, *)) {
         return [UIColor systemRedColor];
     }
-    return [UIColor colorWithRed:1.000 green:0.271 blue:0.227 alpha:1.0];
+    return [UIColor colorWithRed:1.000 green:0.231 blue:0.188 alpha:1.0];
 }
 
 + (UIColor *)textPrimary {
     if (@available(iOS 13.0, *)) {
         return [UIColor labelColor];
     }
-    return [UIColor colorWithWhite:0.98 alpha:1.0];
+    return [UIColor colorWithRed:0.0 green:0.0 blue:0.0 alpha:1.0];
 }
 
 + (UIColor *)textSecondary {
     if (@available(iOS 13.0, *)) {
         return [UIColor secondaryLabelColor];
     }
-    return [UIColor colorWithWhite:0.65 alpha:1.0];
+    return [UIColor colorWithRed:0.424 green:0.424 blue:0.439 alpha:1.0];
 }
 
 + (UIColor *)textMuted {
     if (@available(iOS 13.0, *)) {
         return [UIColor tertiaryLabelColor];
     }
-    return [UIColor colorWithWhite:0.46 alpha:1.0];
+    return [UIColor colorWithRed:0.557 green:0.557 blue:0.576 alpha:1.0];
 }
 
 + (UIFont *)dynamicFontForTextStyle:(UIFontTextStyle)style
@@ -198,10 +198,10 @@ int32_t __isOSVersionAtLeast(int32_t major, int32_t minor, int32_t subminor) {
 + (UIView *)nativeBlurBackgroundWithCornerRadius:(CGFloat)cornerRadius darker:(BOOL)darker {
     if (UIAccessibilityIsReduceTransparencyEnabled()) {
         UIView *fallback = [UIView new];
-        fallback.backgroundColor = [UIColor colorWithRed:0.08 green:0.09 blue:0.11 alpha:(darker ? 0.86 : 0.74)];
+        fallback.backgroundColor = darker ? [self elevatedColor] : [self surfaceColor];
         fallback.layer.cornerRadius = cornerRadius;
         fallback.layer.borderWidth = 0.5;
-        fallback.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
+        fallback.layer.borderColor = [self hairlineColor].CGColor;
         fallback.clipsToBounds = YES;
         fallback.userInteractionEnabled = NO;
         return fallback;
@@ -209,15 +209,14 @@ int32_t __isOSVersionAtLeast(int32_t major, int32_t minor, int32_t subminor) {
 
     UIBlurEffectStyle style;
     if (@available(iOS 13.0, *)) {
-        style = darker ? UIBlurEffectStyleSystemChromeMaterialDark : UIBlurEffectStyleSystemThinMaterialDark;
+        style = darker ? UIBlurEffectStyleSystemChromeMaterial : UIBlurEffectStyleSystemThinMaterial;
     } else {
-        style = UIBlurEffectStyleDark;
+        style = darker ? UIBlurEffectStyleDark : UIBlurEffectStyleExtraLight;
     }
     UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:style]];
-    blur.contentView.backgroundColor = [UIColor colorWithRed:0.05 green:0.06 blue:0.09 alpha:(darker ? 0.28 : 0.14)];
     blur.layer.cornerRadius = cornerRadius;
     blur.layer.borderWidth = 0.5;
-    blur.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
+    blur.layer.borderColor = [self hairlineColor].CGColor;
     blur.clipsToBounds = YES;
     blur.userInteractionEnabled = NO;
     return blur;
@@ -394,34 +393,147 @@ int32_t __isOSVersionAtLeast(int32_t major, int32_t minor, int32_t subminor) {
     return [self glyphNamed:fallback size:size];
 }
 
-+ (void)applyDarkBarAppearanceToNavigationBar:(UINavigationBar *)bar {
++ (UIImage *)tabIconNamed:(NSString *)name selected:(BOOL)selected {
+    if (@available(iOS 13.0, *)) {
+        NSString *sfName = selected ? @"square.grid.2x2.fill" : @"square.grid.2x2";
+        if ([name isEqualToString:@"media"]) {
+            sfName = selected ? @"play.circle.fill" : @"play.circle";
+        } else if ([name isEqualToString:@"actions"]) {
+            sfName = selected ? @"square.grid.2x2.fill" : @"square.grid.2x2";
+        } else if ([name isEqualToString:@"activity"]) {
+            sfName = selected ? @"bell.fill" : @"bell";
+        } else if ([name isEqualToString:@"settings"]) {
+            sfName = selected ? @"gearshape.fill" : @"gearshape";
+        }
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:20.0 weight:(selected ? UIImageSymbolWeightSemibold : UIImageSymbolWeightRegular)];
+        UIImage *sf = [UIImage systemImageNamed:sfName withConfiguration:cfg];
+        if (!sf && [name isEqualToString:@"settings"]) {
+            sf = [UIImage systemImageNamed:@"gear" withConfiguration:cfg];
+        }
+        if (sf) return sf;
+    }
+
+    /* Optically balanced 25x25pt Apple-grade vector tab icons for iOS 12 (paired outline vs solid) */
+    CGFloat s = 25.0;
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = NO;
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(s, s) format:fmt];
+    UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef c = ctx.CGContext;
+        [[UIColor blackColor] setStroke];
+        [[UIColor blackColor] setFill];
+        CGFloat lw = 1.65;
+
+        if ([name isEqualToString:@"media"]) {
+            CGRect ring = CGRectMake(2.5, 2.5, 20.0, 20.0);
+            UIBezierPath *circle = [UIBezierPath bezierPathWithOvalInRect:ring];
+            circle.lineWidth = lw;
+            UIBezierPath *tri = [UIBezierPath bezierPath];
+            [tri moveToPoint:CGPointMake(10.0, 8.2)];
+            [tri addLineToPoint:CGPointMake(17.2, 12.5)];
+            [tri addLineToPoint:CGPointMake(10.0, 16.8)];
+            [tri closePath];
+            if (selected) {
+                [circle fill];
+                CGContextSaveGState(c);
+                CGContextSetBlendMode(c, kCGBlendModeClear);
+                [tri fill];
+                CGContextRestoreGState(c);
+            } else {
+                [circle stroke];
+                [tri fill];
+            }
+        } else if ([name isEqualToString:@"actions"]) {
+            CGRect rects[4] = {
+                CGRectMake(3.0, 3.0, 8.2, 8.2),
+                CGRectMake(13.8, 3.0, 8.2, 8.2),
+                CGRectMake(3.0, 13.8, 8.2, 8.2),
+                CGRectMake(13.8, 13.8, 8.2, 8.2)
+            };
+            for (int i = 0; i < 4; i++) {
+                UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:rects[i] cornerRadius:2.2];
+                p.lineWidth = lw;
+                if (selected) [p fill];
+                else [p stroke];
+            }
+        } else if ([name isEqualToString:@"activity"]) {
+            UIBezierPath *bell = [UIBezierPath bezierPath];
+            [bell moveToPoint:CGPointMake(4.0, 17.8)];
+            [bell addLineToPoint:CGPointMake(21.0, 17.8)];
+            [bell addLineToPoint:CGPointMake(19.2, 15.6)];
+            [bell addLineToPoint:CGPointMake(19.2, 10.6)];
+            [bell addCurveToPoint:CGPointMake(12.5, 3.2) controlPoint1:CGPointMake(19.2, 6.4) controlPoint2:CGPointMake(16.4, 3.2)];
+            [bell addCurveToPoint:CGPointMake(5.8, 10.6) controlPoint1:CGPointMake(8.6, 3.2) controlPoint2:CGPointMake(5.8, 6.4)];
+            [bell addLineToPoint:CGPointMake(5.8, 15.6)];
+            [bell closePath];
+            bell.lineWidth = lw;
+            bell.lineJoinStyle = kCGLineJoinRound;
+            if (selected) [bell fill];
+            else [bell stroke];
+            UIBezierPath *clapper = [UIBezierPath bezierPathWithArcCenter:CGPointMake(12.5, 19.0) radius:2.2 startAngle:0 endAngle:M_PI clockwise:YES];
+            clapper.lineWidth = lw;
+            [clapper fill];
+        } else {
+            /* Crisp 8-tooth Apple Settings gear */
+            CGFloat cx = 12.5, cy = 12.5;
+            UIBezierPath *gear = [UIBezierPath bezierPath];
+            const int teeth = 8;
+            CGFloat rOuter = 9.8, rInner = 7.5;
+            for (int i = 0; i < teeth; i++) {
+                double baseAngle = (2.0 * M_PI * i) / teeth;
+                double step = (2.0 * M_PI) / teeth;
+                CGPoint p1 = CGPointMake(cx + rInner * cos(baseAngle - step * 0.34), cy + rInner * sin(baseAngle - step * 0.34));
+                CGPoint p2 = CGPointMake(cx + rOuter * cos(baseAngle - step * 0.17), cy + rOuter * sin(baseAngle - step * 0.17));
+                CGPoint p3 = CGPointMake(cx + rOuter * cos(baseAngle + step * 0.17), cy + rOuter * sin(baseAngle + step * 0.17));
+                CGPoint p4 = CGPointMake(cx + rInner * cos(baseAngle + step * 0.34), cy + rInner * sin(baseAngle + step * 0.34));
+                if (i == 0) [gear moveToPoint:p1];
+                else [gear addLineToPoint:p1];
+                [gear addLineToPoint:p2];
+                [gear addLineToPoint:p3];
+                [gear addLineToPoint:p4];
+            }
+            [gear closePath];
+            gear.lineWidth = 1.5;
+            gear.lineJoinStyle = kCGLineJoinRound;
+            UIBezierPath *hole = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - 3.3, cy - 3.3, 6.6, 6.6)];
+            hole.lineWidth = 1.5;
+            if (selected) {
+                [gear fill];
+                CGContextSaveGState(c);
+                CGContextSetBlendMode(c, kCGBlendModeClear);
+                [hole fill];
+                CGContextRestoreGState(c);
+            } else {
+                [gear stroke];
+                [hole stroke];
+            }
+        }
+    }];
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
++ (void)applyNativeBarAppearanceToNavigationBar:(UINavigationBar *)bar {
     if (!bar) return;
+    bar.prefersLargeTitles = YES;
     bar.tintColor = [self systemTintColor];
     if (@available(iOS 13.0, *)) {
         UINavigationBarAppearance *app = [UINavigationBarAppearance new];
         [app configureWithDefaultBackground];
-        app.backgroundColor = [[self surfaceColor] colorWithAlphaComponent:0.92];
-        app.titleTextAttributes = @{NSForegroundColorAttributeName: [self textPrimary]};
-        app.largeTitleTextAttributes = @{NSForegroundColorAttributeName: [self textPrimary]};
         bar.standardAppearance = app;
         bar.scrollEdgeAppearance = app;
-        if (@available(iOS 15.0, *)) {
-            bar.compactAppearance = app;
-        }
+        bar.compactAppearance = app;
     } else {
-        bar.barStyle = UIBarStyleBlack;
+        bar.barStyle = UIBarStyleDefault;
         bar.translucent = YES;
-        bar.titleTextAttributes = @{NSForegroundColorAttributeName: [self textPrimary]};
     }
 }
 
-+ (void)applyDarkBarAppearanceToTabBar:(UITabBar *)bar {
++ (void)applyNativeBarAppearanceToTabBar:(UITabBar *)bar {
     if (!bar) return;
     bar.tintColor = [self systemTintColor];
     if (@available(iOS 13.0, *)) {
         UITabBarAppearance *app = [UITabBarAppearance new];
         [app configureWithDefaultBackground];
-        app.backgroundColor = [[self surfaceColor] colorWithAlphaComponent:0.94];
         bar.standardAppearance = app;
 #if defined(__IPHONE_15_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_15_0
         if (@available(iOS 15.0, *)) {
@@ -429,9 +541,9 @@ int32_t __isOSVersionAtLeast(int32_t major, int32_t minor, int32_t subminor) {
         }
 #endif
     } else {
-        bar.barStyle = UIBarStyleBlack;
+        bar.barStyle = UIBarStyleDefault;
         bar.translucent = YES;
-        bar.unselectedItemTintColor = [self textSecondary];
+        bar.unselectedItemTintColor = [UIColor colorWithRed:0.557 green:0.557 blue:0.576 alpha:1.0];
     }
 }
 

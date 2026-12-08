@@ -34,8 +34,9 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSString *)displayOwnerName:(NSString *)owner stage:(NSString *)stage;
 + (UIImage *)glyphNamed:(NSString *)name size:(CGFloat)size;
 + (UIImage *)symbolNamed:(NSString *)name size:(CGFloat)size;
-+ (void)applyDarkBarAppearanceToNavigationBar:(UINavigationBar *)bar;
-+ (void)applyDarkBarAppearanceToTabBar:(UITabBar *)bar;
++ (UIImage *)tabIconNamed:(NSString *)name selected:(BOOL)selected;
++ (void)applyNativeBarAppearanceToNavigationBar:(UINavigationBar *)bar;
++ (void)applyNativeBarAppearanceToTabBar:(UITabBar *)bar;
 @end
 
 NS_ASSUME_NONNULL_END
