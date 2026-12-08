@@ -97,7 +97,7 @@ public sealed class Connection : IAsyncDisposable
         {
             while (true)
             {
-                activeReadTimeout.CancelAfter(TimeSpan.FromSeconds(20));
+                activeReadTimeout.CancelAfter(TimeSpan.FromSeconds(40));
                 var frame = await Wire.ReadAsync(stream, activeReadTimeout.Token);
                 if (!activeReadTimeout.TryReset())
                 {

@@ -46,6 +46,8 @@ public sealed partial class OverviewPage : Page
         OpenSyncBtn.Content = localization.T("audio.sync.title");
         AudioEndpointTitle.Text = L("Checking audio output…", "Đang kiểm tra đầu ra âm thanh…");
         AudioSyncSummaryText.Text = "—";
+        ActivePhoneVideoIconHost.Content = NskIcon.Create("play");
+        ReturnPhoneVideoBtn.Content = L("Stop on iPhone & return to PC", "Ngắt video ĐT → Về PC");
 
         outputBar = new OutputModeSegmentControl(localization);
         outputBar.ModeSelected += OnOutputModeSelected;
@@ -119,6 +121,7 @@ public sealed partial class OverviewPage : Page
     private void BuildQuickActions()
     {
         QuickActionsStack.Children.Clear();
+        QuickActionsStack.Children.Add(MakeQuickRow("play", L("Media & PiP", "Media & Phát sang ĐT"), L("Send video URL or return playback to PC", "Gửi link video hoặc kéo video từ ĐT về PC"), "media"));
         QuickActionsStack.Children.Add(MakeQuickRow("alert", text.T("overview.quick.notifications"), text.T("overview.quick.notifications_desc"), "notifications"));
         QuickActionsStack.Children.Add(MakeQuickRow("grid", text.T("overview.quick.deck"), text.T("overview.quick.deck_desc"), "deck"));
         QuickActionsStack.Children.Add(MakeQuickRow("qr_code", text.T("overview.quick.pair"), text.T("overview.quick.pair_desc"), "devices"));
@@ -225,6 +228,31 @@ public sealed partial class OverviewPage : Page
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
     private void OnOpenAudioClick(object sender, RoutedEventArgs e) => navigate("audio");
 
+    private async void OnReturnPhoneVideoClick(object sender, RoutedEventArgs e)
+    {
+        ReturnPhoneVideoBtn.IsEnabled = false;
+        try
+        {
+            await daemon.CallAsync(DaemonOperations.MediaReturn, new MediaReturnRequest(true));
+            StatusInfoBar.Severity = InfoBarSeverity.Success;
+            StatusInfoBar.Title = L("Returned to PC", "Đã đưa video về PC");
+            StatusInfoBar.Message = L("Stopped video on iPhone and resumed Windows audio.", "Đã ngắt video trên iPhone và khôi phục phát trên máy tính.");
+            StatusInfoBar.IsOpen = true;
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            StatusInfoBar.Severity = InfoBarSeverity.Error;
+            StatusInfoBar.Title = L("Unable to return video to PC", "Không thể ngắt video về PC");
+            StatusInfoBar.Message = ex.Message;
+            StatusInfoBar.IsOpen = true;
+        }
+        finally
+        {
+            ReturnPhoneVideoBtn.IsEnabled = true;
+        }
+    }
+
     private async Task RefreshAsync()
     {
         if (isRefreshing)
@@ -241,6 +269,17 @@ public sealed partial class OverviewPage : Page
             var sync = await daemon.CallAsync(DaemonOperations.AudioSyncStatus, ct: ct);
             var mixer = await daemon.CallAsync(DaemonOperations.AudioMixerList, ct: ct);
             ct.ThrowIfCancellationRequested();
+
+            try
+            {
+                var media = await daemon.CallAsync(DaemonOperations.MediaStatus, ct: ct);
+                UpdateActivePhoneVideoBanner(media);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch
+            {
+                ActivePhoneVideoBanner.Visibility = Visibility.Collapsed;
+            }
 
             string state = status.Str("state", "disconnected");
             string route = status.Str("activeRoute", "None");
@@ -303,6 +342,7 @@ public sealed partial class OverviewPage : Page
         catch (Exception ex)
         {
             connected = false;
+            ActivePhoneVideoBanner.Visibility = Visibility.Collapsed;
             heroTitle.Text = L("Service unavailable", "Dịch vụ nền chưa sẵn sàng");
             heroBadgeText.Text = text.T("common.offline");
             heroBadge.Background = ResBrush("NskStatusOfflineBgBrush");
@@ -314,6 +354,29 @@ public sealed partial class OverviewPage : Page
         {
             isRefreshing = false;
         }
+    }
+
+    private void UpdateActivePhoneVideoBanner(System.Text.Json.JsonElement media)
+    {
+        string owner = media.Str("owner", "WindowsOwned");
+        bool isPending = string.Equals(owner, "TransferPending", StringComparison.OrdinalIgnoreCase);
+        bool isPhone = string.Equals(owner, "iPhoneOwned", StringComparison.OrdinalIgnoreCase);
+        if (!isPhone && !isPending)
+        {
+            ActivePhoneVideoBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        string title = media.Str("title", "");
+        string stage = media.Str("stage", "Confirmed");
+        ActivePhoneVideoTitle.Text = string.IsNullOrWhiteSpace(title) || title == "—"
+            ? L("Video is playing on iPhone", "Video đang phát trên iPhone")
+            : L($"Playing on iPhone: {title}", $"Đang phát trên iPhone: {title}");
+        ActivePhoneVideoSub.Text = isPending
+            ? L("Handing off to iPhone… click to cancel and return to PC.", "Đang chuyển sang iPhone… bấm để ngắt và đưa về PC.")
+            : L($"Independent playback ({stage}). Click to stop iPhone video and resume on PC.", $"Đang phát độc lập trên ĐT ({stage}). Bấm để ngắt video ĐT và trả về PC.");
+        ReturnPhoneVideoBtn.Content = L("Stop on iPhone & return to PC", "Ngắt video ĐT → Về PC");
+        ActivePhoneVideoBanner.Visibility = Visibility.Visible;
     }
 
     private void RenderQuickMixer(System.Text.Json.JsonElement mixer)

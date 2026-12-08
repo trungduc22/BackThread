@@ -15,6 +15,7 @@
 #import "../Transport/BTWifiClient.h"
 #import <AVFoundation/AVFoundation.h>
 #import <AVKit/AVKit.h>
+#import <AudioToolbox/AudioToolbox.h>
 #import <UserNotifications/UserNotifications.h>
 
 @interface BTNativeVideoViewController : AVPlayerViewController
@@ -1144,9 +1145,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     content.body = body;
     content.threadIdentifier = appName;
     content.userInfo = @{@"eventId": eid};
-    if (priority >= 2) {
-        content.sound = [UNNotificationSound defaultSound];
-    }
+    content.sound = [UNNotificationSound defaultSound];
 
     UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:eid content:content trigger:nil];
     [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:req withCompletionHandler:nil];
@@ -1154,6 +1153,17 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     if ([UIApplication sharedApplication].applicationState == UIApplicationStateActive && _notificationOverlay) {
         [self.view bringSubviewToFront:_notificationOverlay];
         [_notificationOverlay presentNotification:record expiresInterval:6.0];
+        [[UNUserNotificationCenter currentNotificationCenter] getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+            if (settings.authorizationStatus != UNAuthorizationStatusAuthorized || settings.soundSetting != UNNotificationSettingEnabled) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (priority >= 2) {
+                        AudioServicesPlayAlertSound(1007);
+                    } else {
+                        AudioServicesPlaySystemSound(1007);
+                    }
+                });
+            }
+        }];
     }
 }
 

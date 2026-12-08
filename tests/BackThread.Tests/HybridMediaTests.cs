@@ -966,6 +966,27 @@ internal static class HybridMediaTests
                 await running;
             }
         });
+
+        await test("media.offload-facebook-and-title-overlap-guards", () =>
+        {
+            Check.True(HostRuntime.TryExtractSupportedVideoUrl("https://www.facebook.com/watch/?v=1234567890", out var fbUri) && fbUri != null);
+            Check.True(HostRuntime.TryExtractSupportedVideoUrl("https://fb.watch/abcXYZ123/", out _));
+            Check.True(HostRuntime.TryExtractSupportedVideoUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ", out _));
+            Check.True(HostRuntime.TryExtractSupportedVideoUrl("https://cdn.example.com/clip.mp4", out _));
+            Check.True(!HostRuntime.TryExtractSupportedVideoUrl("not a url", out _));
+            Check.True(!HostRuntime.TryExtractSupportedVideoUrl("https://example.com/article", out _));
+
+            Check.True(HostRuntime.IsAmbiguousOrNonSearchableMedia("Facebook", "", "msedge.exe"));
+            Check.True(HostRuntime.IsAmbiguousOrNonSearchableMedia("Watch", "Facebook", "Thorium"));
+            Check.True(HostRuntime.IsAmbiguousOrNonSearchableMedia("Reels", "Instagram", "chrome.exe"));
+            Check.True(HostRuntime.IsAmbiguousOrNonSearchableMedia("Video hay", "TikTok", "chrome.exe"));
+            Check.True(HostRuntime.IsAmbiguousOrNonSearchableMedia("ab", "", "chrome.exe"));
+            Check.True(!HostRuntime.IsAmbiguousOrNonSearchableMedia("Systems Engineering Talk", "Channel Name", "Thorium"));
+
+            Check.True(HostRuntime.TitlesHaveReasonableOverlap("Lofi Hip Hop Radio - Beats to Relax/Study to", "lofi hip hop radio 📚 beats to relax/study to"));
+            Check.True(!HostRuntime.TitlesHaveReasonableOverlap("Funny Cat Compilation 2026", "Unrelated Cooking Pasta Recipe Tutorial"));
+            return Task.CompletedTask;
+        });
     }
 
     private sealed class StubYouTubeStreamResolver(ResolvedDirectStream stream) : IYouTubeStreamResolver

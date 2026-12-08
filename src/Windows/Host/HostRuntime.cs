@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using BackThread.Audio;
@@ -15,7 +17,7 @@ namespace BackThread.Host;
 
 public sealed record ClientViewportState(string Tab = "now", bool Awake = true, bool ScreenDimmed = false);
 
-public sealed class HostRuntime : IDisposable
+public sealed partial class HostRuntime : IDisposable
 {
     private readonly HostConfig config;
     private readonly string appDataRoot;
@@ -101,7 +103,7 @@ public sealed class HostRuntime : IDisposable
         Gestures = new(config);
         if (config.MaxPeerSessions is < 1 or > 4)
             throw new InvalidDataException("maxPeerSessions must be between 1 and 4.");
-        peers = new PeerSessions(config.MaxPeerSessions, TimeSpan.FromSeconds(20));
+        peers = new PeerSessions(config.MaxPeerSessions, TimeSpan.FromSeconds(45));
         this.endpointAudio = audioController ?? new WindowsEndpointAudio();
         this.telemetryProvider = telemetryProvider ?? new SystemTelemetryProvider();
         this.audioMixer = audioMixer ?? new WindowsPerAppAudioMixer();
@@ -1009,8 +1011,13 @@ public sealed class HostRuntime : IDisposable
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                if (++consecutiveMisses >= 2)
+                if (peer.Connection.ReceiveAge < TimeSpan.FromSeconds(25))
+                    consecutiveMisses = 0;
+                else if (++consecutiveMisses >= 3)
                     throw new IOException("Peer heartbeat timed out.");
+
+                if (!peers.Renew(peer))
+                    throw new IOException("Peer lease expired.");
                 continue;
             }
             if (!peers.Renew(peer))
@@ -1525,7 +1532,9 @@ public sealed class HostRuntime : IDisposable
                     var settled = await Router.ReturnToWindowsAsync(null, resume, ct);
                     SignalMediaChanged();
                     if (conn != null && !string.IsNullOrEmpty(m.Id))
-                        await conn.SendAsync(f.Channel, Message.Create("ok", settled, replyTo: m.Id), ct);
+                        await conn.SendAsync(f.Channel, Message.Create("ok", global::BackThread.Transport.WireJson.Object(
+                            ("returned", true),
+                            ("owner", settled.Owner.ToString())), replyTo: m.Id), ct);
                 }
                 catch { }
             });
@@ -1556,7 +1565,11 @@ public sealed class HostRuntime : IDisposable
                         return;
                     }
                     if (conn != null && !string.IsNullOrEmpty(m.Id))
-                        await conn.SendAsync(f.Channel, Message.Create("ok", result, replyTo: m.Id), ct);
+                        await conn.SendAsync(f.Channel, Message.Create("ok", global::BackThread.Transport.WireJson.Object(
+                            ("accepted", true),
+                            ("sessionId", result.SessionId),
+                            ("stage", result.Stage.ToString()),
+                            ("mode", result.Mode.ToString())), replyTo: m.Id), ct);
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
@@ -1957,26 +1970,78 @@ public sealed class HostRuntime : IDisposable
         }
 
         var snap = await GetCurrentWindowsMediaSnapshotAsync(ct).ConfigureAwait(false);
+        double startSeconds = Math.Max(0, seekOverrideSeconds ?? snap?.PositionSeconds ?? 0);
+
+        if (TryExtractSupportedVideoUrl(TryReadClipboardText(), out var clipUri) && clipUri is not null)
+        {
+            string lowerPath = clipUri.AbsolutePath.ToLowerInvariant();
+            if (lowerPath.EndsWith(".mp4", StringComparison.Ordinal)
+                || lowerPath.EndsWith(".m3u8", StringComparison.Ordinal)
+                || lowerPath.EndsWith(".mov", StringComparison.Ordinal)
+                || lowerPath.EndsWith(".m4v", StringComparison.Ordinal))
+            {
+                return await SubmitMediaAsync(new MediaSubmissionRequest(
+                    Url: clipUri.AbsoluteUri,
+                    Mode: PlaybackMode.DirectInternet,
+                    Title: string.IsNullOrWhiteSpace(snap?.Title) ? clipUri.Host : snap.Title,
+                    Artist: snap?.Artist,
+                    StartPositionSeconds: startSeconds,
+                    AutoPauseWindowsOnConfirm: true), ct).ConfigureAwait(false);
+            }
+
+            if (!StreamResolver.IsAvailable)
+                await StreamResolver.EnsureInstalledAsync(ct).ConfigureAwait(false);
+
+            Log?.Invoke($"[Offload] Resolving clipboard video URL {clipUri.Host} (pos={startSeconds:0.0}s)...");
+            var resolvedUrl = await StreamResolver.ResolveAsync(clipUri, config.DefaultQualityCap, ct).ConfigureAwait(false);
+            if (resolvedUrl is null)
+            {
+                throw new InvalidOperationException(
+                    "Không thể trích xuất trực tiếp video từ link vừa copy (video riêng tư hoặc yêu cầu đăng nhập). Hãy thử video công khai hoặc dán link trực tiếp.");
+            }
+
+            double urlStart = Math.Max(0, seekOverrideSeconds ?? (resolvedUrl.StartSeconds > 0 ? resolvedUrl.StartSeconds : (snap?.PositionSeconds ?? 0)));
+            return await SubmitMediaAsync(new MediaSubmissionRequest(
+                Url: resolvedUrl.StreamUrl.AbsoluteUri,
+                Mode: PlaybackMode.DirectInternet,
+                Title: !string.IsNullOrWhiteSpace(resolvedUrl.Title) ? resolvedUrl.Title : (snap?.Title ?? clipUri.Host),
+                Artist: !string.IsNullOrWhiteSpace(resolvedUrl.Artist) ? resolvedUrl.Artist : snap?.Artist,
+                AutoPauseWindowsOnConfirm: true,
+                StartPositionSeconds: urlStart,
+                MimeType: resolvedUrl.MimeType), ct).ConfigureAwait(false);
+        }
+
         if (snap is null || string.IsNullOrWhiteSpace(snap.Title))
             throw new InvalidOperationException("Không phát hiện video/nhạc đang phát trên PC để chuyển sang iPhone.");
-
-        if (!StreamResolver.IsAvailable)
-            await StreamResolver.EnsureInstalledAsync(ct).ConfigureAwait(false);
 
         string cleanTitle = snap.Title.Trim();
         if (cleanTitle.EndsWith(" - YouTube", StringComparison.OrdinalIgnoreCase))
             cleanTitle = cleanTitle[..^" - YouTube".Length].Trim();
 
+        if (IsAmbiguousOrNonSearchableMedia(cleanTitle, snap.Artist, snap.Source))
+        {
+            throw new InvalidOperationException(
+                "Video Facebook/MXH không tìm theo tiêu đề được — hãy copy link video trên PC (Ctrl+C) rồi bấm lại 'Phát trên ĐT', hoặc dán link vào mục Media & PiP.");
+        }
+
+        if (!StreamResolver.IsAvailable)
+            await StreamResolver.EnsureInstalledAsync(ct).ConfigureAwait(false);
+
         string query = string.IsNullOrWhiteSpace(snap.Artist)
             ? cleanTitle
             : $"{cleanTitle} {snap.Artist.Trim()}";
 
-        Log?.Invoke($"[Offload] Searching stream for \"{cleanTitle}\" (pos={seekOverrideSeconds ?? snap.PositionSeconds:0.0}s)...");
+        Log?.Invoke($"[Offload] Searching YouTube stream for \"{cleanTitle}\" (pos={startSeconds:0.0}s)...");
         var resolved = await StreamResolver.SearchAndResolveAsync(query, config.DefaultQualityCap, ct).ConfigureAwait(false);
         if (resolved is null)
-            throw new InvalidOperationException($"Không tìm được luồng video trực tiếp cho \"{cleanTitle}\". Hãy dán link YouTube trong mục Media & PiP.");
+            throw new InvalidOperationException($"Không tìm được luồng video trực tiếp cho \"{cleanTitle}\". Hãy copy link video trên PC (Ctrl+C) rồi bấm lại.");
 
-        double startSeconds = Math.Max(0, seekOverrideSeconds ?? snap.PositionSeconds);
+        if (!TitlesHaveReasonableOverlap(cleanTitle, resolved.Title))
+        {
+            throw new InvalidOperationException(
+                $"Không tìm thấy đúng video \"{cleanTitle}\" trên YouTube (kết quả không khớp). Hãy copy link video trên PC (Ctrl+C) rồi bấm lại.");
+        }
+
         Log?.Invoke($"[Offload] Resolved {(resolved.IsHls ? "HLS" : "MP4")} stream ({resolved.MimeType}) for \"{cleanTitle}\".");
         return await SubmitMediaAsync(new MediaSubmissionRequest(
             Url: resolved.StreamUrl.AbsoluteUri,
@@ -1986,6 +2051,217 @@ public sealed class HostRuntime : IDisposable
             AutoPauseWindowsOnConfirm: true,
             StartPositionSeconds: startSeconds,
             MimeType: resolved.MimeType), ct).ConfigureAwait(false);
+    }
+
+    public static bool TryExtractSupportedVideoUrl(string? raw, out Uri? uri)
+    {
+        uri = null;
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+
+        string trimmed = raw.Trim();
+        if (trimmed.Length > 2048 || trimmed.IndexOfAny(['\r', '\n', ' ', '\t']) >= 0)
+            return false;
+
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var candidate))
+            return false;
+        if ((candidate.Scheme != Uri.UriSchemeHttps && candidate.Scheme != Uri.UriSchemeHttp) || !string.IsNullOrEmpty(candidate.UserInfo))
+            return false;
+
+        string host = candidate.IdnHost.ToLowerInvariant();
+        string path = candidate.AbsolutePath.ToLowerInvariant();
+        if (path.EndsWith(".mp4", StringComparison.Ordinal)
+            || path.EndsWith(".m3u8", StringComparison.Ordinal)
+            || path.EndsWith(".mov", StringComparison.Ordinal)
+            || path.EndsWith(".m4v", StringComparison.Ordinal))
+        {
+            uri = candidate;
+            return true;
+        }
+
+        string[] supportedHosts =
+        [
+            "youtube.com",
+            "youtu.be",
+            "facebook.com",
+            "fb.watch",
+            "tiktok.com",
+            "instagram.com",
+            "vimeo.com",
+            "twitch.tv",
+            "dailymotion.com",
+            "bilibili.com"
+        ];
+        foreach (string h in supportedHosts)
+        {
+            if (host == h || host.EndsWith("." + h, StringComparison.Ordinal))
+            {
+                uri = candidate;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static bool IsAmbiguousOrNonSearchableMedia(string? title, string? artist, string? source)
+    {
+        string t = (title ?? "").Trim();
+        if (t.Length < 4)
+            return true;
+
+        string lower = t.ToLowerInvariant();
+        string artistLower = (artist ?? "").Trim().ToLowerInvariant();
+        string sourceLower = (source ?? "").Trim().ToLowerInvariant();
+
+        string[] genericExact =
+        [
+            "facebook", "watch", "facebook watch", "reels", "reel", "video", "videos",
+            "tiktok", "instagram", "threads", "x", "twitter", "messenger",
+            "home", "news feed", "bảng tin", "untitled", "chrome", "edge",
+            "thorium", "firefox", "brave", "cốc cốc", "coc coc"
+        ];
+        foreach (string g in genericExact)
+        {
+            if (lower == g)
+                return true;
+        }
+
+        string[] nonYouTubeSocialMarkers = ["facebook", "fb.watch", "tiktok", "instagram", "reels"];
+        foreach (string m in nonYouTubeSocialMarkers)
+        {
+            if (lower.Contains(m, StringComparison.Ordinal) || artistLower.Contains(m, StringComparison.Ordinal))
+                return true;
+        }
+
+        _ = sourceLower;
+        return false;
+    }
+
+    public static bool TitlesHaveReasonableOverlap(string expectedTitle, string? resolvedTitle)
+    {
+        if (string.IsNullOrWhiteSpace(expectedTitle) || string.IsNullOrWhiteSpace(resolvedTitle))
+            return false;
+
+        string normExpected = NormalizeCompact(expectedTitle);
+        string normResolved = NormalizeCompact(resolvedTitle);
+        if (normExpected.Length >= 4 && (normResolved.Contains(normExpected, StringComparison.Ordinal) || normExpected.Contains(normResolved, StringComparison.Ordinal)))
+            return true;
+
+        var expectedTokens = TokenizeMeaningful(expectedTitle);
+        var resolvedTokens = TokenizeMeaningful(resolvedTitle);
+        if (expectedTokens.Count == 0 || resolvedTokens.Count == 0)
+            return false;
+
+        int matches = expectedTokens.Count(tok => resolvedTokens.Contains(tok));
+        if (expectedTokens.Count <= 2)
+            return matches >= 1;
+
+        return (double)matches / expectedTokens.Count >= 0.35;
+    }
+
+    private static string NormalizeCompact(string text)
+    {
+        var sb = new StringBuilder(text.Length);
+        foreach (char c in text)
+        {
+            if (char.IsLetterOrDigit(c))
+                sb.Append(char.ToLowerInvariant(c));
+        }
+        return sb.ToString();
+    }
+
+    private static HashSet<string> TokenizeMeaningful(string text)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var current = new StringBuilder();
+        foreach (char c in text)
+        {
+            if (char.IsLetterOrDigit(c))
+            {
+                current.Append(char.ToLowerInvariant(c));
+            }
+            else if (current.Length > 0)
+            {
+                AddToken(set, current.ToString());
+                current.Clear();
+            }
+        }
+        if (current.Length > 0)
+            AddToken(set, current.ToString());
+        return set;
+    }
+
+    private static void AddToken(HashSet<string> set, string token)
+    {
+        if (token.Length <= 1) return;
+        if (token is "official" or "video" or "mv" or "hd" or "4k" or "lyrics" or "audio" or "full" or "youtube" or "shorts")
+            return;
+        set.Add(token);
+    }
+
+    private static string? TryReadClipboardText()
+    {
+        if (!OperatingSystem.IsWindows())
+            return null;
+
+        const uint cfUnicodeText = 13;
+        try
+        {
+            if (!NativeClipboard.IsClipboardFormatAvailable(cfUnicodeText))
+                return null;
+            if (!NativeClipboard.OpenClipboard(0))
+                return null;
+            try
+            {
+                nint handle = NativeClipboard.GetClipboardData(cfUnicodeText);
+                if (handle == 0)
+                    return null;
+                nint ptr = NativeClipboard.GlobalLock(handle);
+                if (ptr == 0)
+                    return null;
+                try
+                {
+                    return Marshal.PtrToStringUni(ptr);
+                }
+                finally
+                {
+                    NativeClipboard.GlobalUnlock(handle);
+                }
+            }
+            finally
+            {
+                NativeClipboard.CloseClipboard();
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static partial class NativeClipboard
+    {
+        [LibraryImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static partial bool IsClipboardFormatAvailable(uint format);
+
+        [LibraryImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static partial bool OpenClipboard(nint hWndNewOwner);
+
+        [LibraryImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static partial bool CloseClipboard();
+
+        [LibraryImport("user32.dll")]
+        internal static partial nint GetClipboardData(uint uFormat);
+
+        [LibraryImport("kernel32.dll")]
+        internal static partial nint GlobalLock(nint hMem);
+
+        [LibraryImport("kernel32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static partial bool GlobalUnlock(nint hMem);
     }
 
     private async Task<object> SubmitMediaTaskAsync(MediaSubmissionRequest req, CancellationToken ct) => await SubmitMediaAsync(req, ct);

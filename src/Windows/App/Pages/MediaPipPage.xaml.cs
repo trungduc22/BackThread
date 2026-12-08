@@ -146,6 +146,10 @@ public sealed partial class MediaPipPage : Page
             PlayPauseBtn.IsEnabled = hasSession || phoneOwned;
             PrevBtn.IsEnabled = !phoneOwned && media.Bool("session.canPrevious");
             NextBtn.IsEnabled = !phoneOwned && media.Bool("session.canNext");
+            bool highlightReturn = phoneOwned || string.Equals(owner, "TransferPending", StringComparison.OrdinalIgnoreCase);
+            ReturnToPcBtn.Style = highlightReturn
+                ? (Style)Application.Current.Resources["AccentButtonStyle"]
+                : null;
         }
         catch (OperationCanceledException)
         {

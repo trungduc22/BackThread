@@ -50,11 +50,11 @@
                     <TextBox
                         x:Name="MediaUrlBox"
                         HorizontalAlignment="Stretch"
-                        PlaceholderText="https://example.com/stream.m3u8 or YouTube URL" />
+                        PlaceholderText="Dán link YouTube, Facebook, TikTok, HLS (.m3u8) hoặc .mp4..." />
                     <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button Content="Send to iPhone" Style="{StaticResource AccentButtonStyle}" Click="OnSendMediaClick" />
+                        <Button Content="Gửi sang iPhone" Style="{StaticResource AccentButtonStyle}" Click="OnSendMediaClick" />
                         <Button x:Name="OffloadCurrentBtn" Content="Chuyển video đang phát sang iPhone" Click="OnOffloadCurrentClick" />
-                        <Button Content="Return to PC" Click="OnReturnClick" />
+                        <Button x:Name="ReturnToPcBtn" Content="Ngắt video ĐT → Về PC" Click="OnReturnClick" />
                     </StackPanel>
                 </StackPanel>
             </Border>

@@ -581,7 +581,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
             }
             if (peer.closed || ![self authenticatePeer:peer]) return;
             if (peer->fd >= 0) {
-                struct timeval timeout = {12, 0};
+                struct timeval timeout = {35, 0};
                 setsockopt(peer->fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
             }
             [self sessionWithPeer:peer];
@@ -634,7 +634,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
             if (!_stopping) [self networkPhase:@"accept-failed" error:errno];
             break;
         }
-        struct timeval timeout = {5, 0}, sendTimeout = {3, 0};
+        struct timeval timeout = {8, 0}, sendTimeout = {10, 0};
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, sizeof(sendTimeout));
         setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
@@ -937,7 +937,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
         @autoreleasepool {
             BTHeader h;
             NSData *payload;
-            NSDictionary *m = [self readFromFd:peer->fd wifiStream:peer.stream header:&h payload:&payload timeout:25.0];
+            NSDictionary *m = [self readFromFd:peer->fd wifiStream:peer.stream header:&h payload:&payload timeout:40.0];
             if (!m) break;
 
             if (h.channel == 2) {

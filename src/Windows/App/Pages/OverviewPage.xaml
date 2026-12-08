@@ -44,8 +44,46 @@
                 IsClosable="True"
                 Severity="Informational" />
 
-            <!-- Hero SpotlightBanner -->
-            <ContentPresenter x:Name="MixerBannerContent" Grid.Row="2" />
+            <!-- Hero SpotlightBanner + Active Phone Video Bar -->
+            <StackPanel Grid.Row="2" Spacing="12">
+                <ContentPresenter x:Name="MixerBannerContent" />
+                <Border
+                    x:Name="ActivePhoneVideoBanner"
+                    Visibility="Collapsed"
+                    Style="{StaticResource SettingsRowBorderStyle}">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Border
+                            Width="36"
+                            Height="36"
+                            CornerRadius="8"
+                            Background="{ThemeResource NskAccentSubtleBrush}"
+                            VerticalAlignment="Center">
+                            <ContentPresenter x:Name="ActivePhoneVideoIconHost" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock
+                                x:Name="ActivePhoneVideoTitle"
+                                Style="{StaticResource BodyStrongTextBlockStyle}"
+                                TextTrimming="CharacterEllipsis" />
+                            <TextBlock
+                                x:Name="ActivePhoneVideoSub"
+                                Style="{StaticResource SettingsDescriptionStyle}"
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button
+                            x:Name="ReturnPhoneVideoBtn"
+                            Grid.Column="2"
+                            Style="{StaticResource AccentButtonStyle}"
+                            VerticalAlignment="Center"
+                            Click="OnReturnPhoneVideoClick" />
+                    </Grid>
+                </Border>
+            </StackPanel>
 
             <!-- Responsive 2-column body (7* left Audio & Mode + 5* right Quick actions) -->
             <Grid

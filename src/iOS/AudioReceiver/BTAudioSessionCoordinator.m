@@ -72,14 +72,14 @@
 
 - (BOOL)configureAndActivateLocked:(NSError **)error {
     AVAudioSession *session = [AVAudioSession sharedInstance];
-    // Exclusive AVAudioSessionCategoryPlayback ensures lock-screen & background audio reliability on iOS 12;
-    // Live PCM AudioQueue + in-process AVPlayer share the process graph naturally without dropping category ownership.
-    if (![session setCategory:AVAudioSessionCategoryPlayback error:error]) {
+    // MixWithOthers during Live PCM keeps iOS background audio alive without hijacking the hardware
+    // 44.1kHz clock or distorting system lock/notification sounds inside BackThread.
+    AVAudioSessionCategoryOptions opts = _independentActive ? 0 : AVAudioSessionCategoryOptionMixWithOthers;
+    if (![session setCategory:AVAudioSessionCategoryPlayback withOptions:opts error:error]) {
         return NO;
     }
-    if (_pcmActive) {
-        [session setPreferredSampleRate:48000.0 error:NULL];
-        [session setPreferredIOBufferDuration:0.01 error:NULL];
+    if (_pcmActive && !_independentActive) {
+        [session setPreferredIOBufferDuration:0.02 error:NULL];
     }
     if (![session setActive:YES error:error]) {
         return NO;
@@ -125,7 +125,9 @@
 - (void)deactivateIndependentMedia {
     [_lock lock];
     _independentActive = NO;
-    if (!_pcmActive) {
+    if (_pcmActive) {
+        [self configureAndActivateLocked:NULL];
+    } else {
         [[AVAudioSession sharedInstance] setActive:NO
                                        withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
                                              error:NULL];

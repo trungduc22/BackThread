@@ -29,7 +29,7 @@ public interface IYouTubeStreamResolver
 public sealed class YtDlpStreamResolver : IYouTubeStreamResolver, IDisposable
 {
     private const string DownloadUrl = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
-    private static readonly TimeSpan ResolveTimeout = TimeSpan.FromSeconds(12);
+    private static readonly TimeSpan ResolveTimeout = TimeSpan.FromSeconds(18);
 
     private readonly string defaultInstallPath;
     private readonly SemaphoreSlim installLock = new(1, 1);
@@ -149,19 +149,46 @@ public sealed class YtDlpStreamResolver : IYouTubeStreamResolver, IDisposable
         if (exe is null)
             return null;
 
-        // Primary pass: visionOS / default YouTube HLS master manifest (avc1 H.264 + AAC audio inside manifest_url)
-        string hlsFormat = BuildHlsFormatSelector(qualityCap);
-        var hlsResult = await InvokeYtDlpAsync(exe, target, extraClient: null, formatSelector: hlsFormat, preferManifestUrl: true, startSeconds, ct).ConfigureAwait(false);
-        if (hlsResult != null)
-            return hlsResult;
+        // Primary pass: YouTube visionOS/HLS master manifest, or generic H.264/AAC MP4+HLS for social/direct platforms
+        bool isYouTubeOrSearch = target.StartsWith("ytsearch1:", StringComparison.OrdinalIgnoreCase)
+            || (Uri.TryCreate(target, UriKind.Absolute, out var targetUri) && YouTubeProvider.IsYouTubeUrl(targetUri));
 
-        // Secondary fallback: progressive single-file H.264+AAC MP4 (e.g. itag 18 on android_vr)
+        if (isYouTubeOrSearch)
+        {
+            string hlsFormat = BuildHlsFormatSelector(qualityCap);
+            var hlsResult = await InvokeYtDlpAsync(exe, target, extraClient: null, formatSelector: hlsFormat, preferManifestUrl: true, startSeconds, ct).ConfigureAwait(false);
+            if (hlsResult != null)
+                return hlsResult;
+
+            // Secondary fallback: progressive single-file H.264+AAC MP4 (e.g. itag 18 on android_vr)
+            return await InvokeYtDlpAsync(
+                exe,
+                target,
+                extraClient: "youtube:player_client=android_vr",
+                formatSelector: "18/best[ext=mp4][vcodec^=avc1][acodec!=none]/best[ext=mp4][acodec!=none]",
+                preferManifestUrl: false,
+                startSeconds,
+                ct).ConfigureAwait(false);
+        }
+
+        string genericFormat = BuildGenericFormatSelector(qualityCap);
+        var genericPrimary = await InvokeYtDlpAsync(
+            exe,
+            target,
+            extraClient: null,
+            formatSelector: genericFormat,
+            preferManifestUrl: false,
+            startSeconds,
+            ct).ConfigureAwait(false);
+        if (genericPrimary != null)
+            return genericPrimary;
+
         return await InvokeYtDlpAsync(
             exe,
             target,
-            extraClient: "youtube:player_client=android_vr",
-            formatSelector: "18/best[ext=mp4][vcodec^=avc1][acodec!=none]/best[ext=mp4][acodec!=none]",
-            preferManifestUrl: false,
+            extraClient: null,
+            formatSelector: "best[protocol^=m3u8]/best[ext=mp4]/best",
+            preferManifestUrl: true,
             startSeconds,
             ct).ConfigureAwait(false);
     }
@@ -174,6 +201,17 @@ public sealed class YtDlpStreamResolver : IYouTubeStreamResolver, IDisposable
             "480p" => "231/230/best[protocol^=m3u8][vcodec^=avc1][height<=480]/best[ext=mp4][vcodec^=avc1][acodec!=none][height<=480]",
             "720p" => "232/311/231/230/best[protocol^=m3u8][vcodec^=avc1][height<=720]/best[ext=mp4][vcodec^=avc1][acodec!=none][height<=720]",
             _ => "270/312/232/311/231/230/best[protocol^=m3u8][vcodec^=avc1]/best[ext=mp4][vcodec^=avc1][acodec!=none]"
+        };
+    }
+
+    private static string BuildGenericFormatSelector(string? qualityCap)
+    {
+        string lower = (qualityCap ?? "auto").Trim().ToLowerInvariant();
+        return lower switch
+        {
+            "480p" => "best[ext=mp4][vcodec^=avc1][acodec!=none][height<=480]/best[protocol^=m3u8][vcodec^=avc1][height<=480]/best[ext=mp4][acodec!=none][height<=480]/best[ext=mp4][height<=480]/best[ext=mp4][acodec!=none]/best",
+            "720p" => "best[ext=mp4][vcodec^=avc1][acodec!=none][height<=720]/best[protocol^=m3u8][vcodec^=avc1][height<=720]/best[ext=mp4][acodec!=none][height<=720]/best[ext=mp4][height<=720]/best[ext=mp4][acodec!=none]/best",
+            _ => "best[ext=mp4][vcodec^=avc1][acodec!=none]/best[protocol^=m3u8][vcodec^=avc1]/best[ext=mp4][acodec!=none]/best[ext=mp4]/best"
         };
     }
 
