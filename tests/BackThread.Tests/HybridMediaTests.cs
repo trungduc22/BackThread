@@ -435,6 +435,24 @@ internal static class HybridMediaTests
             var evalEmbed = await routerEmbed.EvaluateCapabilitiesAsync(new MediaSubmissionRequest(Url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ"), ct);
             Check.True(evalEmbed.IsExperimentalEmbed);
             Check.Equal(PlaybackMode.DirectInternet, evalEmbed.SelectedMode);
+
+            var stubResolver = new StubYouTubeStreamResolver(new ResolvedDirectStream(
+                new Uri("https://manifest.googlevideo.com/api/manifest/hls_variant/id/dQw4w9WgXcQ/file/index.m3u8"),
+                "application/vnd.apple.mpegurl",
+                "Systems Engineering Talk",
+                "BackThread Channel",
+                212,
+                15,
+                IsHls: true));
+            using var routerDirect = new MediaRouter(youtubeProvider: yt, deviceHasInternet: true, allowExperimentalYouTubeEmbed: false, streamResolver: stubResolver);
+            var evalDirect = await routerDirect.EvaluateCapabilitiesAsync(new MediaSubmissionRequest(Url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=15"), ct);
+            Check.True(evalDirect.AcceptableForSubmission);
+            Check.Equal(PlaybackMode.DirectInternet, evalDirect.SelectedMode);
+            Check.Equal("youtube-direct", evalDirect.Provider);
+            Check.Equal("application/vnd.apple.mpegurl", evalDirect.MimeType);
+            Check.True(!evalDirect.IsExperimentalEmbed);
+            Check.Equal(15, evalDirect.StartSeconds);
+            Check.Equal("https://manifest.googlevideo.com/api/manifest/hls_variant/id/dQw4w9WgXcQ/file/index.m3u8", evalDirect.NormalizedUrl);
         });
 
         await test("spotify.pkce-refresh-commands-and-error-mapping", async () =>
@@ -948,5 +966,14 @@ internal static class HybridMediaTests
                 await running;
             }
         });
+    }
+
+    private sealed class StubYouTubeStreamResolver(ResolvedDirectStream stream) : IYouTubeStreamResolver
+    {
+        public bool IsAvailable => true;
+        public string? BinaryPath => "yt-dlp.exe";
+        public Task<bool> EnsureInstalledAsync(CancellationToken ct) => Task.FromResult(true);
+        public Task<ResolvedDirectStream?> ResolveAsync(Uri url, string? qualityCap, CancellationToken ct) => Task.FromResult<ResolvedDirectStream?>(stream);
+        public Task<ResolvedDirectStream?> SearchAndResolveAsync(string query, string? qualityCap, CancellationToken ct) => Task.FromResult<ResolvedDirectStream?>(stream);
     }
 }

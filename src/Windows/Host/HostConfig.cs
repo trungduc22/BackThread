@@ -63,7 +63,7 @@ public sealed record HostConfig
     public AudioOutputMode AudioOutputMode { get; set; } = AudioOutputMode.Both;
     public float AudioGain { get; set; } = 1;
     public bool FixtureAudio { get; set; }
-    public bool DeviceHasInternet { get; set; }
+    public bool DeviceHasInternet { get; set; } = true;
     public bool HideSensitive { get; set; } = true;
     public bool CollectWindowsNotifications { get; set; }
     public bool AllowExperimentalYouTubeEmbed { get; set; }

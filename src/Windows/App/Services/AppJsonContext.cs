@@ -15,7 +15,7 @@ internal sealed record AudioVolumeRequest(float Value, string? Layer = null);
 internal sealed record AudioMixerRequest(int ProcessId, float? Volume = null, bool? Muted = null);
 internal sealed record AudioSyncRequest(bool Enabled);
 internal sealed record AudioCalibrationRequest(string DeviceId, string Route, double OffsetMs);
-internal sealed record MediaSubmitRequest(string Url);
+internal sealed record MediaSubmitRequest(string Url, bool? OffloadCurrent = null);
 internal sealed record MediaCommandRequest(string Command, double? Seconds = null, string? Target = null);
 internal sealed record MediaReturnRequest(bool ResumeWindows);
 internal sealed record OffloadRequest(string Kind, long PayloadBytes, double? EstimatedPcComputeMs = null);

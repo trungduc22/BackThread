@@ -292,6 +292,9 @@ static double BTNowNum(id val) {
     AVRoutePickerView *_routePicker;
     UIButton *_videoFocusButton;
     UIButton *_returnButton;
+    UIButton *_offloadButton;
+    BOOL _offloadPending;
+    NSString *_offloadErrorText;
     NSTimeInterval _lastVolumeDispatchTime;
 
     dispatch_queue_t _artQueue;
@@ -540,6 +543,12 @@ static double BTNowNum(id val) {
         _returnButton = [BTTheme pillButtonWithTitle:@"Return to PC" target:self action:@selector(returnToWindows)];
         _returnButton.hidden = YES;
         [_bottomStrip addSubview:_returnButton];
+
+        _offloadButton = [BTTheme compactPillButtonWithTitle:@"Phát trên ĐT" target:self action:@selector(offloadToPhoneTapped)];
+        _offloadButton.backgroundColor = [BTTheme systemTintColor];
+        [_offloadButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _offloadButton.hidden = YES;
+        [_bottomStrip addSubview:_offloadButton];
 
         __weak typeof(self) weakSelf = self;
         _progressTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
@@ -957,6 +966,12 @@ static double BTNowNum(id val) {
         _videoFocusButton.frame = CGRectMake(rightEdge - vw, 2.0, vw, 36.0);
         rightEdge -= (vw + 8.0);
     }
+    if (!_offloadButton.hidden) {
+        CGSize osz = [_offloadButton sizeThatFits:CGSizeMake(140.0, 34.0)];
+        CGFloat ow = MAX(96.0, MIN(124.0, ceil(osz.width)));
+        _offloadButton.frame = CGRectMake(rightEdge - ow, 3.0, ow, 34.0);
+        rightEdge -= (ow + 8.0);
+    }
     CGFloat routeSz = 34.0;
     _routePicker.frame = CGRectMake(rightEdge - routeSz, 3.0, routeSz, routeSz);
     rightEdge -= (routeSz + 10.0);
@@ -1010,6 +1025,9 @@ static double BTNowNum(id val) {
         _controlsContainer.hidden = YES;
         _videoFocusButton.hidden = YES;
         _returnButton.hidden = YES;
+        _offloadButton.hidden = YES;
+        _offloadPending = NO;
+        _offloadErrorText = nil;
         [self updateArtworkBase64:nil forceReset:YES];
         [self refreshStatusStrip];
         [self setNeedsLayout];
@@ -1059,9 +1077,22 @@ static double BTNowNum(id val) {
         [self setLabel:_artistLabel textSmoothly:@"Start music or video on your PC."];
     }
 
+    if (independent) {
+        _offloadPending = NO;
+        _offloadErrorText = nil;
+    }
+
     if (errorText.length) {
+        _offloadPending = NO;
         _statusLabel.text = errorText;
         _statusLabel.textColor = [BTTheme accentRed];
+    } else if (_offloadErrorText.length) {
+        _statusLabel.text = _offloadErrorText;
+        _statusLabel.textColor = [BTTheme accentRed];
+    } else if (_offloadPending) {
+        [_bufferingSpinner startAnimating];
+        _statusLabel.text = @"Đang lấy luồng sang iPhone…";
+        _statusLabel.textColor = [BTTheme systemTintColor];
     } else if (buffering) {
         _statusLabel.text = @"Buffering…";
         _statusLabel.textColor = [BTTheme textSecondary];
@@ -1103,6 +1134,8 @@ static double BTNowNum(id val) {
     BOOL hasVideo = [snap[@"readyForDisplay"] boolValue] || [snap[@"videoWidth"] intValue] > 0;
     _videoFocusButton.hidden = !(independent && hasVideo && !embedActive);
     _returnButton.hidden = !independent;
+    _offloadButton.hidden = !connected || independent || !hasSession;
+    _offloadButton.enabled = !_offloadPending;
 
     NSString *artB64 = [session[@"artworkBase64"] isKindOfClass:NSString.class] ? session[@"artworkBase64"] : nil;
     [self updateArtworkBase64:artB64 forceReset:NO];
@@ -1232,5 +1265,32 @@ static double BTNowNum(id val) {
 - (void)openVideoFocus { if (self.onOpenVideoFocusTapped) self.onOpenVideoFocusTapped(); }
 - (void)returnToWindows { if (self.onReturnToWindowsTapped) self.onReturnToWindowsTapped(); }
 - (void)openSettingsTapped { if (self.onOpenSettingsTapped) self.onOpenSettingsTapped(); }
+
+- (void)offloadToPhoneTapped {
+    if (_offloadPending) return;
+    [self setOffloadPending:YES message:@"Đang lấy luồng sang iPhone…"];
+    if (self.onOffloadToPhoneTapped) self.onOffloadToPhoneTapped();
+}
+
+- (void)setOffloadPending:(BOOL)pending message:(nullable NSString *)message {
+    _offloadPending = pending;
+    _offloadButton.enabled = !pending;
+    if (pending) {
+        _offloadErrorText = nil;
+        [_bufferingSpinner startAnimating];
+        _statusLabel.text = message.length ? message : @"Đang lấy luồng sang iPhone…";
+        _statusLabel.textColor = [BTTheme systemTintColor];
+    } else {
+        [_bufferingSpinner stopAnimating];
+        if (message.length) {
+            _offloadErrorText = [message copy];
+            _statusLabel.text = message;
+            _statusLabel.textColor = [BTTheme accentRed];
+        } else {
+            _offloadErrorText = nil;
+        }
+    }
+    [self setNeedsLayout];
+}
 
 @end

@@ -62,6 +62,7 @@ public sealed class HostRuntime : IDisposable
     private Channel<Func<Task>>? commandQueue;
 
     public MediaRouter Router { get; }
+    public YtDlpStreamResolver StreamResolver { get; }
     public SpotifyProvider Spotify { get; }
     public HostConfig Config => config;
     public BackThreadSensePod Senses { get; }
@@ -147,7 +148,8 @@ public sealed class HostRuntime : IDisposable
         Spotify = new SpotifyProvider(spotifyTokens ?? new LocalSpotifyTokenStore(defaultTokenPath), httpHandler, config.SpotifyClientId);
         var youtube = new YouTubeProvider(httpHandler);
         var prober = urlProber ?? (httpHandler != null ? new HttpMediaUrlProber(httpHandler) : null);
-        Router = new MediaRouter(new DirectMediaProvider(prober), youtube, prober, config.DeviceHasInternet, config.AllowExperimentalYouTubeEmbed)
+        StreamResolver = new YtDlpStreamResolver(appDataRoot);
+        Router = new MediaRouter(new DirectMediaProvider(prober), youtube, prober, config.DeviceHasInternet, config.AllowExperimentalYouTubeEmbed, StreamResolver)
         {
             PauseWindowsMediaAsync = PauseWindowsSourceAsync,
             ResumeWindowsMediaAsync = ResumeWindowsSourceAsync,
@@ -1500,6 +1502,37 @@ public sealed class HostRuntime : IDisposable
             });
             return;
         }
+        if (m.Type == "media.offload.request")
+        {
+            string? requestedUrl = m.Body.TryGetProperty("url", out var uEl) && uEl.ValueKind == JsonValueKind.String ? uEl.GetString() : null;
+            double? seekOverride = m.Body.TryGetProperty("seekSeconds", out var sEl) && sEl.ValueKind == JsonValueKind.Number ? sEl.GetDouble() : null;
+            var conn = peer.Connection;
+            DispatchBounded(async () =>
+            {
+                try
+                {
+                    var result = await OffloadCurrentWindowsMediaAsync(requestedUrl, seekOverride, ct).ConfigureAwait(false);
+                    if (conn != null && !string.IsNullOrEmpty(m.Id))
+                        await conn.SendAsync(f.Channel, Message.Create("ok", result, replyTo: m.Id), ct);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    if (conn != null)
+                    {
+                        try
+                        {
+                            var errBody = global::BackThread.Transport.WireJson.Object(("error", ex.Message));
+                            if (!string.IsNullOrEmpty(m.Id))
+                                await conn.SendAsync(f.Channel, Message.Create("error", errBody, replyTo: m.Id), ct);
+                            else
+                                await conn.SendAsync(LogicalChannel.Control, Message.Create("error", errBody), ct);
+                        }
+                        catch { }
+                    }
+                }
+            });
+            return;
+        }
         if (m.Type == "media.focus.set")
         {
             string? pol = m.Body.TryGetProperty("policy", out var pPol) ? pPol.GetString() : null;
@@ -1860,6 +1893,46 @@ public sealed class HostRuntime : IDisposable
         return Router.SubmitAsync(resolved, connection, ct);
     }
 
+    public async Task<MediaSessionState> OffloadCurrentWindowsMediaAsync(string? explicitUrl, double? seekOverrideSeconds, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitUrl))
+        {
+            return await SubmitMediaAsync(new MediaSubmissionRequest(
+                Url: explicitUrl.Trim(),
+                Mode: PlaybackMode.DirectInternet,
+                StartPositionSeconds: Math.Max(0, seekOverrideSeconds ?? 0),
+                AutoPauseWindowsOnConfirm: true), ct).ConfigureAwait(false);
+        }
+
+        var snap = await GetCurrentWindowsMediaSnapshotAsync(ct).ConfigureAwait(false);
+        if (snap is null || string.IsNullOrWhiteSpace(snap.Title))
+            throw new InvalidOperationException("Không phát hiện video/nhạc đang phát trên PC để chuyển sang iPhone.");
+
+        if (!StreamResolver.IsAvailable)
+            await StreamResolver.EnsureInstalledAsync(ct).ConfigureAwait(false);
+
+        string cleanTitle = snap.Title.Trim();
+        if (cleanTitle.EndsWith(" - YouTube", StringComparison.OrdinalIgnoreCase))
+            cleanTitle = cleanTitle[..^" - YouTube".Length].Trim();
+
+        string query = string.IsNullOrWhiteSpace(snap.Artist)
+            ? cleanTitle
+            : $"{cleanTitle} {snap.Artist.Trim()}";
+
+        var resolved = await StreamResolver.SearchAndResolveAsync(query, config.DefaultQualityCap, ct).ConfigureAwait(false);
+        if (resolved is null)
+            throw new InvalidOperationException($"Không tìm được luồng video trực tiếp cho \"{cleanTitle}\". Hãy dán link YouTube trong mục Media & PiP.");
+
+        double startSeconds = Math.Max(0, seekOverrideSeconds ?? snap.PositionSeconds);
+        return await SubmitMediaAsync(new MediaSubmissionRequest(
+            Url: resolved.StreamUrl.AbsoluteUri,
+            Mode: PlaybackMode.DirectInternet,
+            Title: cleanTitle,
+            Artist: string.IsNullOrWhiteSpace(snap.Artist) ? resolved.Artist : snap.Artist,
+            StartPositionSeconds: startSeconds,
+            AutoPauseWindowsOnConfirm: true), ct).ConfigureAwait(false);
+    }
+
     private async Task<object> SubmitMediaTaskAsync(MediaSubmissionRequest req, CancellationToken ct) => await SubmitMediaAsync(req, ct);
 
     public Task<CapabilityEvaluation> InspectCapabilitiesAsync(MediaSubmissionRequest request, CancellationToken ct) =>
@@ -2160,6 +2233,7 @@ public sealed class HostRuntime : IDisposable
         lanCert?.Dispose();
         peers.DisposeAsync().AsTask().GetAwaiter().GetResult();
         Router.Dispose();
+        StreamResolver.Dispose();
         Spotify.Dispose();
         actions.Dispose();
         bufferedRequests.Dispose();

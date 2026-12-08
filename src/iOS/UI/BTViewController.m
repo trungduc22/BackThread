@@ -496,6 +496,11 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         BTViewController *strong = weakSelf;
         if (strong) [strong->_mediaVC setStatusPillDimmed:dimmed duration:duration];
     };
+    np.onOffloadToPhoneTapped = ^{
+        BTViewController *strong = weakSelf;
+        if (!strong) return;
+        [strong.agent sendMediaMessage:@"media.offload.request" body:@{}];
+    };
 
     BTVideoSurfaceView *vs = _mediaVC.videoSurfaceView;
     vs.onPlayPauseTapped = ^{ [weakSelf handlePlayPause]; };
@@ -760,6 +765,10 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     NSString *sid = BTSafeStr(_latestPlayerSnapshot[@"sessionId"], @"");
     BOOL active = [_latestPlayerSnapshot[@"independentActive"] boolValue];
     BOOL hasVideo = [_latestPlayerSnapshot[@"readyForDisplay"] boolValue] || [_latestPlayerSnapshot[@"videoWidth"] intValue] > 0;
+    NSString *stage = BTSafeStr(_latestPlayerSnapshot[@"stage"], @"");
+    if (active || [stage isEqualToString:@"failed"] || [stage isEqualToString:@"cancelled"]) {
+        [_mediaVC.nowPlayingView setOffloadPending:NO message:nil];
+    }
     if (active && hasVideo && sid.length && ![sid isEqualToString:_autoEnteredSessionId]) {
         _autoEnteredSessionId = [sid copy];
         [self setVideoFullscreen:YES ambient:NO];
@@ -967,6 +976,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         }
     } else if ([type isEqualToString:@"error"]) {
         NSString *err = BTSafeStr(body[@"error"], @"The host rejected the request");
+        [_mediaVC.nowPlayingView setOffloadPending:NO message:err];
         _mediaVC.connectionLabel.text = err;
         [_settingsVC updateConnectionText:err connected:NO];
         [_actionsVC.quickActionsView showFeedbackText:err];

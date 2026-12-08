@@ -73,6 +73,26 @@ public sealed partial class MediaPipPage : Page
         }
     }
 
+    private async void OnOffloadCurrentClick(object sender, RoutedEventArgs e)
+    {
+        OffloadCurrentBtn.IsEnabled = false;
+        try
+        {
+            ShowStatus(InfoBarSeverity.Informational, "Đang lấy luồng video...", "Đang tìm và gửi video đang phát sang iPhone (PC không gánh băng thông phát).");
+            var res = await daemon.CallAsync(DaemonOperations.MediaSubmit, new MediaSubmitRequest("", OffloadCurrent: true));
+            ShowStatus(InfoBarSeverity.Success, "Đã chuyển sang iPhone", $"Trạng thái: {res.Str("stage")} · Chế độ: {res.Str("mode")}");
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Không chuyển được sang iPhone", ex.Message);
+        }
+        finally
+        {
+            OffloadCurrentBtn.IsEnabled = true;
+        }
+    }
+
     private async void OnReturnClick(object sender, RoutedEventArgs e)
     {
         try

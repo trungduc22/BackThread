@@ -274,10 +274,14 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         });
         Register(DaemonOperations.MediaSubmit, async (p, ct) =>
         {
+            bool offloadCurrent = p.TryGetProperty("offloadCurrent", out var oc) && oc.ValueKind == JsonValueKind.True;
+            if (offloadCurrent)
+                return await runtime.OffloadCurrentWindowsMediaAsync(null, null, ct).ConfigureAwait(false);
+
             string url = RequireString(p, "url", 4096);
             if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
                 throw new InvalidDataException("Only absolute http(s) URLs can be handed off");
-            return await runtime.SubmitMediaAsync(new MediaSubmissionRequest(Url: uri.ToString()), ct).ConfigureAwait(false);
+            return await runtime.SubmitMediaAsync(new MediaSubmissionRequest(Url: uri.ToString(), Mode: PlaybackMode.Auto, AutoPauseWindowsOnConfirm: true), ct).ConfigureAwait(false);
         });
         Register(DaemonOperations.MediaCommand, async (p, ct) =>
         {

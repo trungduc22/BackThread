@@ -22,7 +22,8 @@ public sealed class MediaRouter(
     YouTubeProvider? youtubeProvider = null,
     IMediaUrlProber? urlProber = null,
     bool deviceHasInternet = false,
-    bool allowExperimentalYouTubeEmbed = false) : IDisposable
+    bool allowExperimentalYouTubeEmbed = false,
+    IYouTubeStreamResolver? streamResolver = null) : IDisposable
 {
     private readonly DirectMediaProvider direct = directProvider ?? new DirectMediaProvider(urlProber);
     private readonly YouTubeProvider youtube = youtubeProvider ?? new YouTubeProvider();
@@ -167,6 +168,38 @@ public sealed class MediaRouter(
         if (YouTubeProvider.IsYouTubeUrl(uri))
         {
             var meta = await youtube.FetchMetadataAsync(uri, ct);
+            if (streamResolver != null && DeviceHasInternet && request.Mode != PlaybackMode.RemoteControl && request.Mode != PlaybackMode.LivePcm)
+            {
+                if (!streamResolver.IsAvailable)
+                    await streamResolver.EnsureInstalledAsync(ct);
+
+                var directStream = await streamResolver.ResolveAsync(uri, request.QualityCap, ct);
+                if (directStream != null)
+                {
+                    var directCaps = MediaCapabilities.DirectUrl(
+                        directStream.MimeType,
+                        supportsVideo: true,
+                        isLive: false,
+                        deviceHasInternet: true,
+                        "Resolved direct H.264/AAC YouTube stream for native iOS AVPlayer (zero PC video bandwidth)");
+                    int resolvedStart = request.StartPositionSeconds > 0
+                        ? (int)request.StartPositionSeconds
+                        : (directStream.StartSeconds > 0 ? directStream.StartSeconds : meta?.StartSeconds ?? 0);
+                    return new(
+                        AcceptableForSubmission: true,
+                        SelectedMode: PlaybackMode.DirectInternet,
+                        Provider: "youtube-direct",
+                        Capabilities: directCaps,
+                        NormalizedUrl: directStream.StreamUrl.AbsoluteUri,
+                        LocalFilePath: null,
+                        MimeType: directStream.MimeType,
+                        Title: request.Title ?? directStream.Title ?? meta?.Title ?? "YouTube",
+                        Artist: request.Artist ?? directStream.Artist ?? meta?.AuthorName ?? "YouTube",
+                        StartSeconds: resolvedStart,
+                        IsExperimentalEmbed: false);
+                }
+            }
+
             var caps = YouTubeProvider.BuildCapabilities(uri, AllowExperimentalYouTubeEmbed);
             bool embedRequested = AllowExperimentalYouTubeEmbed && meta != null && request.Mode != PlaybackMode.RemoteControl && request.Mode != PlaybackMode.LivePcm;
             return new(
@@ -271,7 +304,7 @@ public sealed class MediaRouter(
 
         // Independent handoff: Mode A (DirectInternet), Mode B (BufferedUsb), or Experimental Embed
         if (connection is null)
-            return SetFailedState(eval, "iPhone USB connection is required to initiate handoff");
+            return SetFailedState(eval, "iPhone connection (USB or Wi-Fi) is required to initiate handoff");
 
         string sessionId = Guid.NewGuid().ToString("N");
         string? streamId = null;
