@@ -970,15 +970,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
             [self setVideoFullscreen:YES ambient:YES];
         }
     } else if ([type isEqualToString:@"offload.pip.suggest"]) {
-        NSString *reason = BTSafeStr(body[@"reason"], @"High PC load detected — External PiP on iPhone can save PC CPU/GPU.");
-        NSDictionary *hintEvent = @{
-            @"id": [[[NSUUID UUID] UUIDString] lowercaseString],
-            @"title": @"Smart Offload Suggestion",
-            @"body": reason,
-            @"source": @"BackThread Offload",
-            @"priority": @1
-        };
-        [_notificationOverlay presentNotification:hintEvent expiresInterval:8.0];
+        (void)body;
     } else if ([type isEqualToString:@"media.state"]) {
         _latestHostMediaState = body ?: @{};
         [self refreshMediaUI];
@@ -1138,21 +1130,22 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     NSString *body = BTSafeStr(record[@"body"], @"");
 
     UNMutableNotificationContent *content = [UNMutableNotificationContent new];
-    content.title = title;
-    if (appName.length > 0 && ![appName.lowercaseString isEqualToString:@"backthread"] && ![appName isEqualToString:title]) {
-        content.subtitle = appName;
+    BOOL hasCleanApp = appName.length > 0
+        && ![appName.lowercaseString isEqualToString:@"backthread"]
+        && ![appName.lowercaseString isEqualToString:@"windows"];
+    content.title = hasCleanApp ? appName : title;
+    if (hasCleanApp && title.length > 0 && ![title isEqualToString:appName]) {
+        content.subtitle = title;
     }
     content.body = body;
-    content.threadIdentifier = appName;
+    content.threadIdentifier = hasCleanApp ? appName : @"BackThread";
     content.userInfo = @{@"eventId": eid};
     content.sound = [UNNotificationSound defaultSound];
 
     UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:eid content:content trigger:nil];
     [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:req withCompletionHandler:nil];
 
-    if ([UIApplication sharedApplication].applicationState == UIApplicationStateActive && _notificationOverlay) {
-        [self.view bringSubviewToFront:_notificationOverlay];
-        [_notificationOverlay presentNotification:record expiresInterval:6.0];
+    if ([UIApplication sharedApplication].applicationState == UIApplicationStateActive) {
         [[UNUserNotificationCenter currentNotificationCenter] getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
             if (settings.authorizationStatus != UNAuthorizationStatusAuthorized || settings.soundSetting != UNNotificationSettingEnabled) {
                 dispatch_async(dispatch_get_main_queue(), ^{

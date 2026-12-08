@@ -1057,6 +1057,21 @@ internal static class HybridMediaTests
                 out _, out _, out _, out _));
             return Task.CompletedTask;
         });
+
+        await test("events.ios-notification-bundle-id-mapping", () =>
+        {
+            Check.Equal("vn.com.vng.zingalo", HostRuntime.ResolveIosNotificationAppId(
+                "Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_vn.com.vng.zingalo", "Zalo"));
+            Check.Equal("com.facebook.Messenger", HostRuntime.ResolveIosNotificationAppId(
+                "Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_com.facebook.orca", "Messenger"));
+            Check.Equal("com.facebook.Facebook", HostRuntime.ResolveIosNotificationAppId(
+                "Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_com.facebook.Facebook", "Facebook"));
+            Check.Equal("com.hammerandchisel.discord", HostRuntime.ResolveIosNotificationAppId(
+                "Windows.Desktop.App!Discord", "Discord"));
+            Check.Equal("app.backthread.companion", HostRuntime.ResolveIosNotificationAppId(
+                "electron.app.Antigravity", "Antigravity"));
+            return Task.CompletedTask;
+        });
     }
 
     private sealed class StubYouTubeStreamResolver(ResolvedDirectStream stream) : IYouTubeStreamResolver

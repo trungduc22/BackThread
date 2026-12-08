@@ -1830,21 +1830,19 @@ public sealed partial class HostRuntime : IDisposable
         {
             try
             {
-                string iosAppId = accepted.Source.Contains('.') && !accepted.Source.Contains('!')
-                    ? accepted.Source
-                    : "app.backthread.companion";
                 string rawAppName = string.IsNullOrWhiteSpace(accepted.AppName) ? "" : accepted.AppName!.Trim();
-                string alertTitle = string.IsNullOrWhiteSpace(accepted.Title)
-                    ? (rawAppName.Length > 0 ? rawAppName : "Thông báo Windows")
-                    : accepted.Title;
-                string alertSubtitle = rawAppName.Length > 0
-                    && !rawAppName.Equals("BackThread", StringComparison.OrdinalIgnoreCase)
-                    && !rawAppName.Equals(alertTitle, StringComparison.OrdinalIgnoreCase)
+                string iosAppId = ResolveIosNotificationAppId(accepted.Source, rawAppName);
+                bool hasCustomApp = rawAppName.Length > 0 && !rawAppName.Equals("BackThread", StringComparison.OrdinalIgnoreCase);
+                string rawTitle = string.IsNullOrWhiteSpace(accepted.Title) ? "" : accepted.Title.Trim();
+                string alertTitle = hasCustomApp
                     ? rawAppName
+                    : (rawTitle.Length > 0 ? rawTitle : "Thông báo Windows");
+                string alertSubtitle = hasCustomApp && rawTitle.Length > 0 && !rawTitle.Equals(rawAppName, StringComparison.OrdinalIgnoreCase)
+                    ? rawTitle
                     : "";
                 var omniResult = await OmniPush.SendAlertAsync(
                     appId: iosAppId,
-                    appName: rawAppName.Length > 0 ? rawAppName : "BackThread",
+                    appName: hasCustomApp ? rawAppName : "BackThread",
                     title: alertTitle,
                     body: accepted.Body,
                     category: accepted.Category ?? "windows.toast",
@@ -1875,6 +1873,56 @@ public sealed partial class HostRuntime : IDisposable
         if (reply.Body.TryGetProperty("accepted", out var acknowledged) && acknowledged.ValueKind == JsonValueKind.True)
             notificationPreviews.Add(accepted);
         return reply.Body;
+    }
+
+    public static string ResolveIosNotificationAppId(string? source, string? appName)
+    {
+        string src = (source ?? "").Trim();
+        int plIdx = src.IndexOf("YourPhoneNotifications_", StringComparison.OrdinalIgnoreCase);
+        if (plIdx >= 0)
+        {
+            string pkg = src[(plIdx + "YourPhoneNotifications_".Length)..].Trim();
+            if (pkg.Length > 0 && !pkg.Contains('!') && !pkg.Contains(' ') && pkg.Contains('.'))
+            {
+                return pkg.ToLowerInvariant() switch
+                {
+                    "com.facebook.orca" => "com.facebook.Messenger",
+                    "com.zing.zalo" => "vn.com.vng.zingalo",
+                    "com.google.android.youtube" => "com.google.ios.youtube",
+                    "org.telegram.messenger" => "ph.telegra.Telegraph",
+                    "com.discord" => "com.hammerandchisel.discord",
+                    "com.google.android.gm" => "com.google.Gmail",
+                    "com.instagram.android" => "com.burbn.instagram",
+                    "com.zhiliaoapp.musically" or "com.ss.android.ugc.trill" => "com.zhiliaoapp.musically",
+                    "com.whatsapp" => "net.whatsapp.WhatsApp",
+                    "com.shopee.vn" => "com.beeasy.shopee.vn",
+                    _ => pkg
+                };
+            }
+        }
+
+        string appLower = (appName ?? "").Trim().ToLowerInvariant();
+        if (appLower.Length > 0)
+        {
+            if (appLower.Contains("zalo", StringComparison.Ordinal)) return "vn.com.vng.zingalo";
+            if (appLower.Contains("messenger", StringComparison.Ordinal)) return "com.facebook.Messenger";
+            if (appLower.Contains("facebook", StringComparison.Ordinal)) return "com.facebook.Facebook";
+            if (appLower.Contains("youtube", StringComparison.Ordinal)) return "com.google.ios.youtube";
+            if (appLower.Contains("telegram", StringComparison.Ordinal)) return "ph.telegra.Telegraph";
+            if (appLower.Contains("discord", StringComparison.Ordinal)) return "com.hammerandchisel.discord";
+            if (appLower.Contains("gmail", StringComparison.Ordinal)) return "com.google.Gmail";
+            if (appLower.Contains("instagram", StringComparison.Ordinal)) return "com.burbn.instagram";
+            if (appLower.Contains("tiktok", StringComparison.Ordinal)) return "com.zhiliaoapp.musically";
+            if (appLower.Contains("whatsapp", StringComparison.Ordinal)) return "net.whatsapp.WhatsApp";
+            if (appLower.Contains("shopee", StringComparison.Ordinal)) return "com.beeasy.shopee.vn";
+            if (appLower is "messages" or "tin nhắn" or "sms") return "com.apple.MobileSMS";
+            if (appLower is "mail") return "com.apple.mobilemail";
+        }
+
+        if (src.Contains('.') && !src.Contains('!') && !src.Contains(' ') && !src.StartsWith("electron.app.", StringComparison.OrdinalIgnoreCase))
+            return src;
+
+        return "app.backthread.companion";
     }
 
     public async Task<OmniPushHealthSnapshot> SendTestNotificationAsync(CancellationToken ct)
