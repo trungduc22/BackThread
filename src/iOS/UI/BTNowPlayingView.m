@@ -4,6 +4,7 @@
 #import <AVKit/AVKit.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <ImageIO/ImageIO.h>
+#import <QuartzCore/QuartzCore.h>
 
 static BOOL BTIsDarkTrait(UIView * _Nullable view) {
     if (@available(iOS 13.0, *)) {
@@ -16,39 +17,32 @@ static BOOL BTIsDarkTrait(UIView * _Nullable view) {
 static NSArray<UIColor *> *BTDefaultAmbientColors(BOOL darkMode) {
     if (darkMode) {
         return @[
-            [UIColor colorWithRed:0.08 green:0.10 blue:0.16 alpha:1.0],
-            [UIColor colorWithRed:0.05 green:0.06 blue:0.10 alpha:1.0],
-            [UIColor colorWithRed:0.02 green:0.03 blue:0.05 alpha:1.0]
+            [UIColor colorWithRed:0.19 green:0.32 blue:0.64 alpha:1.0],
+            [UIColor colorWithRed:0.12 green:0.50 blue:0.54 alpha:1.0],
+            [UIColor colorWithRed:0.42 green:0.24 blue:0.58 alpha:1.0]
         ];
     }
     return @[
-        [UIColor colorWithRed:0.965 green:0.976 blue:0.996 alpha:1.0],
-        [UIColor colorWithRed:0.955 green:0.961 blue:0.976 alpha:1.0],
-        [UIColor colorWithRed:0.937 green:0.937 blue:0.957 alpha:1.0]
+        [UIColor colorWithRed:0.54 green:0.74 blue:0.98 alpha:1.0],
+        [UIColor colorWithRed:0.56 green:0.86 blue:0.84 alpha:1.0],
+        [UIColor colorWithRed:0.88 green:0.72 blue:0.96 alpha:1.0]
     ];
 }
 
-static UIColor *BTSoftenAmbientColor(CGFloat r, CGFloat g, CGFloat b, CGFloat cap, BOOL darkMode) {
-    CGFloat h = 0, s = 0, v = 0, a = 1;
-    UIColor *raw = [UIColor colorWithRed:r green:g blue:b alpha:1.0];
-    if ([raw getHue:&h saturation:&s brightness:&v alpha:&a]) {
-        if (darkMode) {
-            s = MIN(s, 0.56);
-            v = MAX(0.08, MIN(v * 0.55, cap));
-        } else {
-            s = MIN(s, 0.14);
-            v = MAX(0.91, MIN(0.98, cap));
-        }
-        return [UIColor colorWithHue:h saturation:s brightness:v alpha:1.0];
+static UIColor *BTTuneCornerGlowColor(CGFloat h, CGFloat s, CGFloat v, BOOL darkMode) {
+    if (darkMode) {
+        CGFloat outS = fmax(0.45, fmin(0.74, s > 0.08 ? s * 1.15 : 0.45));
+        CGFloat outV = fmax(0.52, fmin(0.82, v * 0.92 + 0.16));
+        return [UIColor colorWithHue:h saturation:outS brightness:outV alpha:1.0];
     }
-    return darkMode
-        ? [UIColor colorWithRed:r * 0.40 green:g * 0.40 blue:b * 0.40 alpha:1.0]
-        : [UIColor colorWithRed:0.95 green:0.96 blue:0.98 alpha:1.0];
+    CGFloat outS = fmax(0.26, fmin(0.46, s > 0.08 ? s * 0.72 : 0.28));
+    CGFloat outV = fmax(0.88, fmin(0.98, 0.88 + v * 0.10));
+    return [UIColor colorWithHue:h saturation:outS brightness:outV alpha:1.0];
 }
 
 static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image, BOOL darkMode) {
     if (!image || !image.CGImage) return BTDefaultAmbientColors(darkMode);
-    enum { BTAmbientDim = 16 };
+    enum { BTAmbientDim = 24, BTBuckets = 12 };
     const size_t dim = BTAmbientDim;
     uint8_t pixels[BTAmbientDim * BTAmbientDim * 4];
     memset(pixels, 0, sizeof(pixels));
@@ -59,29 +53,138 @@ static NSArray<UIColor *> *BTExtractThreeColorPalette(UIImage *image, BOOL darkM
     CGContextDrawImage(ctx, CGRectMake(0, 0, dim, dim), image.CGImage);
     CGContextRelease(ctx);
 
-    double rSum[3] = {0}, gSum[3] = {0}, bSum[3] = {0}, cnt[3] = {0};
-    for (size_t y = 0; y < dim; y++) {
-        size_t band = (y < 5) ? 0 : ((y < 11) ? 1 : 2);
-        for (size_t x = 0; x < dim; x++) {
-            size_t idx = (y * dim + x) * 4;
-            if (pixels[idx + 3] < 64) continue;
-            rSum[band] += pixels[idx] / 255.0;
-            gSum[band] += pixels[idx + 1] / 255.0;
-            bSum[band] += pixels[idx + 2] / 255.0;
-            cnt[band] += 1.0;
+    double wSum[BTBuckets] = {0}, rSum[BTBuckets] = {0}, gSum[BTBuckets] = {0}, bSum[BTBuckets] = {0};
+    double totalWeight = 0.0;
+    double fallbackR = 0, fallbackG = 0, fallbackB = 0, fallbackCount = 0;
+
+    for (size_t i = 0; i < dim * dim; i++) {
+        size_t idx = i * 4;
+        if (pixels[idx + 3] < 64) continue;
+        CGFloat r = pixels[idx] / 255.0;
+        CGFloat g = pixels[idx + 1] / 255.0;
+        CGFloat b = pixels[idx + 2] / 255.0;
+        fallbackR += r;
+        fallbackG += g;
+        fallbackB += b;
+        fallbackCount += 1.0;
+
+        CGFloat h = 0, s = 0, v = 0, a = 1;
+        UIColor *c = [UIColor colorWithRed:r green:g blue:b alpha:1.0];
+        if (![c getHue:&h saturation:&s brightness:&v alpha:&a]) continue;
+        if (s < 0.06 || v < 0.05) continue;
+
+        double weight = s * (0.35 + 0.65 * v);
+        int bucket = ((int)floor(h * BTBuckets)) % BTBuckets;
+        if (bucket < 0) bucket += BTBuckets;
+        wSum[bucket] += weight;
+        rSum[bucket] += r * weight;
+        gSum[bucket] += g * weight;
+        bSum[bucket] += b * weight;
+        totalWeight += weight;
+    }
+
+    if (totalWeight <= 0.01 || fallbackCount < 1.0) {
+        return BTDefaultAmbientColors(darkMode);
+    }
+
+    int picked[3] = {-1, -1, -1};
+    for (int slot = 0; slot < 3; slot++) {
+        double bestW = 0.0;
+        int bestIdx = -1;
+        for (int k = 0; k < BTBuckets; k++) {
+            BOOL tooClose = NO;
+            for (int prev = 0; prev < slot; prev++) {
+                if (picked[prev] < 0) continue;
+                int diff = abs(k - picked[prev]);
+                if (MIN(diff, BTBuckets - diff) < 2) {
+                    tooClose = YES;
+                    break;
+                }
+            }
+            if (tooClose) continue;
+            if (wSum[k] > bestW) {
+                bestW = wSum[k];
+                bestIdx = k;
+            }
+        }
+        if (bestIdx >= 0 && bestW > totalWeight * 0.04) {
+            picked[slot] = bestIdx;
         }
     }
-    NSMutableArray<UIColor *> *colors = [NSMutableArray arrayWithCapacity:3];
-    const CGFloat darkCaps[3] = {0.34, 0.24, 0.16};
-    const CGFloat lightCaps[3] = {0.97, 0.95, 0.93};
-    for (int i = 0; i < 3; i++) {
-        if (cnt[i] > 0.5) {
-            [colors addObject:BTSoftenAmbientColor(rSum[i] / cnt[i], gSum[i] / cnt[i], bSum[i] / cnt[i], darkMode ? darkCaps[i] : lightCaps[i], darkMode)];
+
+    if (picked[0] < 0) {
+        CGFloat h = 0, s = 0, v = 0, a = 1;
+        UIColor *avg = [UIColor colorWithRed:fallbackR / fallbackCount green:fallbackG / fallbackCount blue:fallbackB / fallbackCount alpha:1.0];
+        if (![avg getHue:&h saturation:&s brightness:&v alpha:&a]) return BTDefaultAmbientColors(darkMode);
+        return @[
+            BTTuneCornerGlowColor(h, s, v, darkMode),
+            BTTuneCornerGlowColor(fmod(h + 0.10, 1.0), MAX(0.30, s * 0.9), v, darkMode),
+            BTTuneCornerGlowColor(fmod(h + 0.88, 1.0), MAX(0.30, s * 0.85), v, darkMode)
+        ];
+    }
+
+    CGFloat hues[3] = {0}, sats[3] = {0}, vals[3] = {0};
+    for (int slot = 0; slot < 3; slot++) {
+        int b = picked[slot];
+        if (b >= 0) {
+            double w = wSum[b];
+            UIColor *raw = [UIColor colorWithRed:rSum[b] / w green:gSum[b] / w blue:bSum[b] / w alpha:1.0];
+            CGFloat a = 1.0;
+            [raw getHue:&hues[slot] saturation:&sats[slot] brightness:&vals[slot] alpha:&a];
         } else {
-            [colors addObject:BTDefaultAmbientColors(darkMode)[i]];
+            CGFloat shift = (slot == 1) ? 0.10 : 0.88;
+            hues[slot] = fmod(hues[0] + shift, 1.0);
+            sats[slot] = MAX(0.32, sats[0] * 0.90);
+            vals[slot] = vals[0];
         }
     }
-    return [colors copy];
+
+    return @[
+        BTTuneCornerGlowColor(hues[0], sats[0], vals[0], darkMode),
+        BTTuneCornerGlowColor(hues[1], sats[1], vals[1], darkMode),
+        BTTuneCornerGlowColor(hues[2], sats[2], vals[2], darkMode)
+    ];
+}
+
+static UIImage *BTSpeakerGlyphImage(BOOL maxSpeaker, CGSize size) {
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = NO;
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:size format:fmt];
+    UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef c = ctx.CGContext;
+        [[UIColor whiteColor] setFill];
+        [[UIColor whiteColor] setStroke];
+        CGFloat w = size.width, h = size.height;
+        CGContextSetLineWidth(c, 1.45);
+        CGContextSetLineCap(c, kCGLineCapRound);
+        CGContextSetLineJoin(c, kCGLineJoinRound);
+
+        /* Speaker cone */
+        UIBezierPath *cone = [UIBezierPath bezierPath];
+        [cone moveToPoint:CGPointMake(w * 0.12, h * 0.40)];
+        [cone addLineToPoint:CGPointMake(w * 0.30, h * 0.40)];
+        [cone addLineToPoint:CGPointMake(w * 0.50, h * 0.22)];
+        [cone addLineToPoint:CGPointMake(w * 0.50, h * 0.78)];
+        [cone addLineToPoint:CGPointMake(w * 0.30, h * 0.60)];
+        [cone addLineToPoint:CGPointMake(w * 0.12, h * 0.60)];
+        [cone closePath];
+        [cone fill];
+
+        /* Inner wave for max speaker icon */
+        if (maxSpeaker) {
+            CGPoint center = CGPointMake(w * 0.50, h * 0.50);
+            UIBezierPath *w1 = [UIBezierPath bezierPathWithArcCenter:center radius:w * 0.20 startAngle:-0.65 endAngle:0.65 clockwise:YES];
+            w1.lineWidth = 1.45;
+            w1.lineCapStyle = kCGLineCapRound;
+            [w1 stroke];
+
+            UIBezierPath *w2 = [UIBezierPath bezierPathWithArcCenter:center radius:w * 0.34 startAngle:-0.72 endAngle:0.72 clockwise:YES];
+            w2.lineWidth = 1.45;
+            w2.lineCapStyle = kCGLineCapRound;
+            [w2 stroke];
+        }
+    }];
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
 }
 
 static UIImage *BTBatteryGlyphImage(float level, BOOL charging, UIColor *tint) {
@@ -136,7 +239,10 @@ static double BTNowNum(id val) {
 }
 
 @implementation BTNowPlayingView {
-    CAGradientLayer *_ambientLayer;
+    CALayer *_ambientBaseLayer;
+    CAGradientLayer *_cornerGlowPrimary;
+    CAGradientLayer *_cornerGlowSecondary;
+    CAGradientLayer *_cornerGlowAccent;
     UIView *_dimVeil;
     NSCache<NSString *, NSArray<UIColor *> *> *_paletteCache;
 
@@ -179,10 +285,14 @@ static double BTNowNum(id val) {
     UIButton *_nextButton;
 
     UIView *_bottomStrip;
-    MPVolumeView *_volumeView;
+    MPVolumeView *_hudSuppressVolumeView;
+    UIImageView *_volMinIcon;
+    UISlider *_volumeSlider;
+    UIImageView *_volMaxIcon;
     AVRoutePickerView *_routePicker;
     UIButton *_videoFocusButton;
     UIButton *_returnButton;
+    NSTimeInterval _lastVolumeDispatchTime;
 
     dispatch_queue_t _artQueue;
     NSString *_artworkKey;
@@ -204,15 +314,21 @@ static double BTNowNum(id val) {
         _paletteCache.countLimit = 24;
         _isDisconnected = YES;
 
-        /* Three-color soft ambient gradient driven by artwork palette */
-        _ambientLayer = [CAGradientLayer layer];
-        _ambientLayer.startPoint = CGPointMake(0.0, 0.0);
-        _ambientLayer.endPoint = CGPointMake(1.0, 1.0);
-        _ambientLayer.locations = @[@0.0, @0.52, @1.0];
+        /* Three-color corner radial glow layers driven by artwork palette */
+        _ambientBaseLayer = [CALayer layer];
+        _ambientBaseLayer.backgroundColor = [self baseAmbientCGColorForDark:BTIsDarkTrait(self)];
+        [self.layer insertSublayer:_ambientBaseLayer atIndex:0];
+
+        _cornerGlowPrimary = [self makeCornerGlowLayerWithStart:CGPointMake(0.04, 0.04) end:CGPointMake(0.92, 0.88) locations:@[@0.0, @0.46, @1.0]];
+        _cornerGlowSecondary = [self makeCornerGlowLayerWithStart:CGPointMake(0.96, 0.10) end:CGPointMake(0.12, 0.94) locations:@[@0.0, @0.46, @1.0]];
+        _cornerGlowAccent = [self makeCornerGlowLayerWithStart:CGPointMake(0.32, 0.98) end:CGPointMake(0.96, 0.14) locations:@[@0.0, @0.50, @1.0]];
+        [self.layer insertSublayer:_cornerGlowPrimary above:_ambientBaseLayer];
+        [self.layer insertSublayer:_cornerGlowSecondary above:_cornerGlowPrimary];
+        [self.layer insertSublayer:_cornerGlowAccent above:_cornerGlowSecondary];
+
         NSArray<UIColor *> *defaults = BTDefaultAmbientColors(BTIsDarkTrait(self));
-        _currentAmbientColors = defaults;
-        _ambientLayer.colors = @[(id)defaults[0].CGColor, (id)defaults[1].CGColor, (id)defaults[2].CGColor];
-        [self.layer insertSublayer:_ambientLayer atIndex:0];
+        _currentAmbientColors = nil;
+        [self applyAmbientColors:defaults animated:NO];
 
         /* Subtle veil for 3.5s idle dimming (preserves faint 3-color ambient; never touches system brightness) */
         _dimVeil = [UIView new];
@@ -375,13 +491,42 @@ static double BTNowNum(id val) {
         [_controlsContainer addSubview:_nextButton];
         _prevButton.enabled = _playButton.enabled = _nextButton.enabled = NO;
 
-        /* Bottom audio route + PiP strip */
+        /* Offscreen MPVolumeView suppresses iOS system volume HUD popup while keeping control clean */
+        _hudSuppressVolumeView = [[MPVolumeView alloc] initWithFrame:CGRectMake(-2000.0, -2000.0, 1.0, 1.0)];
+        _hudSuppressVolumeView.alpha = 0.01;
+        _hudSuppressVolumeView.userInteractionEnabled = NO;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        _hudSuppressVolumeView.showsVolumeSlider = YES;
+        _hudSuppressVolumeView.showsRouteButton = NO;
+#pragma clang diagnostic pop
+        [self addSubview:_hudSuppressVolumeView];
+
+        /* Bottom audio app-gain slider + AirPlay Route Picker + contextual PiP buttons */
         _bottomStrip = [UIView new];
         [self addSubview:_bottomStrip];
 
-        _volumeView = [[MPVolumeView alloc] initWithFrame:CGRectZero];
-        _volumeView.tintColor = [BTTheme textPrimary];
-        [_bottomStrip addSubview:_volumeView];
+        _volMinIcon = [[UIImageView alloc] initWithImage:BTSpeakerGlyphImage(NO, CGSizeMake(16.0, 16.0))];
+        _volMinIcon.tintColor = [BTTheme textSecondary];
+        _volMinIcon.contentMode = UIViewContentModeCenter;
+        [_bottomStrip addSubview:_volMinIcon];
+
+        _volumeSlider = [UISlider new];
+        _volumeSlider.minimumValue = 0.0f;
+        _volumeSlider.maximumValue = 1.0f;
+        _volumeSlider.value = 1.0f;
+        _volumeSlider.minimumTrackTintColor = [BTTheme textPrimary];
+        _volumeSlider.maximumTrackTintColor = [BTTheme pillColor];
+        [_volumeSlider setThumbImage:[self smallThumbImage] forState:UIControlStateNormal];
+        [_volumeSlider addTarget:self action:@selector(volumeSliderChanged) forControlEvents:UIControlEventValueChanged];
+        [_volumeSlider addTarget:self action:@selector(volumeSliderTouchDown) forControlEvents:UIControlEventTouchDown];
+        [_volumeSlider addTarget:self action:@selector(volumeSliderCommitted) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+        [_bottomStrip addSubview:_volumeSlider];
+
+        _volMaxIcon = [[UIImageView alloc] initWithImage:BTSpeakerGlyphImage(YES, CGSizeMake(18.0, 18.0))];
+        _volMaxIcon.tintColor = [BTTheme textSecondary];
+        _volMaxIcon.contentMode = UIViewContentModeCenter;
+        [_bottomStrip addSubview:_volMaxIcon];
 
         _routePicker = [[AVRoutePickerView alloc] initWithFrame:CGRectZero];
         _routePicker.tintColor = [BTTheme textSecondary];
@@ -425,18 +570,45 @@ static double BTNowNum(id val) {
     return [super hitTest:point withEvent:event];
 }
 
+- (void)safeAreaInsetsDidChange {
+    [super safeAreaInsetsDidChange];
+    [self setNeedsLayout];
+}
+
+- (BOOL)shouldDimWhenIdle {
+    BOOL landscape = self.bounds.size.width > self.bounds.size.height;
+    return landscape || (!_isDisconnected && _isPlaying);
+}
+
+- (void)refreshIdleDimSchedule {
+    if ([self shouldDimWhenIdle]) {
+        if (!_isIdleDimmed && !_idleDimTimer) {
+            __weak typeof(self) weakSelf = self;
+            _idleDimTimer = [NSTimer scheduledTimerWithTimeInterval:4.5 repeats:NO block:^(NSTimer *timer) {
+                (void)timer;
+                [weakSelf applyIdleDimState:YES];
+            }];
+        }
+    } else {
+        [_idleDimTimer invalidate];
+        _idleDimTimer = nil;
+        if (_isIdleDimmed) {
+            [self applyIdleDimState:NO];
+        }
+    }
+}
+
 - (void)resetIdleDimTimer {
     [_idleDimTimer invalidate];
     _idleDimTimer = nil;
     if (_isIdleDimmed) {
         [self applyIdleDimState:NO];
     }
-    /* Only dim after inactivity when docked in landscape; keep handheld portrait crisp */
-    if (self.bounds.size.width <= self.bounds.size.height) {
+    if (![self shouldDimWhenIdle]) {
         return;
     }
     __weak typeof(self) weakSelf = self;
-    _idleDimTimer = [NSTimer scheduledTimerWithTimeInterval:3.5 repeats:NO block:^(NSTimer *timer) {
+    _idleDimTimer = [NSTimer scheduledTimerWithTimeInterval:4.5 repeats:NO block:^(NSTimer *timer) {
         (void)timer;
         [weakSelf applyIdleDimState:YES];
     }];
@@ -446,31 +618,73 @@ static double BTNowNum(id val) {
     if (_isIdleDimmed == dimmed) return;
     _isIdleDimmed = dimmed;
 
-    [_dimVeil.layer removeAllAnimations];
-    [_controlsContainer.layer removeAllAnimations];
-    [_bottomStrip.layer removeAllAnimations];
-    [_statusStrip.layer removeAllAnimations];
-
+    NSTimeInterval dur = UIAccessibilityIsReduceMotionEnabled() ? 0.0 : (dimmed ? 4.5 : 0.95);
     void (^changes)(void) = ^{
         BOOL dark = BTIsDarkTrait(self);
-        self->_dimVeil.alpha = dimmed ? (dark ? 0.34 : 0.12) : 0.0;
-        self->_controlsContainer.alpha = dimmed ? 0.44 : 1.0;
-        self->_bottomStrip.alpha = dimmed ? 0.36 : 1.0;
-        self->_statusStrip.alpha = dimmed ? 0.62 : 1.0;
-        self->_titleLabel.alpha = dimmed ? 0.82 : 1.0;
-        self->_artistLabel.alpha = dimmed ? 0.68 : 1.0;
+        self->_dimVeil.alpha = dimmed ? (dark ? 0.56 : 0.32) : 0.0;
+        self->_controlsContainer.alpha = dimmed ? 0.28 : 1.0;
+        self->_bottomStrip.alpha = dimmed ? 0.22 : 1.0;
+        self->_statusStrip.alpha = dimmed ? 0.45 : 1.0;
+        self->_titleLabel.alpha = dimmed ? 0.78 : 1.0;
+        self->_artistLabel.alpha = dimmed ? 0.58 : 1.0;
     };
 
-    if (UIAccessibilityIsReduceMotionEnabled()) {
+    if (dur <= 0.0) {
         changes();
     } else {
-        NSTimeInterval dur = dimmed ? 0.85 : 0.22;
+        UIViewAnimationOptions curve = dimmed ? UIViewAnimationOptionCurveEaseInOut : UIViewAnimationOptionCurveEaseOut;
         [UIView animateWithDuration:dur
                               delay:0.0
-                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                            options:curve | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:changes
                          completion:nil];
     }
+    if (self.onIdleDimChanged) {
+        self.onIdleDimChanged(dimmed, dur);
+    }
+}
+
+- (CAGradientLayer *)makeCornerGlowLayerWithStart:(CGPoint)start end:(CGPoint)end locations:(NSArray<NSNumber *> *)locs {
+    CAGradientLayer *layer = [CAGradientLayer layer];
+    layer.type = kCAGradientLayerRadial;
+    layer.startPoint = start;
+    layer.endPoint = end;
+    layer.locations = locs;
+    return layer;
+}
+
+- (CGColorRef)baseAmbientCGColorForDark:(BOOL)darkMode {
+    return (darkMode
+        ? [UIColor colorWithRed:0.04 green:0.05 blue:0.08 alpha:1.0]
+        : [UIColor colorWithRed:0.955 green:0.962 blue:0.978 alpha:1.0]).CGColor;
+}
+
+- (NSArray *)cornerColorsForColor:(UIColor *)color alphas:(const CGFloat[3])alphas {
+    return @[
+        (id)[color colorWithAlphaComponent:alphas[0]].CGColor,
+        (id)[color colorWithAlphaComponent:alphas[1]].CGColor,
+        (id)[color colorWithAlphaComponent:0.0].CGColor
+    ];
+}
+
+- (void)animateGradientLayer:(CAGradientLayer *)layer toColors:(NSArray *)toColors duration:(NSTimeInterval)dur animated:(BOOL)animated {
+    if (!animated || UIAccessibilityIsReduceMotionEnabled()) {
+        [layer removeAnimationForKey:@"ambientColors"];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        layer.colors = toColors;
+        [CATransaction commit];
+        return;
+    }
+    NSArray *fromColors = layer.presentationLayer ? layer.presentationLayer.colors : layer.colors;
+    [layer removeAnimationForKey:@"ambientColors"];
+    CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"colors"];
+    anim.fromValue = fromColors ?: toColors;
+    anim.toValue = toColors;
+    anim.duration = dur;
+    anim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    layer.colors = toColors;
+    [layer addAnimation:anim forKey:@"ambientColors"];
 }
 
 - (void)refreshStatusStrip {
@@ -504,27 +718,23 @@ static double BTNowNum(id val) {
 }
 
 - (void)applyAmbientColors:(NSArray<UIColor *> *)colors {
-    if (colors.count < 3) colors = BTDefaultAmbientColors(BTIsDarkTrait(self));
+    [self applyAmbientColors:colors animated:YES];
+}
+
+- (void)applyAmbientColors:(NSArray<UIColor *> *)colors animated:(BOOL)animated {
+    BOOL darkMode = BTIsDarkTrait(self);
+    if (colors.count < 3) colors = BTDefaultAmbientColors(darkMode);
     if (_currentAmbientColors && [_currentAmbientColors isEqualToArray:colors]) return;
     _currentAmbientColors = [colors copy];
-    NSArray *cgColors = @[(id)colors[0].CGColor, (id)colors[1].CGColor, (id)colors[2].CGColor];
-    if (UIAccessibilityIsReduceMotionEnabled()) {
-        [_ambientLayer removeAnimationForKey:@"ambientColors"];
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        _ambientLayer.colors = cgColors;
-        [CATransaction commit];
-        return;
-    }
-    NSArray *fromColors = _ambientLayer.presentationLayer ? _ambientLayer.presentationLayer.colors : _ambientLayer.colors;
-    [_ambientLayer removeAnimationForKey:@"ambientColors"];
-    CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"colors"];
-    anim.fromValue = fromColors;
-    anim.toValue = cgColors;
-    anim.duration = 1.05;
-    anim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    _ambientLayer.colors = cgColors;
-    [_ambientLayer addAnimation:anim forKey:@"ambientColors"];
+
+    const CGFloat a1[3] = { darkMode ? 0.64 : 0.38, darkMode ? 0.24 : 0.14, 0.0 };
+    const CGFloat a2[3] = { darkMode ? 0.54 : 0.32, darkMode ? 0.20 : 0.11, 0.0 };
+    const CGFloat a3[3] = { darkMode ? 0.48 : 0.28, darkMode ? 0.18 : 0.10, 0.0 };
+
+    _ambientBaseLayer.backgroundColor = [self baseAmbientCGColorForDark:darkMode];
+    [self animateGradientLayer:_cornerGlowPrimary toColors:[self cornerColorsForColor:colors[0] alphas:a1] duration:1.25 animated:animated];
+    [self animateGradientLayer:_cornerGlowSecondary toColors:[self cornerColorsForColor:colors[1] alphas:a2] duration:1.25 animated:animated];
+    [self animateGradientLayer:_cornerGlowAccent toColors:[self cornerColorsForColor:colors[2] alphas:a3] duration:1.25 animated:animated];
 }
 
 - (void)setLabel:(UILabel *)label textSmoothly:(NSString *)newText {
@@ -556,7 +766,10 @@ static double BTNowNum(id val) {
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    _ambientLayer.frame = self.bounds;
+    _ambientBaseLayer.frame = self.bounds;
+    _cornerGlowPrimary.frame = self.bounds;
+    _cornerGlowSecondary.frame = self.bounds;
+    _cornerGlowAccent.frame = self.bounds;
     [CATransaction commit];
     _dimVeil.frame = self.bounds;
 
@@ -568,9 +781,7 @@ static double BTNowNum(id val) {
 
     /* Portrait keeps native iOS status bar; landscape desk dock hides system status bar and shows HUD strip */
     _statusStrip.hidden = !landscape;
-    if (!landscape && _isIdleDimmed) {
-        [self applyIdleDimState:NO];
-    }
+    [self refreshIdleDimSchedule];
 
     if (landscape) {
         CGFloat reservedLeading = MAX(safe.left + 150.0, 150.0);
@@ -633,26 +844,25 @@ static double BTNowNum(id val) {
         _clockLabel.frame = CGRectMake(MAX(0.0, sx), 4.0, clkW, 26.0);
     }
 
-    /* Clean header spacing: single 56pt header row in both portrait and landscape */
-    CGFloat topY = safe.top + 56.0;
-    CGFloat bottomY = h - MAX(14.0, safe.bottom + 10.0);
+    CGFloat topY = safe.top + (landscape ? 44.0 : 48.0);
+    CGFloat bottomY = h - MAX(14.0, safe.bottom + 14.0);
     CGFloat usableW = MAX(200.0, w - padX * 2.0);
     CGFloat usableH = MAX(180.0, bottomY - topY);
 
-    CGFloat stripH = 44.0;
-    CGFloat contentH = MAX(120.0, usableH - stripH - 12.0);
+    CGFloat stripH = 40.0;
+    CGFloat contentH = MAX(120.0, usableH - stripH - 10.0);
 
     if (landscape) {
-        /* Refined side-by-side landscape layout: ~18% smaller preview footprint, improved breathing room */
-        CGFloat artSide = floor(MIN(contentH * 0.82, usableW * 0.29));
-        artSide = MAX(108.0, MIN(artSide, 212.0));
+        /* Generous landscape video/artwork thumbnail with balanced controls on right */
+        CGFloat artSide = floor(MIN(contentH * 0.94, usableW * 0.40));
+        artSide = MAX(140.0, MIN(artSide, 286.0));
         CGFloat artY = topY + floor((contentH - artSide) * 0.5);
         _artShadowContainer.frame = CGRectMake(padX, artY, artSide, artSide);
 
         CGFloat rightX = padX + artSide + 22.0;
         CGFloat rightW = MAX(180.0, padX + usableW - rightX);
 
-        CGFloat curY = topY + 4.0;
+        CGFloat curY = topY + 2.0;
         CGSize titleSz = [_titleLabel sizeThatFits:CGSizeMake(rightW, 60.0)];
         CGFloat titleH = MIN(60.0, MAX(26.0, ceil(titleSz.height)));
         _titleLabel.textAlignment = NSTextAlignmentLeft;
@@ -669,30 +879,35 @@ static double BTNowNum(id val) {
         _bufferingSpinner.center = CGPointMake(rightX + 10.0, curY + 10.0);
         _statusLabel.textAlignment = NSTextAlignmentLeft;
         _statusLabel.frame = CGRectMake(rightX + spinnerOffset, curY, rightW - spinnerOffset, 20.0);
-        curY += 26.0;
+        curY += 22.0;
 
         _setupButton.frame = CGRectMake(rightX, curY + 6.0, MIN(240.0, rightW), 44.0);
 
-        CGFloat ctrlH = 104.0;
-        CGFloat ctrlY = MAX(curY, topY + contentH - ctrlH);
+        CGFloat ctrlH = 100.0;
+        CGFloat maxCtrlY = bottomY - stripH - 10.0 - ctrlH;
+        CGFloat ctrlY = MIN(maxCtrlY, MAX(curY, topY + contentH - ctrlH));
         _controlsContainer.frame = CGRectMake(rightX, ctrlY, rightW, ctrlH);
     } else {
-        /* Centered Apple Music-inspired portrait layout (fits iPhone 6 375x667 without clipping) */
-        CGFloat reservedBelow = _isDisconnected ? 176.0 : 228.0;
-        CGFloat maxArt = MIN(usableW - 24.0, contentH - reservedBelow);
-        CGFloat artSide = floor(MAX(128.0, MIN(maxArt, 280.0)));
-        CGFloat artX = floor((w - artSide) * 0.5);
-        _artShadowContainer.frame = CGRectMake(artX, topY + 6.0, artSide, artSide);
+        /* Measure text heights first so portrait thumbnail stays as large as possible without pushing controls into TabBar */
+        CGSize titleSz = [_titleLabel sizeThatFits:CGSizeMake(usableW, 56.0)];
+        CGFloat titleH = MIN(56.0, MAX(26.0, ceil(titleSz.height)));
+        CGSize artistSz = [_artistLabel sizeThatFits:CGSizeMake(usableW, 42.0)];
+        CGFloat artistH = MIN(42.0, MAX(20.0, ceil(artistSz.height)));
+        CGFloat textBlockH = titleH + 4.0 + artistH + 4.0 + 22.0;
 
-        CGFloat curY = CGRectGetMaxY(_artShadowContainer.frame) + 20.0;
-        CGSize titleSz = [_titleLabel sizeThatFits:CGSizeMake(usableW, 60.0)];
-        CGFloat titleH = MIN(60.0, MAX(26.0, ceil(titleSz.height)));
+        CGFloat ctrlH = 104.0;
+        CGFloat lowerReserved = _isDisconnected ? (54.0 + textBlockH) : (ctrlH + 16.0 + textBlockH);
+        CGFloat maxArtH = contentH - lowerReserved - 16.0;
+        CGFloat maxArtW = usableW - 8.0;
+        CGFloat artSide = floor(MAX(116.0, MIN(MIN(maxArtW, maxArtH), 312.0)));
+        CGFloat artX = floor((w - artSide) * 0.5);
+        _artShadowContainer.frame = CGRectMake(artX, topY + 4.0, artSide, artSide);
+
+        CGFloat curY = CGRectGetMaxY(_artShadowContainer.frame) + 14.0;
         _titleLabel.textAlignment = NSTextAlignmentLeft;
         _titleLabel.frame = CGRectMake(padX, curY, usableW, titleH);
         curY += titleH + 4.0;
 
-        CGSize artistSz = [_artistLabel sizeThatFits:CGSizeMake(usableW, 44.0)];
-        CGFloat artistH = MIN(44.0, MAX(20.0, ceil(artistSz.height)));
         _artistLabel.textAlignment = NSTextAlignmentLeft;
         _artistLabel.frame = CGRectMake(padX, curY, usableW, artistH);
         curY += artistH + 4.0;
@@ -701,12 +916,12 @@ static double BTNowNum(id val) {
         _bufferingSpinner.center = CGPointMake(padX + 10.0, curY + 10.0);
         _statusLabel.textAlignment = NSTextAlignmentLeft;
         _statusLabel.frame = CGRectMake(padX + spinnerOffset, curY, usableW - spinnerOffset, 20.0);
-        curY += 26.0;
+        curY += 22.0;
 
-        _setupButton.frame = CGRectMake(padX, curY + 8.0, usableW, 44.0);
+        _setupButton.frame = CGRectMake(padX, MIN(bottomY - stripH - 52.0, curY + 6.0), usableW, 44.0);
 
-        CGFloat ctrlH = 108.0;
-        CGFloat ctrlY = MAX(curY + 4.0, bottomY - stripH - 12.0 - ctrlH);
+        CGFloat maxCtrlY = bottomY - stripH - 8.0 - ctrlH;
+        CGFloat ctrlY = MIN(maxCtrlY, MAX(curY + 4.0, maxCtrlY));
         _controlsContainer.frame = CGRectMake(padX, ctrlY, usableW, ctrlH);
     }
 
@@ -720,32 +935,39 @@ static double BTNowNum(id val) {
     _elapsedLabel.frame = CGRectMake(0.0, 26.0, cw * 0.5, 16.0);
     _durationLabel.frame = CGRectMake(cw * 0.5, 26.0, cw * 0.5, 16.0);
 
-    CGFloat btnY = 48.0;
-    CGFloat playD = 56.0;
-    CGFloat sideD = 44.0;
+    CGFloat btnY = 46.0;
+    CGFloat playD = 54.0;
+    CGFloat sideD = 42.0;
     CGFloat centerX = floor(cw * 0.5);
     _playButton.frame = CGRectMake(centerX - playD * 0.5, btnY, playD, playD);
     _playButton.layer.cornerRadius = playD * 0.5;
     _prevButton.frame = CGRectMake(CGRectGetMinX(_playButton.frame) - 24.0 - sideD, btnY + (playD - sideD) * 0.5, sideD, sideD);
     _nextButton.frame = CGRectMake(CGRectGetMaxX(_playButton.frame) + 24.0, btnY + (playD - sideD) * 0.5, sideD, sideD);
 
-    /* Bottom strip: Volume + AirPlay Route Picker + contextual PiP buttons */
+    /* Bottom strip: Custom App-Gain Volume Slider + AirPlay Route Picker + contextual PiP buttons */
     _bottomStrip.frame = CGRectMake(padX, bottomY - stripH, usableW, stripH);
     CGFloat rightEdge = usableW;
     if (!_returnButton.hidden) {
         CGFloat rw = 114.0;
-        _returnButton.frame = CGRectMake(rightEdge - rw, 0.0, rw, 40.0);
+        _returnButton.frame = CGRectMake(rightEdge - rw, 2.0, rw, 36.0);
         rightEdge -= (rw + 8.0);
     }
     if (!_videoFocusButton.hidden) {
         CGFloat vw = 96.0;
-        _videoFocusButton.frame = CGRectMake(rightEdge - vw, 0.0, vw, 40.0);
+        _videoFocusButton.frame = CGRectMake(rightEdge - vw, 2.0, vw, 36.0);
         rightEdge -= (vw + 8.0);
     }
-    CGFloat routeSz = 36.0;
-    _routePicker.frame = CGRectMake(rightEdge - routeSz, 4.0, routeSz, routeSz);
-    rightEdge -= (routeSz + 12.0);
-    _volumeView.frame = CGRectMake(0.0, 10.0, MAX(80.0, rightEdge), 28.0);
+    CGFloat routeSz = 34.0;
+    _routePicker.frame = CGRectMake(rightEdge - routeSz, 3.0, routeSz, routeSz);
+    rightEdge -= (routeSz + 10.0);
+
+    CGFloat minSz = 16.0;
+    CGFloat maxSz = 18.0;
+    _volMinIcon.frame = CGRectMake(0.0, (stripH - minSz) * 0.5, minSz, minSz);
+    _volMaxIcon.frame = CGRectMake(MAX(minSz + 40.0, rightEdge - maxSz), (stripH - maxSz) * 0.5, maxSz, maxSz);
+    CGFloat sliderX = minSz + 8.0;
+    CGFloat sliderW = MAX(40.0, CGRectGetMinX(_volMaxIcon.frame) - 8.0 - sliderX);
+    _volumeSlider.frame = CGRectMake(sliderX, 6.0, sliderW, 28.0);
 }
 
 #pragma mark - State Updates
@@ -956,11 +1178,36 @@ static double BTNowNum(id val) {
     [super traitCollectionDidChange:previousTraitCollection];
     _videoSlotView.layer.borderColor = [BTTheme hairlineColor].CGColor;
     [_seekSlider setThumbImage:[self smallThumbImage] forState:UIControlStateNormal];
+    [_volumeSlider setThumbImage:[self smallThumbImage] forState:UIControlStateNormal];
+    _ambientBaseLayer.backgroundColor = [self baseAmbientCGColorForDark:BTIsDarkTrait(self)];
     [_paletteCache removeAllObjects];
     if (!_artworkView.image) {
-        [self applyAmbientColors:BTDefaultAmbientColors(BTIsDarkTrait(self))];
+        [self applyAmbientColors:BTDefaultAmbientColors(BTIsDarkTrait(self)) animated:NO];
     }
     [self refreshStatusStrip];
+}
+
+- (void)updateVolume:(float)value {
+    if (_volumeSlider.tracking) return;
+    _volumeSlider.value = fmaxf(0.0f, fminf(1.0f, isfinite(value) ? value : 1.0f));
+}
+
+- (void)volumeSliderTouchDown {
+    [self resetIdleDimTimer];
+}
+
+- (void)volumeSliderChanged {
+    [self resetIdleDimTimer];
+    NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
+    if ((now - _lastVolumeDispatchTime) < 0.05) return;
+    _lastVolumeDispatchTime = now;
+    if (self.onVolumeChanged) self.onVolumeChanged(_volumeSlider.value);
+}
+
+- (void)volumeSliderCommitted {
+    [self resetIdleDimTimer];
+    _lastVolumeDispatchTime = [NSProcessInfo processInfo].systemUptime;
+    if (self.onVolumeChanged) self.onVolumeChanged(_volumeSlider.value);
 }
 
 - (NSString *)cleanSourceName:(NSString *)raw {

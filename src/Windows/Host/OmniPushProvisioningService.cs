@@ -482,7 +482,8 @@ public sealed class OmniPushProvisioningService : IDisposable
         string category = "windows.toast",
         int priority = 1,
         bool redactWhenLocked = true,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? subtitle = null)
     {
         OmniPushConfig cfg;
         HttpClient client;
@@ -509,7 +510,8 @@ public sealed class OmniPushProvisioningService : IDisposable
                 body: body,
                 category: category,
                 priority: priority,
-                redactWhenLocked: redactWhenLocked);
+                redactWhenLocked: redactWhenLocked,
+                subtitle: subtitle);
 
             string summary = receipt.ActiveStreamsDelivered > 0
                 ? $"Delivered to {receipt.ActiveStreamsDelivered} connected iPhone(s)"
@@ -558,7 +560,8 @@ public sealed class OmniPushProvisioningService : IDisposable
             body: body,
             category: category,
             priority: priority,
-            redactWhenLocked: redactWhenLocked);
+            redactWhenLocked: redactWhenLocked,
+            subtitle: subtitle);
 
         int sentOrigins = 0;
         string? firstErr = null;

@@ -1743,15 +1743,25 @@ public sealed class HostRuntime : IDisposable
                 string iosAppId = accepted.Source.Contains('.') && !accepted.Source.Contains('!')
                     ? accepted.Source
                     : "app.backthread.companion";
+                string rawAppName = string.IsNullOrWhiteSpace(accepted.AppName) ? "" : accepted.AppName!.Trim();
+                string alertTitle = string.IsNullOrWhiteSpace(accepted.Title)
+                    ? (rawAppName.Length > 0 ? rawAppName : "Thông báo Windows")
+                    : accepted.Title;
+                string alertSubtitle = rawAppName.Length > 0
+                    && !rawAppName.Equals("BackThread", StringComparison.OrdinalIgnoreCase)
+                    && !rawAppName.Equals(alertTitle, StringComparison.OrdinalIgnoreCase)
+                    ? rawAppName
+                    : "";
                 var omniResult = await OmniPush.SendAlertAsync(
                     appId: iosAppId,
-                    appName: string.IsNullOrWhiteSpace(accepted.AppName) ? accepted.Source : accepted.AppName!,
-                    title: accepted.Title,
+                    appName: rawAppName.Length > 0 ? rawAppName : "BackThread",
+                    title: alertTitle,
                     body: accepted.Body,
                     category: accepted.Category ?? "windows.toast",
                     priority: accepted.Priority,
                     redactWhenLocked: accepted.Sensitive,
-                    ct: ct).ConfigureAwait(false);
+                    ct: ct,
+                    subtitle: alertSubtitle).ConfigureAwait(false);
                 omniSent = omniResult.Sent;
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -1780,8 +1790,9 @@ public sealed class HostRuntime : IDisposable
     public async Task<OmniPushHealthSnapshot> SendTestNotificationAsync(CancellationToken ct)
     {
         var health = await OmniPush.CheckHealthAsync(ct).ConfigureAwait(false);
-        string title = "BackThread · Kiểm tra đồng bộ";
-        string body = $"Thông báo thử từ {Environment.MachineName} ({DateTime.Now:HH:mm:ss})";
+        string title = "Đồng bộ thông báo đã sẵn sàng";
+        string subtitle = $"Từ {Environment.MachineName}";
+        string body = $"Thông báo Windows sẽ hiển thị tức thì trên iPhone ({DateTime.Now:HH:mm}).";
 
         bool alertSent = false;
         string summary = health.Summary;
@@ -1795,7 +1806,8 @@ public sealed class HostRuntime : IDisposable
                 category: "backthread.test",
                 priority: 2,
                 redactWhenLocked: false,
-                ct: ct).ConfigureAwait(false);
+                ct: ct,
+                subtitle: subtitle).ConfigureAwait(false);
             alertSent = dispatch.Sent;
             if (!string.IsNullOrWhiteSpace(dispatch.Summary))
                 summary = dispatch.Summary;

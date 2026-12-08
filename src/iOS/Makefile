@@ -15,3 +15,8 @@ BackThread_OBJCFLAGS = -fobjc-arc -fblocks
 BackThread_INSTALL_PATH = /Applications
 BackThread_RESOURCE_DIRS = Resources
 include $(THEOS_MAKE_PATH)/application.mk
+
+after-stage::
+	install -d "$(THEOS_STAGING_DIR)/DEBIAN"
+	printf '#!/bin/sh\nuicache -p /Applications/BackThread.app 2>/dev/null || uicache 2>/dev/null || true\n' > "$(THEOS_STAGING_DIR)/DEBIAN/postinst"
+	chmod 0755 "$(THEOS_STAGING_DIR)/DEBIAN/postinst"

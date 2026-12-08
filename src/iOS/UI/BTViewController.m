@@ -138,6 +138,7 @@
 @property(nonatomic, readonly) UILabel *connectionLabel;
 @property(nonatomic, copy, nullable) void (^onStatusPillTapped)(void);
 @property(nonatomic) BOOL fullscreenVideo;
+- (void)setStatusPillDimmed:(BOOL)dimmed duration:(NSTimeInterval)duration;
 @end
 
 @implementation BTMediaHostViewController {
@@ -241,6 +242,23 @@
 
 - (void)statusPillTapped {
     if (self.onStatusPillTapped) self.onStatusPillTapped();
+}
+
+- (void)setStatusPillDimmed:(BOOL)dimmed duration:(NSTimeInterval)duration {
+    void (^changes)(void) = ^{
+        self->_floatingStatusPill.alpha = dimmed ? 0.28 : 1.0;
+    };
+    if (duration <= 0.0 || UIAccessibilityIsReduceMotionEnabled()) {
+        changes();
+    } else {
+        [UIView animateWithDuration:duration
+                              delay:0.0
+                            options:(dimmed ? UIViewAnimationOptionCurveEaseInOut : UIViewAnimationOptionCurveEaseOut)
+                                    | UIViewAnimationOptionBeginFromCurrentState
+                                    | UIViewAnimationOptionAllowUserInteraction
+                         animations:changes
+                         completion:nil];
+    }
 }
 
 - (void)updateVideoFullscreen:(BOOL)fullscreen ambient:(BOOL)ambient showCompact:(BOOL)showCompact {
@@ -389,6 +407,9 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     if (_mediaVC.videoSurfaceView) {
         [_mediaVC.videoSurfaceView attachPlayerLayer:_directPlayer.playerLayer];
     }
+    if (_mediaVC.nowPlayingView) {
+        [_mediaVC.nowPlayingView updateVolume:[agent currentVolume]];
+    }
 }
 
 - (void)viewDidLoad {
@@ -417,6 +438,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     }
 
     self.selectedIndex = BTTabMedia;
+    [self updateTabBarVisibilityForSize:self.view.bounds.size];
     [self updateVideoPresentation];
 
     __weak typeof(self) weakSelf = self;
@@ -462,6 +484,18 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     np.onReturnToWindowsTapped = ^{ [weakSelf handleReturnToWindows]; };
     np.onOpenVideoFocusTapped = ^{ [weakSelf setVideoFullscreen:YES ambient:NO]; };
     np.onOpenSettingsTapped = ^{ weakSelf.selectedIndex = BTTabSettings; };
+    np.onVolumeChanged = ^(float value) {
+        BTViewController *strong = weakSelf;
+        if (!strong) return;
+        [strong.agent setPhoneVolume:value];
+        if (strong->_directPlayer.independentActive) {
+            [strong->_directPlayer applyAudioFocusMute:(value <= 0.001f) volume:value];
+        }
+    };
+    np.onIdleDimChanged = ^(BOOL dimmed, NSTimeInterval duration) {
+        BTViewController *strong = weakSelf;
+        if (strong) [strong->_mediaVC setStatusPillDimmed:dimmed duration:duration];
+    };
 
     BTVideoSurfaceView *vs = _mediaVC.videoSurfaceView;
     vs.onPlayPauseTapped = ^{ [weakSelf handlePlayPause]; };
@@ -547,15 +581,36 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 
 #pragma mark - Status Bar & Tab Lifecycle
 
+- (void)updateTabBarVisibilityForSize:(CGSize)size {
+    BOOL landscape = size.width > size.height;
+    BOOL hideBar = (self.selectedIndex == BTTabMedia) && (_fullscreenVideo || landscape);
+    if (self.tabBar.hidden != hideBar) {
+        self.tabBar.hidden = hideBar;
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self updateTabBarVisibilityForSize:self.view.bounds.size];
+}
+
 - (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
     [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
     [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
         (void)ctx;
+        [self updateTabBarVisibilityForSize:size];
         [self setNeedsStatusBarAppearanceUpdate];
+        if (@available(iOS 11.0, *)) {
+            [self setNeedsUpdateOfHomeIndicatorAutoHidden];
+        }
         [self->_mediaVC.nowPlayingView setNeedsLayout];
     } completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
         (void)ctx;
+        [self updateTabBarVisibilityForSize:self.view.bounds.size];
         [self setNeedsStatusBarAppearanceUpdate];
+        if (@available(iOS 11.0, *)) {
+            [self setNeedsUpdateOfHomeIndicatorAutoHidden];
+        }
         [self->_mediaVC.nowPlayingView setNeedsLayout];
     }];
 }
@@ -567,12 +622,13 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 - (BOOL)prefersStatusBarHidden {
     if (_notificationOverlay.fullscreenActive) return NO;
     if (_fullscreenVideo && self.selectedIndex == BTTabMedia) return YES;
-    return self.view.bounds.size.width > self.view.bounds.size.height;
+    return (self.selectedIndex == BTTabMedia) && (self.view.bounds.size.width > self.view.bounds.size.height);
 }
 
 - (BOOL)prefersHomeIndicatorAutoHidden {
     if (_notificationOverlay.fullscreenActive) return NO;
-    return _fullscreenVideo && self.selectedIndex == BTTabMedia;
+    BOOL landscapeMedia = (self.selectedIndex == BTTabMedia) && (self.view.bounds.size.width > self.view.bounds.size.height);
+    return landscapeMedia || (_fullscreenVideo && self.selectedIndex == BTTabMedia);
 }
 
 - (UIRectEdge)preferredScreenEdgesDeferringSystemGestures {
@@ -597,8 +653,11 @@ static UIColor *BTSubtleConnectedDotColor(void) {
             tabName = @"settings";
             break;
     }
-    self.tabBar.hidden = (_fullscreenVideo && self.selectedIndex == BTTabMedia);
+    [self updateTabBarVisibilityForSize:self.view.bounds.size];
     [self setNeedsStatusBarAppearanceUpdate];
+    if (@available(iOS 11.0, *)) {
+        [self setNeedsUpdateOfHomeIndicatorAutoHidden];
+    }
     [self.agent sendViewportTab:tabName awake:YES dimmed:(_ambientDimmed && self.selectedIndex == BTTabMedia)];
 }
 
@@ -606,7 +665,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     _fullscreenVideo = fullscreen;
     _ambientDimmed = fullscreen && ambient;
     self.selectedIndex = BTTabMedia;
-    self.tabBar.hidden = fullscreen;
+    [self updateTabBarVisibilityForSize:self.view.bounds.size];
     [self updateVideoPresentation];
     [self setNeedsStatusBarAppearanceUpdate];
     if (@available(iOS 11.0, *)) {
@@ -764,6 +823,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     [embed didMoveToParentViewController:_mediaVC];
     _mediaVC.embedHostView.hidden = NO;
     self.selectedIndex = BTTabMedia;
+    [self updateTabBarVisibilityForSize:self.view.bounds.size];
     [self updateVideoPresentation];
     [self refreshMediaUI];
 }
@@ -900,6 +960,11 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         [self refreshAuxiliaryDiagnostics];
     } else if ([type isEqualToString:@"event.publish"]) {
         [self presentNotificationEvent:body ?: @{}];
+    } else if ([type isEqualToString:@"audio.volume"]) {
+        NSNumber *valNum = [body[@"value"] isKindOfClass:NSNumber.class] ? body[@"value"] : nil;
+        if (valNum) {
+            [_mediaVC.nowPlayingView updateVolume:valNum.floatValue];
+        }
     } else if ([type isEqualToString:@"error"]) {
         NSString *err = BTSafeStr(body[@"error"], @"The host rejected the request");
         _mediaVC.connectionLabel.text = err;
@@ -992,7 +1057,9 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 
     UNMutableNotificationContent *content = [UNMutableNotificationContent new];
     content.title = title;
-    content.subtitle = appName;
+    if (appName.length > 0 && ![appName.lowercaseString isEqualToString:@"backthread"] && ![appName isEqualToString:title]) {
+        content.subtitle = appName;
+    }
     content.body = body;
     content.threadIdentifier = appName;
     content.userInfo = @{@"eventId": eid};

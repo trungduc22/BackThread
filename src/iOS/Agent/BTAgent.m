@@ -264,6 +264,39 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
     return [self selectedPeer].route ?: @"Disconnected";
 }
 
+- (float)currentVolume {
+    BTPeerLink *peer = [self selectedPeer];
+    if (peer) {
+        return peer->volumeMuted ? 0.0f : peer->volume;
+    }
+    return [AVAudioSession sharedInstance].outputVolume;
+}
+
+- (void)setPhoneVolume:(float)value {
+    float vol = fmaxf(0.0f, fminf(1.0f, isfinite(value) ? value : 1.0f));
+    BOOL muted = (vol <= 0.001f);
+    BTPeerLink *peer = [self selectedPeer];
+    if (peer) {
+        peer->volume = vol;
+        peer->volumeMuted = muted;
+        [self applyMixerToPeer:peer];
+    }
+    NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
+    int64_t revision;
+    @synchronized(self) {
+        _lastObservedVolume = vol;
+        _lastPhoneVolumeSentTimestamp = now;
+        revision = ++_volumeRevision;
+    }
+    [self sendControlMessage:@"audio.volume.set" body:@{
+        @"value": @(vol),
+        @"muted": @(muted),
+        @"layer": @"pc",
+        @"origin": @"phone",
+        @"revision": @(revision)
+    } channel:1];
+}
+
 - (void)interruptPeer:(BTPeerLink *)link {
     @synchronized(link) {
         if (link.closed) return;

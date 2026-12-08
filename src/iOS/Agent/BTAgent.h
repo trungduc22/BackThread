@@ -24,6 +24,8 @@
 - (void)sendTactileTrigger;
 - (void)sendMediaMessage:(NSString *)type body:(NSDictionary *)body;
 - (void)sendControlMessage:(NSString *)type body:(NSDictionary *)body channel:(uint16_t)channel;
+- (float)currentVolume;
+- (void)setPhoneVolume:(float)value;
 - (void)sendViewportTab:(NSString *)tab awake:(BOOL)awake dimmed:(BOOL)dimmed;
 - (void)sendPhoneHealthWithBatteryLevel:(int)batteryLevel charging:(BOOL)charging;
 - (void)claimPairingURI:(NSURL *)url completion:(void (^)(BOOL ok, NSString *message))completion;
