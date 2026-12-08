@@ -1282,6 +1282,7 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
     [_settingsVC updateDiagnosticsWithConnection:_connectionText
                                         pcmStats:pcmStats
                                    sessionStatus:sessionStatus];
+    [_mediaVC.nowPlayingView updateNotificationCount:_events.count];
 }
 
 - (void)reportPhoneHealth {

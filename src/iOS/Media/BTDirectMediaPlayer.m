@@ -593,7 +593,7 @@ static NSString *BTPlayerStr(id value, NSString *fallback) {
     }
 
     BOOL videoCondition = !_expectsVideo || _playerLayer.readyForDisplay || _videoWidth > 0 || (_expectsVideo && _observedItem.status == AVPlayerItemStatusReadyToPlay);
-    BOOL timeCondition = advanced >= 0.25 || _progressTicks >= 2;
+    BOOL timeCondition = advanced >= 0.08 || _progressTicks >= 1;
 
     if (!_confirmed && timeCondition && videoCondition) {
         _confirmed = YES;

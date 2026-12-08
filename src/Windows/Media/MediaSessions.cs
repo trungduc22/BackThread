@@ -107,7 +107,7 @@ public sealed class MediaSessions : IDisposable
         var session = manager?.GetCurrentSession(); if (session is null) { artworkKey = null; artwork = null; return null; }
         var info = await session.TryGetMediaPropertiesAsync(); var playback = session.GetPlaybackInfo(); var timeline = session.GetTimelineProperties();
         string key = session.SourceAppUserModelId + "|" + info.Title + "|" + info.Artist + "|" + info.AlbumTitle;
-        if (key != artworkKey)
+        if (key != artworkKey || (artwork is null && info.Thumbnail != null))
         {
             artworkKey = key; artwork = null;
             if (info.Thumbnail != null)
@@ -136,18 +136,31 @@ public sealed class MediaSessions : IDisposable
     [MethodImpl(MethodImplOptions.NoInlining)]
     private async Task<bool> CommandWindowsAsync(string command, double seconds, string? source)
     {
-        var s = source is null ? manager?.GetCurrentSession() : manager?.GetSessions().FirstOrDefault(x => x.SourceAppUserModelId == source);
+        var s = (source is null ? null : manager?.GetSessions().FirstOrDefault(x => x.SourceAppUserModelId == source))
+                ?? manager?.GetCurrentSession();
         if (s is null) return false;
-        var c = s.GetPlaybackInfo().Controls;
-        return command switch
+        var playbackInfo = s.GetPlaybackInfo();
+        var c = playbackInfo.Controls;
+        switch (command)
         {
-            "toggle" => await s.TryTogglePlayPauseAsync(),
-            "play" when c.IsPlayEnabled => await s.TryPlayAsync(),
-            "pause" when c.IsPauseEnabled => await s.TryPauseAsync(),
-            "next" when c.IsNextEnabled => await s.TrySkipNextAsync(),
-            "previous" when c.IsPreviousEnabled => await s.TrySkipPreviousAsync(),
-            "seek" when c.IsPlaybackPositionEnabled && double.IsFinite(seconds) && seconds >= 0 => await s.TryChangePlaybackPositionAsync((s.GetTimelineProperties().StartTime + TimeSpan.FromSeconds(Math.Min(seconds, Math.Max(0, (s.GetTimelineProperties().EndTime - s.GetTimelineProperties().StartTime).TotalSeconds)))).Ticks),
-            _ => false
-        };
+            case "toggle":
+                return await s.TryTogglePlayPauseAsync();
+            case "play":
+                if (await s.TryPlayAsync()) return true;
+                return playbackInfo.PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing
+                    && await s.TryTogglePlayPauseAsync();
+            case "pause":
+                if (await s.TryPauseAsync()) return true;
+                return playbackInfo.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing
+                    && await s.TryTogglePlayPauseAsync();
+            case "next" when c.IsNextEnabled:
+                return await s.TrySkipNextAsync();
+            case "previous" when c.IsPreviousEnabled:
+                return await s.TrySkipPreviousAsync();
+            case "seek" when c.IsPlaybackPositionEnabled && double.IsFinite(seconds) && seconds >= 0:
+                return await s.TryChangePlaybackPositionAsync((s.GetTimelineProperties().StartTime + TimeSpan.FromSeconds(Math.Min(seconds, Math.Max(0, (s.GetTimelineProperties().EndTime - s.GetTimelineProperties().StartTime).TotalSeconds)))).Ticks);
+            default:
+                return false;
+        }
     }
 }

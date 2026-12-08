@@ -34,7 +34,7 @@ public sealed class Connection : IAsyncDisposable
         audio = Channel.CreateBounded<QueuedFrame>(new BoundedChannelOptions(8) { FullMode = BoundedChannelFullMode.DropOldest }, _ => Interlocked.Increment(ref dropped));
         if(stream is NetworkStream network)
         {
-            network.WriteTimeout=3000;
+            network.WriteTimeout=8000;
             // Native socket writes have a bounded OS timeout. A dedicated writer avoids
             // resuming every 10ms PCM packet on a busy UI/thread-pool scheduler.
             writer=Task.Factory.StartNew(WriteNetworkLoop,CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
@@ -97,7 +97,7 @@ public sealed class Connection : IAsyncDisposable
         {
             while (true)
             {
-                activeReadTimeout.CancelAfter(TimeSpan.FromSeconds(12));
+                activeReadTimeout.CancelAfter(TimeSpan.FromSeconds(20));
                 var frame = await Wire.ReadAsync(stream, activeReadTimeout.Token);
                 if (!activeReadTimeout.TryReset())
                 {
@@ -130,7 +130,7 @@ public sealed class Connection : IAsyncDisposable
                 await ready.WaitAsync(lifetime.Token);
                 while (control.Reader.TryRead(out var qf) || audio.Reader.TryRead(out qf) || bulk.Reader.TryRead(out qf))
                 {
-                    timeout.CancelAfter(TimeSpan.FromSeconds(3));
+                    timeout.CancelAfter(TimeSpan.FromSeconds(8));
                     long started = Stopwatch.GetTimestamp();
                     await Wire.WriteAsync(stream, qf.Frame, timeout.Token);
                     RecordWrite(qf, started);

@@ -353,8 +353,8 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
                 ok = exact(peer->fd, header, sizeof(header), YES) &&
                      exact(peer->fd, (void *)data.bytes, data.length, YES);
             } else {
-                ok = [peer.stream writeBytes:header length:sizeof(header) timeout:4.0] &&
-                     [peer.stream writeBytes:data.bytes length:data.length timeout:4.0];
+                ok = [peer.stream writeBytes:header length:sizeof(header) timeout:10.0] &&
+                     [peer.stream writeBytes:data.bytes length:data.length timeout:10.0];
             }
         }
         if (!ok) [self interruptPeer:peer];
@@ -937,7 +937,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
         @autoreleasepool {
             BTHeader h;
             NSData *payload;
-            NSDictionary *m = [self readFromFd:peer->fd wifiStream:peer.stream header:&h payload:&payload timeout:15.0];
+            NSDictionary *m = [self readFromFd:peer->fd wifiStream:peer.stream header:&h payload:&payload timeout:25.0];
             if (!m) break;
 
             if (h.channel == 2) {

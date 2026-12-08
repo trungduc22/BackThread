@@ -910,7 +910,15 @@ public sealed class HostRuntime : IDisposable
         {
             var syncReply = await c.RequestAsync(LogicalChannel.Media, "media.sync", Router.BuildHostSyncPayload(), ct, TimeSpan.FromSeconds(5));
             var agentSync = WireJson.Read<AgentMediaSync>(syncReply.Body);
-            if (agentSync != null) Router.ApplyAgentSync(agentSync);
+            if (agentSync != null)
+            {
+                var synced = Router.ApplyAgentSync(agentSync);
+                if (synced.Owner == PlaybackOwner.iPhoneOwned && config.PauseWindowsOnConfirmedHandoff)
+                {
+                    try { await PauseWindowsSourceAsync(synced.WindowsSource); }
+                    catch { }
+                }
+            }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -965,9 +973,10 @@ public sealed class HostRuntime : IDisposable
                 else
                 {
                     await slice.CancelAsync();
-                    try { await streaming; } catch (OperationCanceledException) when (slice.IsCancellationRequested) { }
+                    try { await streaming; } catch (Exception) when (slice.IsCancellationRequested) { }
                     conn.DiscardPendingAudio();
-                    await conn.RequestAsync(LogicalChannel.Control, "audio.stop", WireJson.Object(), ct, TimeSpan.FromSeconds(3));
+                    try { await conn.RequestAsync(LogicalChannel.Control, "audio.stop", WireJson.Object(), ct, TimeSpan.FromSeconds(5)); }
+                    catch (Exception) when (!ct.IsCancellationRequested) { }
                 }
             }
             catch (Exception ex) when (!ct.IsCancellationRequested && (ex is IOException or OperationCanceledException))
@@ -988,11 +997,22 @@ public sealed class HostRuntime : IDisposable
 
     private async Task HeartbeatAsync(PeerSession peer, CancellationToken ct)
     {
+        int consecutiveMisses = 0;
         while (true)
         {
             await Task.Delay(3000, ct);
             long started = Stopwatch.GetTimestamp();
-            await peer.Connection.RequestAsync(LogicalChannel.Control, "ping", WireJson.Object(), ct, TimeSpan.FromSeconds(5));
+            try
+            {
+                await peer.Connection.RequestAsync(LogicalChannel.Control, "ping", WireJson.Object(), ct, TimeSpan.FromSeconds(10));
+                consecutiveMisses = 0;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                if (++consecutiveMisses >= 2)
+                    throw new IOException("Peer heartbeat timed out.");
+                continue;
+            }
             if (!peers.Renew(peer))
                 throw new IOException("Peer lease expired.");
             if (ReferenceEquals(peers.Selected, peer))
@@ -1168,6 +1188,7 @@ public sealed class HostRuntime : IDisposable
         string? lastSnapArtist = null;
         string? lastSnapState = null;
         int lastSnapPosSec = 0;
+        int lastSnapArtworkLen = 0;
 
         while (!ct.IsCancellationRequested)
         {
@@ -1192,6 +1213,7 @@ public sealed class HostRuntime : IDisposable
                 {
                     var current = Router.CurrentState;
                     int posSec = (int)(snap?.PositionSeconds ?? 0);
+                    int artworkLen = snap?.ArtworkBase64?.Length ?? 0;
                     bool changed = !hasLastSnapshot
                         || config.Transport == "localhost"
                         || current.Owner != lastOwner
@@ -1202,7 +1224,8 @@ public sealed class HostRuntime : IDisposable
                         || !string.Equals(snap?.Title, lastSnapTitle, StringComparison.Ordinal)
                         || !string.Equals(snap?.Artist, lastSnapArtist, StringComparison.Ordinal)
                         || !string.Equals(snap?.State, lastSnapState, StringComparison.Ordinal)
-                        || posSec != lastSnapPosSec;
+                        || posSec != lastSnapPosSec
+                        || artworkLen != lastSnapArtworkLen;
 
                     if (changed)
                     {
@@ -1216,6 +1239,7 @@ public sealed class HostRuntime : IDisposable
                         lastSnapArtist = snap?.Artist;
                         lastSnapState = snap?.State;
                         lastSnapPosSec = posSec;
+                        lastSnapArtworkLen = artworkLen;
 
                         await c.SendAsync(LogicalChannel.Media, Message.Create("media.state", global::BackThread.Transport.WireJson.Object(
                             ("owner", current.Owner.ToString()),
@@ -1499,6 +1523,7 @@ public sealed class HostRuntime : IDisposable
                 try
                 {
                     var settled = await Router.ReturnToWindowsAsync(null, resume, ct);
+                    SignalMediaChanged();
                     if (conn != null && !string.IsNullOrEmpty(m.Id))
                         await conn.SendAsync(f.Channel, Message.Create("ok", settled, replyTo: m.Id), ct);
                 }
@@ -1958,6 +1983,7 @@ public sealed class HostRuntime : IDisposable
             Mode: PlaybackMode.DirectInternet,
             Title: cleanTitle,
             Artist: string.IsNullOrWhiteSpace(snap.Artist) ? resolved.Artist : snap.Artist,
+            AutoPauseWindowsOnConfirm: true,
             StartPositionSeconds: startSeconds,
             MimeType: resolved.MimeType), ct).ConfigureAwait(false);
     }

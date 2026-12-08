@@ -21,6 +21,7 @@ NS_ASSUME_NONNULL_BEGIN
                      focusPolicy:(NSString *)focusPolicy
                        connected:(BOOL)connected;
 - (void)updateVolume:(float)value;
+- (void)updateNotificationCount:(NSUInteger)count;
 - (void)setOffloadPending:(BOOL)pending message:(nullable NSString *)message;
 - (void)clearArtworkCache;
 @end

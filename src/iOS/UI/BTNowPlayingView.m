@@ -211,46 +211,143 @@ static UIImage *BTSpeakerGlyphImage(BOOL maxSpeaker, CGSize size) {
     return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
 }
 
-static UIImage *BTBatteryGlyphImage(float level, BOOL charging, UIColor *tint) {
-    CGSize sz = CGSizeMake(26.0, 13.0);
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:sz];
+static UIImage *BTWifiSignalGlyphImage(BOOL active) {
+    CGSize sz = CGSizeMake(16.0, 13.0);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = NO;
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt];
+    return [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        (void)ctx;
+        UIColor *tint = [UIColor colorWithWhite:1.0 alpha:(active ? 0.92 : 0.28)];
+        [tint setStroke];
+        [tint setFill];
+        CGPoint origin = CGPointMake(8.0, 10.6);
+        CGFloat radii[3] = { 3.3, 5.9, 8.5 };
+        for (int i = 0; i < 3; i++) {
+            UIBezierPath *arc = [UIBezierPath bezierPathWithArcCenter:origin
+                                                              radius:radii[i]
+                                                          startAngle:(CGFloat)(-3.0 * M_PI / 4.0)
+                                                            endAngle:(CGFloat)(-M_PI / 4.0)
+                                                           clockwise:YES];
+            arc.lineWidth = 1.45;
+            arc.lineCapStyle = kCGLineCapRound;
+            [arc stroke];
+        }
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(6.8, 9.4, 2.4, 2.4)] fill];
+    }];
+}
+
+static UIImage *BTBluetoothGlyphImage(BOOL connected) {
+    CGSize sz = CGSizeMake(11.0, 15.0);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = NO;
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt];
+    return [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        (void)ctx;
+        UIColor *tint = connected
+            ? [UIColor colorWithRed:0.36 green:0.78 blue:1.0 alpha:1.0]
+            : [UIColor colorWithWhite:1.0 alpha:0.28];
+        [tint setStroke];
+        UIBezierPath *rune = [UIBezierPath bezierPath];
+        [rune moveToPoint:CGPointMake(2.2, 4.4)];
+        [rune addLineToPoint:CGPointMake(8.4, 10.6)];
+        [rune addLineToPoint:CGPointMake(5.4, 13.6)];
+        [rune addLineToPoint:CGPointMake(5.4, 1.4)];
+        [rune addLineToPoint:CGPointMake(8.4, 4.4)];
+        [rune addLineToPoint:CGPointMake(2.2, 10.6)];
+        rune.lineWidth = 1.35;
+        rune.lineCapStyle = kCGLineCapRound;
+        rune.lineJoinStyle = kCGLineJoinRound;
+        [rune stroke];
+    }];
+}
+
+static UIImage *BTBatteryGlyphImage(float level, BOOL charging) {
+    CGSize sz = CGSizeMake(33.0, 14.0);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt];
     return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         CGContextRef c = ctx.CGContext;
-        CGRect body = CGRectMake(1.0, 1.5, 21.0, 10.0);
-        UIBezierPath *outline = [UIBezierPath bezierPathWithRoundedRect:body cornerRadius:2.5];
-        [[tint colorWithAlphaComponent:0.75] setStroke];
-        outline.lineWidth = 1.1;
+        CGRect body = CGRectMake(1.0, 1.0, 28.0, 12.0);
+        UIBezierPath *outline = [UIBezierPath bezierPathWithRoundedRect:body cornerRadius:3.5];
+        [[UIColor colorWithWhite:1.0 alpha:0.52] setStroke];
+        outline.lineWidth = 1.05;
         [outline stroke];
 
         /* Terminal nub */
-        UIBezierPath *nub = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(23.0, 4.5, 2.0, 4.0) cornerRadius:0.8];
-        [[tint colorWithAlphaComponent:0.65] setFill];
+        UIBezierPath *nub = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(30.0, 4.8, 2.0, 4.4) cornerRadius:1.0];
+        [[UIColor colorWithWhite:1.0 alpha:0.52] setFill];
         [nub fill];
 
-        /* Charge fill inside body */
+        /* Charge fill inside capsule */
         float clamped = (level < 0.0f) ? 0.5f : fmaxf(0.05f, fminf(1.0f, level));
-        CGFloat fillW = MAX(1.5, (body.size.width - 3.6) * clamped);
+        CGRect inner = CGRectInset(body, 1.5, 1.5);
+        CGFloat fillW = MAX(2.0, inner.size.width * clamped);
+        CGRect fillRect = CGRectMake(inner.origin.x, inner.origin.y, fillW, inner.size.height);
+        BOOL low = (!charging && clamped <= 0.20f);
         UIColor *fillColor = charging
             ? [BTTheme accentGreen]
-            : (clamped <= 0.20f ? [BTTheme accentRed] : [tint colorWithAlphaComponent:0.90]);
+            : (low ? [UIColor colorWithRed:1.0 green:0.27 blue:0.23 alpha:0.95] : [UIColor colorWithWhite:1.0 alpha:0.90]);
         [fillColor setFill];
-        UIBezierPath *fillPath = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(body.origin.x + 1.8, body.origin.y + 1.8, fillW, body.size.height - 3.6) cornerRadius:1.2];
-        [fillPath fill];
+        [[UIBezierPath bezierPathWithRoundedRect:fillRect cornerRadius:2.0] fill];
 
-        /* Charging bolt drawn INSIDE the battery glyph */
+        /* Percentage number rendered directly inside battery capsule (iOS 16/17/18 style) */
+        int pct = (level >= 0.0f) ? (int)lroundf(level * 100.0f) : 50;
+        NSString *pctStr = [NSString stringWithFormat:@"%d", pct];
+        UIFont *font = [UIFont monospacedDigitSystemFontOfSize:8.5 weight:UIFontWeightBold];
+        NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
+        ps.alignment = NSTextAlignmentCenter;
+
+        CGRect textBox = charging
+            ? CGRectMake(inner.origin.x, inner.origin.y - 0.5, inner.size.width - 5.5, inner.size.height + 1.0)
+            : CGRectMake(inner.origin.x, inner.origin.y - 0.5, inner.size.width, inner.size.height + 1.0);
+        CGSize textSz = [pctStr sizeWithAttributes:@{NSFontAttributeName: font}];
+        CGRect drawRect = CGRectMake(textBox.origin.x,
+                                     inner.origin.y + floor((inner.size.height - textSz.height) * 0.5),
+                                     textBox.size.width,
+                                     textSz.height);
+
+        UIColor *onFillTextColor = (charging || low)
+            ? [UIColor whiteColor]
+            : [UIColor colorWithWhite:0.06 alpha:0.94];
+        UIColor *offFillTextColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+
+        CGContextSaveGState(c);
+        CGContextClipToRect(c, fillRect);
+        [pctStr drawInRect:drawRect withAttributes:@{
+            NSFontAttributeName: font,
+            NSForegroundColorAttributeName: onFillTextColor,
+            NSParagraphStyleAttributeName: ps
+        }];
+        CGContextRestoreGState(c);
+
+        if (fillW < inner.size.width - 0.5) {
+            CGRect unfilledRect = CGRectMake(CGRectGetMaxX(fillRect), inner.origin.y, inner.size.width - fillW, inner.size.height);
+            CGContextSaveGState(c);
+            CGContextClipToRect(c, unfilledRect);
+            [pctStr drawInRect:drawRect withAttributes:@{
+                NSFontAttributeName: font,
+                NSForegroundColorAttributeName: offFillTextColor,
+                NSParagraphStyleAttributeName: ps
+            }];
+            CGContextRestoreGState(c);
+        }
+
         if (charging) {
             UIBezierPath *bolt = [UIBezierPath bezierPath];
-            [bolt moveToPoint:CGPointMake(12.8, 2.8)];
-            [bolt addLineToPoint:CGPointMake(9.4, 6.8)];
-            [bolt addLineToPoint:CGPointMake(11.6, 6.8)];
-            [bolt addLineToPoint:CGPointMake(10.4, 10.2)];
-            [bolt addLineToPoint:CGPointMake(13.8, 6.0)];
-            [bolt addLineToPoint:CGPointMake(11.6, 6.0)];
+            CGFloat bx = CGRectGetMaxX(inner) - 5.4;
+            CGFloat by = inner.origin.y + 1.1;
+            [bolt moveToPoint:CGPointMake(bx + 3.2, by)];
+            [bolt addLineToPoint:CGPointMake(bx + 0.2, by + 3.8)];
+            [bolt addLineToPoint:CGPointMake(bx + 2.2, by + 3.8)];
+            [bolt addLineToPoint:CGPointMake(bx + 1.2, by + 7.2)];
+            [bolt addLineToPoint:CGPointMake(bx + 4.4, by + 3.2)];
+            [bolt addLineToPoint:CGPointMake(bx + 2.3, by + 3.2)];
             [bolt closePath];
             [[UIColor whiteColor] setFill];
             [bolt fill];
         }
-        (void)c;
     }];
 }
 
@@ -264,18 +361,22 @@ static double BTNowNum(id val) {
 
 @implementation BTNowPlayingView {
     CALayer *_ambientBaseLayer;
+    CALayer *_ambientSwirlLayer;
+    CALayer *_ambientDriftLayer;
     CAGradientLayer *_cornerGlowPrimary;
     CAGradientLayer *_cornerGlowSecondary;
     CAGradientLayer *_cornerGlowAccent;
+    CGFloat _ambientSwirlAngle;
     UIView *_dimVeil;
     NSCache<NSString *, NSArray<UIColor *> *> *_paletteCache;
 
     UIView *_statusStrip;
     UILabel *_clockLabel;
-    UILabel *_wifiIndicator;
-    UILabel *_btIndicator;
+    UILabel *_notifBadgeLabel;
+    UIImageView *_btIndicatorView;
+    UIImageView *_wifiIndicatorView;
     UIImageView *_batteryIconView;
-    UILabel *_batteryPercentLabel;
+    NSUInteger _notificationCount;
     NSTimer *_statusTimer;
     NSTimer *_idleDimTimer;
     BOOL _isIdleDimmed;
@@ -342,23 +443,29 @@ static double BTNowNum(id val) {
         _paletteCache.countLimit = 24;
         _isDisconnected = YES;
 
-        /* Three-color corner radial glow layers driven by artwork palette */
+        /* Three-color living swirling radial orbs driven by artwork palette */
         _ambientBaseLayer = [CALayer layer];
         _ambientBaseLayer.backgroundColor = [self baseAmbientCGColorForDark:BTIsDarkTrait(self)];
         [self.layer insertSublayer:_ambientBaseLayer atIndex:0];
 
-        _cornerGlowPrimary = [self makeCornerGlowLayerWithStart:CGPointMake(0.04, 0.02) end:CGPointMake(1.05, 0.92) locations:@[@0.0, @0.55, @1.0]];
-        _cornerGlowSecondary = [self makeCornerGlowLayerWithStart:CGPointMake(0.96, 0.06) end:CGPointMake(-0.05, 0.95) locations:@[@0.0, @0.55, @1.0]];
-        _cornerGlowAccent = [self makeCornerGlowLayerWithStart:CGPointMake(0.46, 1.02) end:CGPointMake(0.54, 0.05) locations:@[@0.0, @0.58, @1.0]];
-        [self.layer insertSublayer:_cornerGlowPrimary above:_ambientBaseLayer];
-        [self.layer insertSublayer:_cornerGlowSecondary above:_cornerGlowPrimary];
-        [self.layer insertSublayer:_cornerGlowAccent above:_cornerGlowSecondary];
+        _ambientSwirlLayer = [CALayer layer];
+        _ambientDriftLayer = [CALayer layer];
+        [_ambientSwirlLayer addSublayer:_ambientDriftLayer];
+        [self.layer insertSublayer:_ambientSwirlLayer above:_ambientBaseLayer];
+
+        _cornerGlowPrimary = [self makeCornerGlowLayerWithStart:CGPointMake(0.5, 0.5) end:CGPointMake(1.0, 1.0) locations:@[@0.0, @0.46, @1.0]];
+        _cornerGlowSecondary = [self makeCornerGlowLayerWithStart:CGPointMake(0.5, 0.5) end:CGPointMake(1.0, 1.0) locations:@[@0.0, @0.46, @1.0]];
+        _cornerGlowAccent = [self makeCornerGlowLayerWithStart:CGPointMake(0.5, 0.5) end:CGPointMake(1.0, 1.0) locations:@[@0.0, @0.46, @1.0]];
+        [_ambientDriftLayer addSublayer:_cornerGlowPrimary];
+        [_ambientDriftLayer addSublayer:_cornerGlowSecondary];
+        [_ambientDriftLayer addSublayer:_cornerGlowAccent];
 
         NSArray<UIColor *> *defaults = BTDefaultAmbientColors(BTIsDarkTrait(self));
         _currentAmbientColors = nil;
         [self applyAmbientColors:defaults animated:NO];
+        [self startAmbientDriftIfNeeded];
 
-        /* Subtle veil for 3.5s idle dimming (preserves faint 3-color ambient; never touches system brightness) */
+        /* Subtle veil for 4.5s idle dimming (preserves faint 3-color ambient; never touches system brightness) */
         _dimVeil = [UIView new];
         _dimVeil.backgroundColor = [UIColor blackColor];
         _dimVeil.alpha = 0.0;
@@ -371,31 +478,31 @@ static double BTNowNum(id val) {
         [self addSubview:_statusStrip];
 
         _clockLabel = [UILabel new];
-        _clockLabel.font = [UIFont monospacedDigitSystemFontOfSize:16.5 weight:UIFontWeightSemibold];
+        _clockLabel.font = [UIFont monospacedDigitSystemFontOfSize:16.0 weight:UIFontWeightSemibold];
         _clockLabel.textColor = [UIColor whiteColor];
         [_statusStrip addSubview:_clockLabel];
 
-        _wifiIndicator = [UILabel new];
-        _wifiIndicator.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
-        _wifiIndicator.textColor = [UIColor colorWithWhite:1.0 alpha:0.74];
-        _wifiIndicator.text = @"";
-        [_statusStrip addSubview:_wifiIndicator];
+        _notifBadgeLabel = [UILabel new];
+        _notifBadgeLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightBold];
+        _notifBadgeLabel.textAlignment = NSTextAlignmentCenter;
+        _notifBadgeLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.65];
+        _notifBadgeLabel.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
+        _notifBadgeLabel.layer.cornerRadius = 8.5;
+        _notifBadgeLabel.clipsToBounds = YES;
+        _notifBadgeLabel.text = @"0";
+        [_statusStrip addSubview:_notifBadgeLabel];
 
-        _btIndicator = [UILabel new];
-        _btIndicator.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
-        _btIndicator.textColor = [BTTheme systemTintColor];
-        _btIndicator.text = @"BT";
-        _btIndicator.hidden = YES;
-        [_statusStrip addSubview:_btIndicator];
+        _btIndicatorView = [UIImageView new];
+        _btIndicatorView.contentMode = UIViewContentModeScaleAspectFit;
+        [_statusStrip addSubview:_btIndicatorView];
+
+        _wifiIndicatorView = [UIImageView new];
+        _wifiIndicatorView.contentMode = UIViewContentModeScaleAspectFit;
+        [_statusStrip addSubview:_wifiIndicatorView];
 
         _batteryIconView = [UIImageView new];
         _batteryIconView.contentMode = UIViewContentModeScaleAspectFit;
         [_statusStrip addSubview:_batteryIconView];
-
-        _batteryPercentLabel = [UILabel new];
-        _batteryPercentLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightMedium];
-        _batteryPercentLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.74];
-        [_statusStrip addSubview:_batteryPercentLabel];
 
         UIDevice.currentDevice.batteryMonitoringEnabled = YES;
 
@@ -744,7 +851,7 @@ static double BTNowNum(id val) {
     });
     _clockLabel.text = [fmt stringFromDate:[NSDate date]];
 
-    /* Bluetooth indicator only when a real public AVAudioSession Bluetooth route is active */
+    /* Bluetooth indicator: bright when an active Bluetooth audio route is connected, dim otherwise */
     BOOL hasBt = NO;
     for (AVAudioSessionPortDescription *outPort in AVAudioSession.sharedInstance.currentRoute.outputs) {
         if ([outPort.portType isEqualToString:AVAudioSessionPortBluetoothA2DP] ||
@@ -754,15 +861,45 @@ static double BTNowNum(id val) {
             break;
         }
     }
-    _btIndicator.hidden = !hasBt;
-    _wifiIndicator.text = _isDisconnected ? @"" : @"Wi-Fi";
+    _btIndicatorView.image = BTBluetoothGlyphImage(hasBt);
+    _wifiIndicatorView.image = BTWifiSignalGlyphImage(!_isDisconnected);
+
+    if (_notificationCount > 0) {
+        _notifBadgeLabel.text = (_notificationCount > 99) ? @"99+" : [NSString stringWithFormat:@"%lu", (unsigned long)_notificationCount];
+        _notifBadgeLabel.backgroundColor = [UIColor colorWithRed:1.0 green:0.27 blue:0.23 alpha:0.95];
+        _notifBadgeLabel.textColor = [UIColor whiteColor];
+    } else {
+        _notifBadgeLabel.text = @"0";
+        _notifBadgeLabel.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
+        _notifBadgeLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.65];
+    }
 
     float level = UIDevice.currentDevice.batteryLevel;
     UIDeviceBatteryState st = UIDevice.currentDevice.batteryState;
     BOOL charging = (st == UIDeviceBatteryStateCharging || st == UIDeviceBatteryStateFull);
-    _batteryIconView.image = BTBatteryGlyphImage(level, charging, [UIColor whiteColor]);
-    _batteryPercentLabel.text = (level >= 0.0f) ? [NSString stringWithFormat:@"%d%%", (int)lroundf(level * 100.0f)] : @"";
+    _batteryIconView.image = BTBatteryGlyphImage(level, charging);
     [self setNeedsLayout];
+}
+
+- (void)updateNotificationCount:(NSUInteger)count {
+    if (_notificationCount == count) return;
+    _notificationCount = count;
+    [self refreshStatusStrip];
+}
+
+- (void)startAmbientDriftIfNeeded {
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        [_ambientDriftLayer removeAnimationForKey:@"ambientDriftRotation"];
+        return;
+    }
+    if ([_ambientDriftLayer animationForKey:@"ambientDriftRotation"]) return;
+    CABasicAnimation *drift = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    drift.fromValue = @(0.0);
+    drift.toValue = @(M_PI * 2.0);
+    drift.duration = 42.0;
+    drift.repeatCount = HUGE_VALF;
+    drift.removedOnCompletion = NO;
+    [_ambientDriftLayer addAnimation:drift forKey:@"ambientDriftRotation"];
 }
 
 - (void)applyAmbientColors:(NSArray<UIColor *> *)colors {
@@ -791,7 +928,7 @@ static double BTNowNum(id val) {
         CABasicAnimation *baseAnim = [CABasicAnimation animationWithKeyPath:@"backgroundColor"];
         baseAnim.fromValue = (__bridge id)(fromBaseCG ?: targetBaseCG);
         baseAnim.toValue = (__bridge id)targetBaseCG;
-        baseAnim.duration = 1.25;
+        baseAnim.duration = 1.35;
         baseAnim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -801,12 +938,31 @@ static double BTNowNum(id val) {
     }
 
     const CGFloat a1[3] = { 0.56, 0.24, 0.0 };
-    const CGFloat a2[3] = { 0.46, 0.20, 0.0 };
-    const CGFloat a3[3] = { 0.42, 0.18, 0.0 };
+    const CGFloat a2[3] = { 0.48, 0.20, 0.0 };
+    const CGFloat a3[3] = { 0.44, 0.18, 0.0 };
 
-    [self animateGradientLayer:_cornerGlowPrimary toColors:[self cornerColorsForColor:colors[0] alphas:a1] duration:1.25 animated:animated];
-    [self animateGradientLayer:_cornerGlowSecondary toColors:[self cornerColorsForColor:colors[1] alphas:a2] duration:1.25 animated:animated];
-    [self animateGradientLayer:_cornerGlowAccent toColors:[self cornerColorsForColor:colors[2] alphas:a3] duration:1.25 animated:animated];
+    [self animateGradientLayer:_cornerGlowPrimary toColors:[self cornerColorsForColor:colors[0] alphas:a1] duration:1.35 animated:animated];
+    [self animateGradientLayer:_cornerGlowSecondary toColors:[self cornerColorsForColor:colors[1] alphas:a2] duration:1.35 animated:animated];
+    [self animateGradientLayer:_cornerGlowAccent toColors:[self cornerColorsForColor:colors[2] alphas:a3] duration:1.35 animated:animated];
+
+    if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
+        CALayer *pres = (CALayer *)_ambientSwirlLayer.presentationLayer;
+        NSNumber *fromNum = pres ? [pres valueForKeyPath:@"transform.rotation.z"] : @(_ambientSwirlAngle);
+        double fromAngle = fromNum ? fromNum.doubleValue : (double)_ambientSwirlAngle;
+        _ambientSwirlAngle += 0.72;
+        CABasicAnimation *swirl = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        swirl.fromValue = @(fromAngle);
+        swirl.toValue = @(_ambientSwirlAngle);
+        swirl.duration = 1.65;
+        swirl.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22f :1.0f :0.36f :1.0f];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _ambientSwirlLayer.transform = CATransform3DMakeRotation(_ambientSwirlAngle, 0.0, 0.0, 1.0);
+        [CATransaction commit];
+        [_ambientSwirlLayer removeAnimationForKey:@"ambientSwirl"];
+        [_ambientSwirlLayer addAnimation:swirl forKey:@"ambientSwirl"];
+    }
+    [self startAmbientDriftIfNeeded];
 }
 
 - (void)setLabel:(UILabel *)label textSmoothly:(NSString *)newText {
@@ -836,83 +992,62 @@ static double BTNowNum(id val) {
 - (void)layoutSubviews {
     [super layoutSubviews];
 
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    CGFloat swirlSide = ceil(hypot(w, h) * 1.25);
+
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _ambientBaseLayer.frame = self.bounds;
-    _cornerGlowPrimary.frame = self.bounds;
-    _cornerGlowSecondary.frame = self.bounds;
-    _cornerGlowAccent.frame = self.bounds;
+    _ambientSwirlLayer.bounds = CGRectMake(0.0, 0.0, swirlSide, swirlSide);
+    _ambientSwirlLayer.position = CGPointMake(w * 0.5, h * 0.5);
+    _ambientDriftLayer.bounds = CGRectMake(0.0, 0.0, swirlSide, swirlSide);
+    _ambientDriftLayer.position = CGPointMake(swirlSide * 0.5, swirlSide * 0.5);
+
+    CGFloat orb1 = swirlSide * 0.78;
+    CGFloat orb2 = swirlSide * 0.74;
+    CGFloat orb3 = swirlSide * 0.74;
+    _cornerGlowPrimary.frame = CGRectMake(swirlSide * 0.26 - orb1 * 0.5, swirlSide * 0.28 - orb1 * 0.5, orb1, orb1);
+    _cornerGlowSecondary.frame = CGRectMake(swirlSide * 0.76 - orb2 * 0.5, swirlSide * 0.34 - orb2 * 0.5, orb2, orb2);
+    _cornerGlowAccent.frame = CGRectMake(swirlSide * 0.48 - orb3 * 0.5, swirlSide * 0.78 - orb3 * 0.5, orb3, orb3);
     [CATransaction commit];
     _dimVeil.frame = self.bounds;
 
     UIEdgeInsets safe = self.safeAreaInsets;
-    CGFloat w = self.bounds.size.width;
-    CGFloat h = self.bounds.size.height;
     CGFloat padX = MAX(20.0, MAX(safe.left, safe.right) + 16.0);
     BOOL landscape = w > h;
 
-    /* Portrait keeps native iOS status bar; landscape desk dock hides system status bar and shows HUD strip */
+    /* Portrait keeps native iOS status bar; landscape desk dock hides system status bar and shows compact HUD strip */
     _statusStrip.hidden = !landscape;
     [self refreshIdleDimSchedule];
 
     if (landscape) {
         CGFloat reservedLeading = MAX(safe.left + 150.0, 150.0);
         CGFloat trailingMargin = MAX(20.0, safe.right + 16.0);
-        CGFloat maxStatusW = MAX(120.0, w - reservedLeading - trailingMargin);
-        CGFloat clockSize = 16.0;
-        _clockLabel.font = [UIFont monospacedDigitSystemFontOfSize:clockSize weight:UIFontWeightSemibold];
+        CGFloat maxStatusW = MAX(140.0, w - reservedLeading - trailingMargin);
+        _clockLabel.font = [UIFont monospacedDigitSystemFontOfSize:16.0 weight:UIFontWeightSemibold];
 
         _statusStrip.frame = CGRectMake(w - trailingMargin - maxStatusW, safe.top + 9.0, maxStatusW, 34.0);
         CGSize clkSz = [_clockLabel sizeThatFits:CGSizeMake(72.0, 26.0)];
         CGFloat clkW = ceil(clkSz.width);
-        CGSize wifiSz = [_wifiIndicator sizeThatFits:CGSizeMake(44.0, 20.0)];
-        CGFloat wifiW = (_wifiIndicator.text.length > 0) ? ceil(wifiSz.width) : 0.0;
-        CGFloat btW = _btIndicator.hidden ? 0.0 : 18.0;
-        CGSize pctSz = [_batteryPercentLabel sizeThatFits:CGSizeMake(44.0, 20.0)];
-        CGFloat pctW = (_batteryPercentLabel.text.length > 0) ? ceil(pctSz.width) : 0.0;
-        CGFloat batW = 26.0;
+        CGFloat badgeH = 17.0;
+        CGSize badgeTextSz = [_notifBadgeLabel sizeThatFits:CGSizeMake(40.0, badgeH)];
+        CGFloat badgeW = (_notifBadgeLabel.text.length > 1) ? MAX(21.0, ceil(badgeTextSz.width + 8.0)) : badgeH;
+        CGFloat btW = 11.0;
+        CGFloat wifiW = 16.0;
+        CGFloat batW = 33.0;
 
-        BOOL showPct = (pctW > 1.0);
-        BOOL showWifi = (wifiW > 1.0);
-        CGFloat needed = clkW + 10.0 + (showWifi ? wifiW + 7.0 : 0.0) + (btW > 0 ? btW + 6.0 : 0.0) + batW + (showPct ? 4.0 + pctW : 0.0);
-        if (needed > maxStatusW && showPct) {
-            showPct = NO;
-            needed -= (4.0 + pctW);
-        }
-        if (needed > maxStatusW && showWifi) {
-            showWifi = NO;
-        }
-
+        /* Right-aligned compact iOS cluster: [Clock] [(N) notif] [BT] [Wi-Fi] [Battery%] */
         CGFloat sx = maxStatusW;
-        if (showPct) {
-            sx -= pctW;
-            _batteryPercentLabel.frame = CGRectMake(sx, 7.0, pctW, 20.0);
-            _batteryPercentLabel.hidden = NO;
-            sx -= 4.0;
-        } else {
-            _batteryPercentLabel.frame = CGRectZero;
-            _batteryPercentLabel.hidden = YES;
-        }
         sx -= batW;
-        _batteryIconView.frame = CGRectMake(sx, 10.5, batW, 13.0);
-        sx -= 7.0;
-        if (btW > 0.0) {
-            sx -= btW;
-            _btIndicator.frame = CGRectMake(sx, 7.0, btW, 20.0);
-            sx -= 6.0;
-        } else {
-            _btIndicator.frame = CGRectZero;
-        }
-        if (showWifi) {
-            sx -= wifiW;
-            _wifiIndicator.frame = CGRectMake(sx, 7.0, wifiW, 20.0);
-            _wifiIndicator.hidden = NO;
-            sx -= 10.0;
-        } else {
-            _wifiIndicator.frame = CGRectZero;
-            _wifiIndicator.hidden = YES;
-        }
-        sx -= clkW;
+        _batteryIconView.frame = CGRectMake(sx, 10.0, batW, 14.0);
+        sx -= (7.0 + wifiW);
+        _wifiIndicatorView.frame = CGRectMake(sx, 10.5, wifiW, 13.0);
+        sx -= (7.0 + btW);
+        _btIndicatorView.frame = CGRectMake(sx, 9.5, btW, 15.0);
+        sx -= (7.0 + badgeW);
+        _notifBadgeLabel.frame = CGRectMake(sx, 8.5, badgeW, badgeH);
+        sx -= (8.0 + clkW);
         _clockLabel.frame = CGRectMake(MAX(0.0, sx), 4.0, clkW, 26.0);
     }
 
@@ -1080,10 +1215,6 @@ static double BTNowNum(id val) {
         [_emptyMetadataGraceTimer invalidate];
         _emptyMetadataGraceTimer = nil;
         _metadataGeneration++;
-        _lastValidTitle = nil;
-        _lastValidArtist = nil;
-        [self setLabel:_titleLabel textSmoothly:@"Not Connected"];
-        [self setLabel:_artistLabel textSmoothly:@"Connect over USB or pair over Wi-Fi in Settings."];
         _statusLabel.text = @"";
         _statusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.60];
         _setupButton.hidden = NO;
@@ -1093,7 +1224,11 @@ static double BTNowNum(id val) {
         _offloadButton.hidden = YES;
         _offloadPending = NO;
         _offloadErrorText = nil;
-        [self updateArtworkBase64:nil forceReset:YES];
+        if (_lastValidTitle.length == 0) {
+            [self setLabel:_titleLabel textSmoothly:@"Not Connected"];
+            [self setLabel:_artistLabel textSmoothly:@"Connect over USB or pair over Wi-Fi in Settings."];
+            [self updateArtworkBase64:nil forceReset:YES];
+        }
         [self refreshStatusStrip];
         [self setNeedsLayout];
         return;
@@ -1231,7 +1366,7 @@ static double BTNowNum(id val) {
         }
         return;
     }
-    if ([_artworkKey isEqualToString:b64]) return;
+    if ([_artworkKey isEqualToString:b64] && _artworkView.image != nil) return;
     _artworkKey = [b64 copy];
 
     NSArray<UIColor *> *cachedPalette = [_paletteCache objectForKey:b64];
@@ -1266,11 +1401,7 @@ static double BTNowNum(id val) {
 }
 
 - (void)clearArtworkCache {
-    _artworkKey = nil;
-    _artworkView.image = nil;
-    _placeholderGlyph.hidden = NO;
     [_paletteCache removeAllObjects];
-    [self applyAmbientColors:BTDefaultAmbientColors(BTIsDarkTrait(self))];
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
