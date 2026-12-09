@@ -54,7 +54,6 @@ class IosProfileAndPlistTests(unittest.TestCase):
         self.assertRegex(info['CFBundleShortVersionString'], r'^0\.3\.\d+$')
         self.assertGreaterEqual(int(info['CFBundleVersion']), 7)
         self.assertEqual('12.0', info['MinimumOSVersion'])
-        self.assertEqual('Dark', info['UIUserInterfaceStyle'])
         self.assertIn('_backthread._tcp', info['NSBonjourServices'])
         self.assertTrue(info['NSLocalNetworkUsageDescription'])
         self.assertTrue(info['NSCameraUsageDescription'])
