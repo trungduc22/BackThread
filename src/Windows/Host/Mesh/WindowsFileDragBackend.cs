@@ -78,8 +78,7 @@ public sealed partial class WindowsFileDragBackend : IDisposable
         nint unk = Com.GetOrCreateComInterfaceForObject(managed, CreateComInterfaceFlags.None);
         try
         {
-            Guid localIid = iid;
-            int hr = Marshal.QueryInterface(unk, ref localIid, out nint specific);
+            int hr = Marshal.QueryInterface(unk, in iid, out nint specific);
             if (hr < 0 || specific == nint.Zero)
                 Marshal.ThrowExceptionForHR(hr < 0 ? hr : E_NOINTERFACE);
             return specific;
@@ -943,8 +942,7 @@ public sealed partial class WindowsFileDragBackend : IDisposable
                 try
                 {
                     // Verify IDataObjectAsyncCapability QI & lifecycle
-                    Guid asyncIid = IID_IDataObjectAsyncCapability;
-                    int hrAsyncQi = Marshal.QueryInterface(dataPtr, ref asyncIid, out nint asyncPtr);
+                    int hrAsyncQi = Marshal.QueryInterface(dataPtr, in IID_IDataObjectAsyncCapability, out nint asyncPtr);
                     if (hrAsyncQi < 0 || asyncPtr == nint.Zero)
                         throw new InvalidOperationException($"QI(IDataObjectAsyncCapability) failed: 0x{hrAsyncQi:X8}");
                     try
@@ -1012,8 +1010,7 @@ public sealed partial class WindowsFileDragBackend : IDisposable
                         throw new InvalidOperationException("GetData(CFSTR_FILECONTENTS) failed.");
                     try
                     {
-                        Guid seqIid = IID_ISequentialStream;
-                        int hrSeq = Marshal.QueryInterface(contentMed.unionmember, ref seqIid, out nint seqPtr);
+                        int hrSeq = Marshal.QueryInterface(contentMed.unionmember, in IID_ISequentialStream, out nint seqPtr);
                         if (hrSeq < 0 || seqPtr == nint.Zero)
                             throw new InvalidOperationException($"QI(ISequentialStream) failed: 0x{hrSeq:X8}");
                         Marshal.Release(seqPtr);
