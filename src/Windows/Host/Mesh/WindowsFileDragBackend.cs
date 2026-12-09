@@ -565,6 +565,7 @@ public sealed partial class WindowsFileDragBackend : IDisposable
         private readonly CancellationToken ct;
         private readonly Action<int, uint>? onAsyncEnded;
         private readonly bool hasDirectories;
+        private readonly bool allowHdrop;
         private int asyncMode = 1; // Win32 BOOL TRUE
         private int inAsyncOp;
 
@@ -583,6 +584,8 @@ public sealed partial class WindowsFileDragBackend : IDisposable
             this.ct = ct;
             this.onAsyncEnded = onAsyncEnded;
             this.hasDirectories = offer.Items.Any(i => i.IsDirectory);
+            this.allowHdrop = (hasDirectories || string.Equals(offer.Mode, "speculative", StringComparison.OrdinalIgnoreCase))
+                && materializeDirectoryAsync is not null;
         }
 
         public int SetAsyncMode(int fDoOpAsync) { asyncMode = fDoOpAsync != 0 ? 1 : 0; return S_OK; }
@@ -599,7 +602,7 @@ public sealed partial class WindowsFileDragBackend : IDisposable
         public int QueryGetData(in FORMATETC pformatetc)
         {
             if (pformatetc.dwAspect != DVASPECT_CONTENT) return DV_E_FORMATETC;
-            if (hasDirectories && materializeDirectoryAsync is not null &&
+            if (allowHdrop &&
                 pformatetc.cfFormat == CF_HDROP && (pformatetc.tymed & TYMED_HGLOBAL) != 0)
                 return S_OK;
             if (!hasDirectories && pformatetc.cfFormat == cfDescriptorW && (pformatetc.tymed & TYMED_HGLOBAL) != 0)
@@ -613,7 +616,7 @@ public sealed partial class WindowsFileDragBackend : IDisposable
         public unsafe int GetData(in FORMATETC pformatetcIn, out STGMEDIUM pmedium)
         {
             pmedium = default;
-            if (hasDirectories && materializeDirectoryAsync is not null &&
+            if (allowHdrop &&
                 pformatetcIn.cfFormat == CF_HDROP && (pformatetcIn.tymed & TYMED_HGLOBAL) != 0)
             {
                 var paths = new List<string>(offer.Items.Length);
@@ -709,17 +712,15 @@ public sealed partial class WindowsFileDragBackend : IDisposable
         {
             ppenumFormatEtc = nint.Zero;
             if (dwDirection != DATADIR_GET) return E_NOTIMPL;
-            var formats = hasDirectories && materializeDirectoryAsync is not null
-                ? new FORMATETC[]
-                {
-                    new() { cfFormat = (ushort)CF_HDROP, dwAspect = DVASPECT_CONTENT, lindex = -1, tymed = TYMED_HGLOBAL }
-                }
-                : new FORMATETC[]
-                {
-                    new() { cfFormat = cfDescriptorW, dwAspect = DVASPECT_CONTENT, lindex = -1, tymed = TYMED_HGLOBAL },
-                    new() { cfFormat = cfFileContents, dwAspect = DVASPECT_CONTENT, lindex = -1, tymed = TYMED_ISTREAM }
-                };
-            var enumerator = new StaticFormatEtcEnumerator(formats, 0);
+            var formatList = new List<FORMATETC>(3);
+            if (allowHdrop)
+                formatList.Add(new FORMATETC { cfFormat = (ushort)CF_HDROP, dwAspect = DVASPECT_CONTENT, lindex = -1, tymed = TYMED_HGLOBAL });
+            if (!hasDirectories)
+            {
+                formatList.Add(new FORMATETC { cfFormat = cfDescriptorW, dwAspect = DVASPECT_CONTENT, lindex = -1, tymed = TYMED_HGLOBAL });
+                formatList.Add(new FORMATETC { cfFormat = cfFileContents, dwAspect = DVASPECT_CONTENT, lindex = -1, tymed = TYMED_ISTREAM });
+            }
+            var enumerator = new StaticFormatEtcEnumerator(formatList.ToArray(), 0);
             ppenumFormatEtc = GetComInterfacePointer(enumerator, IID_IEnumFORMATETC);
             return S_OK;
         }
@@ -1032,6 +1033,76 @@ public sealed partial class WindowsFileDragBackend : IDisposable
                     finally { ReleaseStgMedium(ref contentMed); }
                 }
                 finally { Marshal.Release(dataPtr); }
+
+                // 1b. Verify speculative mode with materializeDirectoryAsync exposes CF_HDROP + virtual formats (for Chrome/Discord)
+                string stagedSample = Path.Combine(Path.GetTempPath(), $"bt-selfcheck-{Guid.NewGuid():N}.bin");
+                File.WriteAllBytes(stagedSample, sampleBytes);
+                try
+                {
+                    var specDataObj = new VirtualFileDataObject(
+                        offer,
+                        (_, _) => Task.FromResult<Stream>(new MemoryStream(sampleBytes, writable: false)),
+                        (_, _) => Task.FromResult(stagedSample),
+                        CancellationToken.None);
+                    nint specPtr = GetComInterfacePointer(specDataObj, IID_IDataObject);
+                    try
+                    {
+                        var specCom = (IOleDataObject)Com.GetOrCreateObjectForComInstance(specPtr, CreateObjectFlags.None);
+                        var hdropFmt = new FORMATETC { cfFormat = (ushort)CF_HDROP, dwAspect = DVASPECT_CONTENT, lindex = -1, tymed = TYMED_HGLOBAL };
+                        if (specCom.QueryGetData(in hdropFmt) != S_OK)
+                            throw new InvalidOperationException("Speculative QueryGetData(CF_HDROP) failed.");
+                        if (specCom.EnumFormatEtc(DATADIR_GET, out nint enum3Ptr) != S_OK || enum3Ptr == nint.Zero)
+                            throw new InvalidOperationException("Speculative EnumFormatEtc failed.");
+                        try
+                        {
+                            var enum3 = (IOleEnumFormatEtc)Com.GetOrCreateObjectForComInstance(enum3Ptr, CreateObjectFlags.None);
+                            FORMATETC* f3 = stackalloc FORMATETC[3];
+                            uint c3 = 0;
+                            if (enum3.Next(3, f3, &c3) != S_OK || c3 != 3)
+                                throw new InvalidOperationException($"Speculative EnumFormatEtc expected 3 formats, got {c3}");
+                        }
+                        finally { Marshal.Release(enum3Ptr); }
+
+                        if (specCom.GetData(in hdropFmt, out var hdropMed) != S_OK || hdropMed.unionmember == nint.Zero)
+                            throw new InvalidOperationException("Speculative GetData(CF_HDROP) failed.");
+                        try
+                        {
+                            uint cnt = DragQueryFileW(hdropMed.unionmember, 0xFFFFFFFFu, null, 0);
+                            if (cnt != 1) throw new InvalidOperationException($"Expected 1 CF_HDROP path, got {cnt}");
+                            char[] pbuf = new char[512];
+                            fixed (char* pp = pbuf)
+                            {
+                                uint plen = DragQueryFileW(hdropMed.unionmember, 0, pp, 512);
+                                string got = new string(pp, 0, (int)plen);
+                                if (!string.Equals(got, stagedSample, StringComparison.Ordinal))
+                                    throw new InvalidOperationException($"CF_HDROP path mismatch: '{got}' != '{stagedSample}'");
+                            }
+                        }
+                        finally { ReleaseStgMedium(ref hdropMed); }
+                    }
+                    finally { Marshal.Release(specPtr); }
+
+                    // 1c. Promise mode (> 25 MiB regular file) must NOT expose CF_HDROP
+                    var promiseOffer = offer with { Mode = "promise" };
+                    var promiseDataObj = new VirtualFileDataObject(
+                        promiseOffer,
+                        (_, _) => Task.FromResult<Stream>(new MemoryStream(sampleBytes, writable: false)),
+                        (_, _) => Task.FromResult(stagedSample),
+                        CancellationToken.None);
+                    nint promisePtr = GetComInterfacePointer(promiseDataObj, IID_IDataObject);
+                    try
+                    {
+                        var promiseCom = (IOleDataObject)Com.GetOrCreateObjectForComInstance(promisePtr, CreateObjectFlags.None);
+                        var hdropFmt = new FORMATETC { cfFormat = (ushort)CF_HDROP, dwAspect = DVASPECT_CONTENT, lindex = -1, tymed = TYMED_HGLOBAL };
+                        if (promiseCom.QueryGetData(in hdropFmt) == S_OK)
+                            throw new InvalidOperationException("Promise mode unexpectedly exposed CF_HDROP.");
+                    }
+                    finally { Marshal.Release(promisePtr); }
+                }
+                finally
+                {
+                    try { File.Delete(stagedSample); } catch { }
+                }
 
                 // 2. Verify RegisterDragDrop + RevokeDragDrop on a real Win32 HWND with QI'd IDropTarget*
                 string cls = "BackThreadSelfCheck_" + Guid.NewGuid().ToString("N")[..8];

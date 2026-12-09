@@ -2,6 +2,17 @@
 
 All notable changes to BackThread are documented in this file.
 
+## [`0.5.2`] — Stage 1 Polish: Chromium/Electron `CF_HDROP` & `.fileURL` Drops, Finder Drag Cancel & Defer Cleanup
+
+- **Windows (`WindowsFileDragBackend`, `MeshCoordinator`)**:
+  - Exposed `CF_HDROP` alongside `CFSTR_FILEDESCRIPTORW` / `CFSTR_FILECONTENTS` for speculative (`<= 25 MiB`) cross-OS drags so Chrome, Discord, and Electron targets accept drops natively while keeping async `IStream` for Explorer and `> 25 MiB` promise files.
+  - Added 30-minute stale staging pruning at startup and 5-minute delayed staging cleanup after virtual drop completion.
+  - Extended `VerifyComInteropSelfCheck` to verify speculative `CF_HDROP` + promise `DV_E_FORMATETC` isolation.
+- **macOS (`BTMacKvmBackend`, `BTMacFileDragBackend`, `BackThreadMacApp`, `BackThreadMacTests`)**:
+  - Added `BTHybridFilePromiseProvider` advertising `.fileURL` alongside `NSFilePromiseProvider` for staged speculative files, multi-Space `hostWindow.collectionBehavior`, and tagged LMB fallback before `beginDraggingSession`.
+  - Added `postTaggedEscape()` in `enterRemoteCapture(swapCtrlCmd:cancelLocalDrag:)` when crossing the screen edge during a macOS Finder drag.
+  - Deferred `filedrag-staging` directory cleanup by 5 minutes after drop completion and added `testHybridFilePromiseProviderFileUrlAdvertisement`.
+
 ## [`0.5.1`] — Stage 1 Hardening: Win32 COM/KVM, Peer→Master Bulk TLS Auth & macOS Promise Fixes
 
 - **Windows Win32 OLE COM & KVM (`WindowsFileDragBackend`, `WindowsKvmBackend`)**:

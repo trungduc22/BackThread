@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import XCTest
 @testable import BackThreadMacCore
@@ -327,5 +328,19 @@ final class BackThreadMacTests: XCTestCase {
             isDirectory: false,
             destinationURL: badURL
         ))
+    }
+
+    func testHybridFilePromiseProviderFileUrlAdvertisement() {
+        let pb = NSPasteboard.withUniqueName()
+        let stagedURL = URL(fileURLWithPath: "/tmp/backthread-staged-sample.png")
+        let stagedProvider = BTHybridFilePromiseProvider(fileType: "public.png", delegate: nil) { stagedURL }
+        let stagedTypes = stagedProvider.writableTypes(for: pb)
+        XCTAssertTrue(stagedTypes.contains(.fileURL))
+        XCTAssertEqual(stagedProvider.pasteboardPropertyList(forType: .fileURL) as? String, stagedURL.absoluteString)
+
+        let unstagedProvider = BTHybridFilePromiseProvider(fileType: "public.png", delegate: nil) { nil }
+        let unstagedTypes = unstagedProvider.writableTypes(for: pb)
+        XCTAssertFalse(unstagedTypes.contains(.fileURL))
+        XCTAssertNil(unstagedProvider.pasteboardPropertyList(forType: .fileURL))
     }
 }

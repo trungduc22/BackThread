@@ -129,8 +129,24 @@ public final class BTMacKvmBackend: @unchecked Sendable {
         tapThread = nil
     }
 
+    public static func postTaggedEscape() {
+        for isDown in [true, false] {
+            if let ev = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: isDown) {
+                ev.setIntegerValueField(.eventSourceUserData, value: Self.injectTag)
+                ev.post(tap: .cghidEventTap)
+            }
+        }
+    }
+
+    public static func postTaggedLeftMouseDown(at cgPoint: CGPoint) {
+        if let ev = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: cgPoint, mouseButton: .left) {
+            ev.setIntegerValueField(.eventSourceUserData, value: Self.injectTag)
+            ev.post(tap: .cghidEventTap)
+        }
+    }
+
     @discardableResult
-    public func enterRemoteCapture(swapCtrlCmd: Bool) -> Bool {
+    public func enterRemoteCapture(swapCtrlCmd: Bool, cancelLocalDrag: Bool = false) -> Bool {
         let leftHeld = Self.isLeftMouseButtonPressed()
         lock.lock()
         capturingForRemote = true
@@ -139,6 +155,11 @@ public final class BTMacKvmBackend: @unchecked Sendable {
         dwell.reset()
         failsafe.reset()
         lock.unlock()
+
+        if cancelLocalDrag && leftHeld {
+            // Abort Finder's local drag modal cleanly before parking cursor across edge (Copy semantics).
+            Self.postTaggedEscape()
+        }
 
         CGAssociateMouseAndMouseCursorPosition(boolean_t(0))
         CGDisplayHideCursor(CGMainDisplayID())

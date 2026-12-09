@@ -2,6 +2,37 @@ import AppKit
 import Foundation
 import UniformTypeIdentifiers
 
+/// Hybrid `NSFilePromiseProvider` subclass that also exposes `.fileURL` when a small (`<= 25 MiB`)
+/// speculative file is already staged locally on disk so Chrome, Discord, and VS Code accept the drop
+/// natively while Finder continues using `NSFilePromiseProvider`.
+public final class BTHybridFilePromiseProvider: NSFilePromiseProvider, @unchecked Sendable {
+    private let stagedURLProvider: @Sendable () -> URL?
+
+    public init(
+        fileType: String,
+        delegate: (any NSFilePromiseProviderDelegate)?,
+        stagedURLProvider: @escaping @Sendable () -> URL?
+    ) {
+        self.stagedURLProvider = stagedURLProvider
+        super.init(fileType: fileType, delegate: delegate)
+    }
+
+    public override func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] {
+        var types = super.writableTypes(for: pasteboard)
+        if stagedURLProvider() != nil, !types.contains(.fileURL) {
+            types.append(.fileURL)
+        }
+        return types
+    }
+
+    public override func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
+        if type == .fileURL, let url = stagedURLProvider() {
+            return url.absoluteString
+        }
+        return super.pasteboardPropertyList(forType: type)
+    }
+}
+
 /// Native macOS Cross-OS Seamless File Drag backend:
 /// 1. 2px invisible borderless screen-edge drag catchers (`NSDraggingDestination`) — zero Finder injection, always Copy semantics.
 /// 2. True native macOS drop source (`NSFilePromiseProvider` + `beginDraggingSession`) so Finder, Desktop, Chrome, Discord,
@@ -64,6 +95,7 @@ public final class BTMacFileDragBackend: NSObject {
     /// so Finder, Desktop, Chrome, Discord, and VS Code natively highlight and accept the drop.
     public func startNativeFilePromiseDrag(
         offer: BTBulkDragOfferManifest,
+        resolveStagedURL: (@Sendable (Int) -> URL?)? = nil,
         materializeItem: @escaping @Sendable (Int, URL) throws -> Void,
         onCompleted: @escaping @Sendable (Bool) -> Void
     ) {
@@ -75,10 +107,17 @@ public final class BTMacFileDragBackend: NSObject {
         hostWindow.backgroundColor = .clear
         hostWindow.alphaValue = 0.01
         hostWindow.hasShadow = false
+        hostWindow.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
 
         let hostView = NSView(frame: NSRect(x: 0, y: 0, width: 32, height: 32))
         hostWindow.contentView = hostView
         hostWindow.orderFrontRegardless()
+
+        if !BTMacKvmBackend.isLeftMouseButtonPressed() {
+            let mainHeight = NSScreen.screens.first?.frame.height ?? NSScreen.main?.frame.height ?? 1080
+            let cgPoint = CGPoint(x: mouseLoc.x, y: max(0, mainHeight - mouseLoc.y))
+            BTMacKvmBackend.postTaggedLeftMouseDown(at: cgPoint)
+        }
 
         let sessionId = UUID()
         let session = BTFilePromiseSession(offer: offer, materializeItem: materializeItem) { [weak self] ok in
@@ -101,7 +140,10 @@ public final class BTMacFileDragBackend: NSObject {
                 let ext = URL(fileURLWithPath: item.name).pathExtension
                 utType = (!ext.isEmpty ? UTType(filenameExtension: ext) : nil) ?? .data
             }
-            let provider = NSFilePromiseProvider(fileType: utType.identifier, delegate: session)
+            let itemIdx = item.index
+            let provider = BTHybridFilePromiseProvider(fileType: utType.identifier, delegate: session) {
+                resolveStagedURL?(itemIdx)
+            }
             provider.userInfo = item.index
             let dragItem = NSDraggingItem(pasteboardWriter: provider)
             let icon = NSWorkspace.shared.icon(for: utType)

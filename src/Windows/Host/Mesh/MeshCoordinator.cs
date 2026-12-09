@@ -153,6 +153,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
             }
         }
 
+        PruneStaleStagingDirs(stagingRoot, TimeSpan.FromMinutes(30));
         RefreshLocalLayoutNode();
 
         if (enableOsHooks)
@@ -219,6 +220,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
             SaveConfig();
         }
 
+        PruneStaleStagingDirs(stagingRoot, TimeSpan.FromMinutes(30));
         RefreshLocalLayoutNode();
         if (role == MeshRole.Peer)
         {
@@ -251,6 +253,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
             SaveConfig();
         }
 
+        PruneStaleStagingDirs(stagingRoot, TimeSpan.FromMinutes(30));
         RefreshLocalLayoutNode();
         if (enableOsHooks && OperatingSystem.IsWindows())
         {
@@ -313,6 +316,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
             SaveConfig();
         }
 
+        PruneStaleStagingDirs(stagingRoot, TimeSpan.FromMinutes(30));
         RefreshLocalLayoutNode();
         StartPeerClientLoop();
         Log?.Invoke($"Paired with Mesh Master '{profile.PcName}' ({profile.PcId}) over pinned TLS");
@@ -826,8 +830,42 @@ public sealed class MeshCoordinator : IAsyncDisposable
             {
                 if (transfers.TryGetValue(state.Offer.TransferId, out var snap))
                     transfers[state.Offer.TransferId] = snap with { State = outcome == "dropped" ? "completed" : outcome };
+                ScheduleStagingCleanup(state.StagingDir, TimeSpan.FromMinutes(5));
             },
             state.Cts.Token);
+    }
+
+    private static void PruneStaleStagingDirs(string root, TimeSpan maxAge)
+    {
+        try
+        {
+            if (!Directory.Exists(root)) return;
+            DateTime cutoff = DateTime.UtcNow - maxAge;
+            foreach (string dir in Directory.GetDirectories(root))
+            {
+                try
+                {
+                    if (Directory.GetCreationTimeUtc(dir) < cutoff)
+                        Directory.Delete(dir, recursive: true);
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
+    private static void ScheduleStagingCleanup(string dir, TimeSpan delay)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delay).ConfigureAwait(false);
+                if (Directory.Exists(dir))
+                    Directory.Delete(dir, recursive: true);
+            }
+            catch { }
+        });
     }
 
     private async Task<string> PullIncomingItemAsync(IncomingTransferState state, int itemIndex, CancellationToken ct)

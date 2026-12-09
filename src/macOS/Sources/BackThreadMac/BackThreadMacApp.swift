@@ -170,6 +170,7 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
     private let bulkKeyRing = BTBulkKeyRing()
     private let speculativeStageCache = BTSpeculativeStageCache()
     private var pendingIncomingDrag: (transferId: String, launch: () -> Void)?
+    private var lastLocalEdgeDragUptime: TimeInterval = 0
 
     private let pairingManager = BTPairingManager()
     private var identity: BTHostIdentity?
@@ -184,6 +185,7 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
     func boot() {
         accessibilityGranted = BTNotificationBridge.isAccessibilityGranted
         loadSavedMasters()
+        pruneStaleStagingDirs(maxAgeSeconds: 1800)
         do {
             let id = try BTLanIdentityStore.loadOrCreateIdentity()
             identity = id
@@ -435,7 +437,8 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
         guard isKvmEnabled, let entry = meshPeerDirectory[decision.targetNodeId.lowercased()], entry.info.supportsKvm else { return }
         activeKvmTargetNodeId = decision.targetNodeId
         let swap = swapCtrlCmdForWindows && entry.info.deviceKind == "windows"
-        let leftHeld = kvmBackend?.enterRemoteCapture(swapCtrlCmd: swap) ?? false
+        let cancelLocalDrag = (ProcessInfo.processInfo.systemUptime - lastLocalEdgeDragUptime) < 3.0
+        let leftHeld = kvmBackend?.enterRemoteCapture(swapCtrlCmd: swap, cancelLocalDrag: cancelLocalDrag) ?? false
 
         let nowUs = UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000)
         let enterPayload = BTInputPayload(
@@ -493,6 +496,7 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
     private func handleLocalEdgeFilesDragged(edge: BTScreenEdge, urls: [URL], point: CGPoint) {
         guard isFileDragEnabled, let id = identity, let bulk = bulkServer, !urls.isEmpty else { return }
         let metrics = BTMacKvmBackend.currentScreenMetrics()
+        lastLocalEdgeDragUptime = ProcessInfo.processInfo.systemUptime
         let localY = max(0, metrics.height - Int(point.y))
         guard let decision = meshLayout.resolveEdgeCrossing(
             sourceNodeId: id.pcId, edge: edge, localX: Int(point.x), localY: localY,
@@ -600,6 +604,9 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             guard let self else { return }
             self.fileDragBackend.startNativeFilePromiseDrag(
                 offer: offer,
+                resolveStagedURL: offer.mode == "speculative"
+                    ? { idx in stageCache.waitForCachedURL(transferId: offer.transferId, itemIndex: idx, timeoutSeconds: 0.15) }
+                    : nil,
                 materializeItem: { [weak self] idx, destURL in
                     guard idx >= 0, idx < offer.items.count else {
                         throw BTBulkError.malformedStream("invalid item index")
@@ -622,7 +629,9 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
                 },
                 onCompleted: { [weak self] ok in
                     stageCache.remove(transferId: offer.transferId)
-                    try? FileManager.default.removeItem(at: stageRoot)
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 300) {
+                        try? FileManager.default.removeItem(at: stageRoot)
+                    }
                     Task { @MainActor [weak self] in
                         self?.updateTransferState(offer.transferId, state: ok ? "completed" : "cancelled", sha256: nil)
                     }
@@ -636,6 +645,24 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             launchNativeDrag()
         } else {
             pendingIncomingDrag = (offer.transferId, launchNativeDrag)
+        }
+    }
+
+    private func pruneStaleStagingDirs(maxAgeSeconds: TimeInterval) {
+        let stagingBase = BTLanIdentityStore.defaultSupportDirectory()
+            .appendingPathComponent("filedrag-staging", isDirectory: true)
+        DispatchQueue.global(qos: .utility).async {
+            let fm = FileManager.default
+            guard let dirs = try? fm.contentsOfDirectory(at: stagingBase, includingPropertiesForKeys: [.creationDateKey], options: [.skipsHiddenFiles]) else {
+                return
+            }
+            let cutoff = Date().addingTimeInterval(-maxAgeSeconds)
+            for url in dirs {
+                let attrs = try? url.resourceValues(forKeys: [.creationDateKey])
+                if let created = attrs?.creationDate, created < cutoff {
+                    try? fm.removeItem(at: url)
+                }
+            }
         }
     }
 
