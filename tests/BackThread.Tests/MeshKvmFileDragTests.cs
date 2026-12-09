@@ -79,7 +79,7 @@ internal static class MeshKvmFileDragTests
             }
             await Check.Throws<InvalidDataException>(() =>
             {
-                _ = new HostRuntime(new HostConfig { KeyFile = keyPath, Transport = "localhost", MaxPeerSessions = 9, EnableHttpApi = false, StreamAudio = false }, dataDirectory: Path.Combine(dir, "h9"));
+                using var invalid9 = new HostRuntime(new HostConfig { KeyFile = keyPath, Transport = "localhost", MaxPeerSessions = 9, EnableHttpApi = false, StreamAudio = false }, dataDirectory: Path.Combine(dir, "h9"));
                 return Task.CompletedTask;
             });
 
@@ -107,8 +107,8 @@ internal static class MeshKvmFileDragTests
 
             // Authenticate as desktop Peer Client over pinned TLS and exchange channel 8 binary input frame
             var (tcp, ssl) = await LanTlsServer.ConnectPinnedClientAsync("127.0.0.1", server.Port, server.Fingerprint, ct);
-            await using var _ = ssl;
-            using var __ = tcp;
+            await using var sslScope = ssl;
+            using var tcpScope = tcp;
             await LanTlsServer.AuthenticatePeerClientAsync(ssl, key, "peer-mac", "Hackintosh", "macos", ct);
 
             await using var accepted = await server.Sessions.ReadAsync(ct);

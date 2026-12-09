@@ -140,7 +140,7 @@ public enum BTBulkPathGuard {
 
     public static func resolveUnderRoot(rootDirectory: URL, relativePath: String) throws -> URL {
         let safeRel = try validateRelativePath(relativePath)
-        let rootStd = rootDirectory.standardizedFileURL
+        let rootStd = rootDirectory.resolvingSymlinksInPath().standardizedFileURL
         let combined = rootStd.appendingPathComponent(safeRel).standardizedFileURL
         let rootPrefix = rootStd.path.hasSuffix("/") ? rootStd.path : rootStd.path + "/"
         guard combined.path.hasPrefix(rootPrefix) else {
@@ -284,7 +284,7 @@ public enum BTBulkStreamProtocol {
     /// Streams an entire directory tree on the fly (zero temp zip on disk!) skipping symlinks.
     public static func streamDirectory(at rootURL: URL, writePacket: (Data) throws -> Void) throws -> String {
         let fm = FileManager.default
-        let stdRoot = rootURL.standardizedFileURL
+        let stdRoot = rootURL.resolvingSymlinksInPath().standardizedFileURL
         var overallSha = SHA256()
         var stack: [URL] = [stdRoot]
 
@@ -369,7 +369,8 @@ public enum BTBulkStreamProtocol {
         }
 
         while true {
-            let (kind, payload) = try readPacket()
+            let (kind, rawPayload) = try readPacket()
+            let payload = Data(rawPayload)
             if kind == kindDirEntry {
                 guard activeHandle == nil, payload.count >= 4 else { throw BTBulkError.malformedStream("dir entry") }
                 let len = Int(readU32LE(payload, offset: 0))
@@ -439,17 +440,19 @@ public enum BTBulkStreamProtocol {
     }
 
     private static func relativePath(from root: URL, to item: URL) throws -> String {
-        let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        let itemPath = item.standardizedFileURL.path
+        let rootResolved = root.resolvingSymlinksInPath().standardizedFileURL.path
+        let rootPath = rootResolved.hasSuffix("/") ? rootResolved : rootResolved + "/"
+        let itemPath = item.resolvingSymlinksInPath().standardizedFileURL.path
         guard itemPath.hasPrefix(rootPath) else { throw BTBulkError.invalidPath(itemPath) }
         return try BTBulkPathGuard.validateRelativePath(String(itemPath.dropFirst(rootPath.count)))
     }
 
     private static func readU32LE(_ data: Data, offset: Int) -> UInt32 {
-        UInt32(data[offset])
-            | (UInt32(data[offset + 1]) << 8)
-            | (UInt32(data[offset + 2]) << 16)
-            | (UInt32(data[offset + 3]) << 24)
+        let i = data.startIndex + offset
+        return UInt32(data[i])
+            | (UInt32(data[i + 1]) << 8)
+            | (UInt32(data[i + 2]) << 16)
+            | (UInt32(data[i + 3]) << 24)
     }
 }
 
