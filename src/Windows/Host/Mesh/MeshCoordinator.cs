@@ -1,0 +1,1064 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using BackThread.Transport;
+
+namespace BackThread.Host.Mesh;
+
+/// <summary>
+/// Coordinates Stage 1 Flexible Mesh Hub (Master &lt;-&gt; Peer role toggle, up to 8 peers),
+/// 2D Spatial KVM routing over <see cref="LogicalChannel.Input"/>, and QoS-isolated Cross-OS Seamless File Drag
+/// over <see cref="BulkTlsServer"/> / <see cref="BulkTlsClient"/>.
+/// </summary>
+public sealed class MeshCoordinator : IAsyncDisposable
+{
+    private sealed class ConnectedMeshPeer
+    {
+        public required string NodeId { get; init; }
+        public required string Name { get; set; }
+        public required string DeviceKind { get; set; }
+        public required string Role { get; set; }
+        public required Connection Connection { get; init; }
+        public required string RemoteAddress { get; init; }
+        public int BulkPort { get; set; }
+        public string? Fingerprint { get; set; }
+        public byte[] SessionKey { get; set; } = [];
+        public bool SupportsKvm { get; set; }
+        public bool SupportsFileDrag { get; set; }
+        public ScreenMetricsSnapshot Screen { get; set; } = new(1920, 1080);
+    }
+
+    private sealed class IncomingTransferState
+    {
+        public required BulkDragOfferManifest Offer { get; init; }
+        public required ConnectedMeshPeer SourcePeer { get; init; }
+        public required string StagingDir { get; init; }
+        public required CancellationTokenSource Cts { get; init; }
+        public ConcurrentDictionary<int, Task<string>> MaterializedItems { get; } = new();
+    }
+
+    private readonly string dataDirectory;
+    private readonly string configPath;
+    private readonly string mastersPath;
+    private readonly string stagingRoot;
+    private readonly byte[] localSessionKey;
+    private readonly int maxPeerSessions;
+    private readonly bool enableOsHooks;
+    private readonly Lock stateGate = new();
+    private readonly ConcurrentDictionary<string, ConnectedMeshPeer> meshPeers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, MeshActiveTransferSnapshot> transfers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, IncomingTransferState> incomingOffers = new(StringComparer.OrdinalIgnoreCase);
+
+    private MeshKvmConfig config;
+    private List<MeshMasterProfile> savedMasters;
+    private string localNodeId;
+    private string localName;
+    private string? localFingerprint;
+    private BulkTlsServer? bulkServer;
+    private MdnsBrowser? mdnsBrowser;
+    private WindowsKvmBackend? kvmBackend;
+    private WindowsFileDragBackend? fileDragBackend;
+    private Timer? kvmHeartbeatTimer;
+
+    private CancellationTokenSource? peerClientCts;
+    private Task? peerClientTask;
+    private string peerClientState = "idle";
+    private string? peerClientError;
+    private string? connectedMasterPcId;
+    private string? connectedMasterName;
+
+    private string? activeKvmTargetNodeId;
+    private bool disposed;
+
+    public MeshLayoutEngine Layout { get; } = new();
+    public int BulkPort => bulkServer?.Port ?? 0;
+    public MeshRole CurrentRole => ParseRole(config.Role);
+    public string LocalNodeId => localNodeId;
+    public event Action<string>? Log;
+
+    public MeshCoordinator(
+        string dataDirectory,
+        byte[] localSessionKey,
+        int maxPeerSessions,
+        string? localNodeId = null,
+        string? localName = null,
+        bool enableOsHooks = true)
+    {
+        this.dataDirectory = Path.GetFullPath(dataDirectory);
+        Directory.CreateDirectory(this.dataDirectory);
+        this.configPath = Path.Combine(this.dataDirectory, "mesh-kvm.json");
+        this.mastersPath = Path.Combine(this.dataDirectory, "mesh-masters.json");
+        this.stagingRoot = Path.Combine(this.dataDirectory, "filedrag-staging");
+        this.localSessionKey = localSessionKey;
+        this.maxPeerSessions = Math.Clamp(maxPeerSessions, 1, 8);
+        this.enableOsHooks = enableOsHooks && OperatingSystem.IsWindows();
+        this.localName = string.IsNullOrWhiteSpace(localName) ? Environment.MachineName : localName.Trim();
+        this.localNodeId = string.IsNullOrWhiteSpace(localNodeId)
+            ? "win-" + this.localName.ToLowerInvariant()
+            : localNodeId;
+
+        config = LoadConfig(configPath);
+        savedMasters = LoadMasters(mastersPath);
+        if (config.SavedLayout is { Length: > 0 })
+            Layout.LoadSavedLayout(config.SavedLayout);
+
+        var metrics = OperatingSystem.IsWindows()
+            ? WindowsKvmBackend.ReadLocalScreenMetrics()
+            : new ScreenMetricsSnapshot(1920, 1080);
+
+        Layout.UpsertNode(new MeshNodeLayout(
+            NodeId: this.localNodeId,
+            Name: this.localName,
+            DeviceKind: "windows",
+            Role: config.Role,
+            Width: metrics.Width,
+            Height: metrics.Height,
+            Scale: metrics.Scale,
+            LayoutX: 0,
+            LayoutY: 0,
+            Online: true,
+            IsLocal: true,
+            SupportsKvm: config.KvmEnabled,
+            SupportsFileDrag: config.FileDragEnabled,
+            BulkPort: 0), preserveSavedPosition: true);
+    }
+
+    public void Start(X509Certificate2? serverCertificate, int controlPort, int? avoidBulkPort, IPAddress? bindAddress = null)
+    {
+        if (disposed) return;
+
+        if (serverCertificate is not null)
+        {
+            localFingerprint = LanCertificateStore.GetFingerprint(serverCertificate);
+            localNodeId = LanCertificateStore.GetPcId(localFingerprint);
+            try
+            {
+                int preferredBulk = controlPort > 0 ? controlPort + 1 : 0;
+                bulkServer = new BulkTlsServer(serverCertificate, localSessionKey, preferredBulk, bindAddress, avoidBulkPort);
+                bulkServer.Log += msg => Log?.Invoke(msg);
+                bulkServer.Start();
+            }
+            catch (Exception ex)
+            {
+                Log?.Invoke("Bulk TLS server unavailable: " + ex.Message);
+            }
+        }
+
+        RefreshLocalLayoutNode();
+
+        if (enableOsHooks)
+        {
+            StartOsBackends();
+            mdnsBrowser = new MdnsBrowser();
+            mdnsBrowser.Start();
+        }
+
+        if (CurrentRole == MeshRole.Peer)
+            StartPeerClientLoop();
+    }
+
+    public ScreenMetricsSnapshot GetLocalScreenMetrics()
+        => OperatingSystem.IsWindows()
+            ? WindowsKvmBackend.ReadLocalScreenMetrics()
+            : new ScreenMetricsSnapshot(1920, 1080);
+
+    public MeshStatusSnapshot GetStatusSnapshot()
+    {
+        lock (stateGate)
+        {
+            var masters = savedMasters.Select(m => new MeshMasterSummary(
+                m.PcId,
+                m.PcName,
+                LanCertificateStore.GetHumanCheckCode(m.Fingerprint),
+                m.Port,
+                m.Hosts,
+                string.Equals(m.PcId, config.ActiveMasterPcId, StringComparison.OrdinalIgnoreCase))).ToArray();
+
+            return new MeshStatusSnapshot(
+                Role: config.Role,
+                LocalNodeId: localNodeId,
+                LocalName: localName,
+                LocalDeviceKind: "windows",
+                BulkPort: BulkPort,
+                MaxPeerSessions: maxPeerSessions,
+                KvmEnabled: config.KvmEnabled,
+                FileDragEnabled: config.FileDragEnabled,
+                EdgeDwellMs: config.EdgeDwellMs,
+                CornerDeadZonePx: config.CornerDeadZonePx,
+                SwapCtrlCmdForMac: config.SwapCtrlCmdForMac,
+                ActiveKvmTargetNodeId: activeKvmTargetNodeId,
+                IsBeingControlledRemotely: OperatingSystem.IsWindows() && (kvmBackend?.IsBeingControlledRemotely ?? false),
+                ConnectedMasterPcId: connectedMasterPcId,
+                ConnectedMasterName: connectedMasterName,
+                PeerClientState: peerClientState,
+                PeerClientError: peerClientError,
+                Nodes: Layout.Snapshot(),
+                DiscoveredMasters: mdnsBrowser?.Snapshot() ?? [],
+                SavedMasters: masters,
+                Transfers: transfers.Values.TakeLast(16).ToArray());
+        }
+    }
+
+    public MeshStatusSnapshot SetRole(MeshRoleSetRequest request)
+    {
+        var role = ParseRole(request.Role);
+        lock (stateGate)
+        {
+            config.Role = role.ToString();
+            if (!string.IsNullOrWhiteSpace(request.MasterPcId))
+                config.ActiveMasterPcId = request.MasterPcId.Trim();
+            SaveConfig();
+        }
+
+        RefreshLocalLayoutNode();
+        if (role == MeshRole.Peer)
+        {
+            StartPeerClientLoop();
+        }
+        else
+        {
+            StopPeerClientLoop();
+            lock (stateGate)
+            {
+                peerClientState = "idle";
+                peerClientError = null;
+                connectedMasterPcId = null;
+                connectedMasterName = null;
+            }
+        }
+        Log?.Invoke($"Mesh role switched to {role}");
+        return GetStatusSnapshot();
+    }
+
+    public MeshStatusSnapshot UpdateKvmSettings(MeshKvmSettingsRequest req)
+    {
+        lock (stateGate)
+        {
+            if (req.KvmEnabled is bool kvm) config.KvmEnabled = kvm;
+            if (req.FileDragEnabled is bool fd) config.FileDragEnabled = fd;
+            if (req.EdgeDwellMs is int dwell) config.EdgeDwellMs = Math.Clamp(dwell, 0, 1000);
+            if (req.CornerDeadZonePx is int dz) config.CornerDeadZonePx = Math.Clamp(dz, 0, 200);
+            if (req.SwapCtrlCmdForMac is bool swap) config.SwapCtrlCmdForMac = swap;
+            SaveConfig();
+        }
+
+        RefreshLocalLayoutNode();
+        if (enableOsHooks && OperatingSystem.IsWindows())
+        {
+            kvmBackend?.UpdateSettings(config.EdgeDwellMs, config.CornerDeadZonePx);
+            if (!config.KvmEnabled) ReleaseKvmControl();
+            SyncEdgeDragWindows();
+        }
+        return GetStatusSnapshot();
+    }
+
+    public async Task<MeshStatusSnapshot> UpdateLayoutAsync(MeshLayoutUpdateRequest request, CancellationToken ct)
+    {
+        Layout.ApplyPositions(request.Nodes);
+        lock (stateGate)
+        {
+            config.SavedLayout = Layout.Snapshot();
+            SaveConfig();
+        }
+        SyncEdgeDragWindows();
+        await BroadcastLayoutSyncAsync(ct);
+        return GetStatusSnapshot();
+    }
+
+    public async Task<MeshStatusSnapshot> PairWithMasterAsync(string pairingUri, CancellationToken ct)
+    {
+        if (!QrPairingService.TryParsePairingUri(pairingUri, out var parsed) || parsed is null)
+            throw new InvalidDataException("Invalid BackThread pairing URI (expected backthread://pair#v=1&...).");
+
+        Exception? lastErr = null;
+        MeshMasterClaimResult? claimed = null;
+        foreach (string host in parsed.Hosts)
+        {
+            try
+            {
+                claimed = await LanTlsServer.ClaimPairingAsync(
+                    host, parsed.Port, parsed.Fingerprint, parsed.OneTimeCode,
+                    localNodeId, localName, "windows", ct);
+                break;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                lastErr = ex;
+            }
+        }
+
+        if (claimed is null)
+            throw new IOException("Unable to claim pairing from Master: " + (lastErr?.Message ?? "no reachable host"), lastErr);
+
+        var profile = new MeshMasterProfile(
+            claimed.PcId, claimed.PcName, claimed.Fingerprint, claimed.SessionKeyHex,
+            claimed.Port, claimed.Hosts, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+        lock (stateGate)
+        {
+            savedMasters.RemoveAll(m => string.Equals(m.PcId, profile.PcId, StringComparison.OrdinalIgnoreCase));
+            savedMasters.Add(profile);
+            config.ActiveMasterPcId = profile.PcId;
+            config.Role = nameof(MeshRole.Peer);
+            SaveMasters();
+            SaveConfig();
+        }
+
+        RefreshLocalLayoutNode();
+        StartPeerClientLoop();
+        Log?.Invoke($"Paired with Mesh Master '{profile.PcName}' ({profile.PcId}) over pinned TLS");
+        return GetStatusSnapshot();
+    }
+
+    public void ReleaseKvmControl()
+    {
+        string? prevTarget;
+        lock (stateGate)
+        {
+            prevTarget = activeKvmTargetNodeId;
+            activeKvmTargetNodeId = null;
+        }
+
+        kvmHeartbeatTimer?.Dispose();
+        kvmHeartbeatTimer = null;
+
+        if (OperatingSystem.IsWindows())
+        {
+            kvmBackend?.ExitRemoteCapture(warpPoint: null);
+            kvmBackend?.ForceReleaseAllInjected();
+        }
+
+        if (prevTarget is not null && meshPeers.TryGetValue(prevTarget, out var peer))
+        {
+            byte[] payload = InputWire.Encode(new InputEvent(InputEventKind.ReleaseAll, 0, 0, InputModifiers.None, 0, 0, MonotonicUs()));
+            _ = SendInputFrameBestEffortAsync(peer.Connection, payload);
+        }
+    }
+
+    public void CancelTransfer(string transferId)
+    {
+        bulkServer?.CancelOffer(transferId);
+        if (incomingOffers.TryRemove(transferId, out var inc))
+        {
+            try { inc.Cts.Cancel(); } catch { }
+            try { inc.Cts.Dispose(); } catch { }
+        }
+        if (transfers.TryGetValue(transferId, out var snap))
+            transfers[transferId] = snap with { State = "cancelled" };
+
+        foreach (var peer in meshPeers.Values)
+        {
+            _ = SendControlBestEffortAsync(peer.Connection, "filedrag.cancel", WireJson.Object(("transferId", transferId)));
+        }
+    }
+
+    // ==================== Peer Registration (Master & Peer Client) ====================
+
+    public void RegisterPeerFromHello(
+        string nodeId,
+        string name,
+        string remoteAddress,
+        Connection connection,
+        JsonElement helloOrOkBody,
+        byte[]? sessionKeyOverride = null,
+        string? peerFingerprint = null)
+    {
+        var caps = new HashSet<string>(StringComparer.Ordinal);
+        if (helloOrOkBody.TryGetProperty("capabilities", out var capsEl) && capsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in capsEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s)
+                    caps.Add(s);
+            }
+        }
+
+        bool isMesh = caps.Contains("mesh-peer-v1") || caps.Contains("kvm-v1") || caps.Contains("file-drag-v1");
+        if (!isMesh) return;
+
+        string deviceKind = helloOrOkBody.TryGetProperty("deviceKind", out var dk) && !string.IsNullOrWhiteSpace(dk.GetString())
+            ? dk.GetString()!.Trim().ToLowerInvariant()
+            : "unknown";
+        string peerRole = helloOrOkBody.TryGetProperty("role", out var rl) && !string.IsNullOrWhiteSpace(rl.GetString())
+            ? rl.GetString()!.Trim()
+            : "Peer";
+        int peerBulkPort = helloOrOkBody.TryGetProperty("bulkPort", out var bp) && bp.TryGetInt32(out int portVal) ? portVal : 0;
+        string? fp = peerFingerprint ?? (helloOrOkBody.TryGetProperty("fingerprint", out var fpEl) ? fpEl.GetString() : null);
+
+        var screen = ParseScreenMetrics(helloOrOkBody);
+        var peer = new ConnectedMeshPeer
+        {
+            NodeId = nodeId,
+            Name = name,
+            DeviceKind = deviceKind,
+            Role = peerRole,
+            Connection = connection,
+            RemoteAddress = remoteAddress,
+            BulkPort = peerBulkPort,
+            Fingerprint = fp,
+            SessionKey = sessionKeyOverride ?? localSessionKey,
+            SupportsKvm = caps.Contains("kvm-v1"),
+            SupportsFileDrag = caps.Contains("file-drag-v1"),
+            Screen = screen
+        };
+        meshPeers[nodeId] = peer;
+
+        Layout.UpsertNode(new MeshNodeLayout(
+            NodeId: nodeId,
+            Name: name,
+            DeviceKind: deviceKind,
+            Role: peerRole,
+            Width: screen.Width,
+            Height: screen.Height,
+            Scale: screen.Scale,
+            LayoutX: 0,
+            LayoutY: 0,
+            Online: true,
+            IsLocal: false,
+            SupportsKvm: peer.SupportsKvm,
+            SupportsFileDrag: peer.SupportsFileDrag,
+            BulkPort: peerBulkPort,
+            HostAddress: remoteAddress,
+            Fingerprint: fp), preserveSavedPosition: true);
+
+        SyncEdgeDragWindows();
+        Log?.Invoke($"Mesh node online: '{name}' ({deviceKind}, kvm={peer.SupportsKvm}, fileDrag={peer.SupportsFileDrag}, bulkPort={peerBulkPort})");
+        _ = BroadcastLayoutSyncAsync(CancellationToken.None);
+    }
+
+    public void UnregisterPeer(string nodeId)
+    {
+        if (meshPeers.TryRemove(nodeId, out _))
+        {
+            Layout.MarkOffline(nodeId);
+            bool wasControlling;
+            lock (stateGate)
+            {
+                wasControlling = string.Equals(activeKvmTargetNodeId, nodeId, StringComparison.OrdinalIgnoreCase);
+            }
+            if (wasControlling) ReleaseKvmControl();
+            if (OperatingSystem.IsWindows())
+                kvmBackend?.ForceReleaseAllInjected();
+            SyncEdgeDragWindows();
+            Log?.Invoke($"Mesh node offline: {nodeId}");
+        }
+    }
+
+    // ==================== Incoming Frame Handlers ====================
+
+    public void HandleIncomingInputFrame(string sourceNodeId, ReadOnlySpan<byte> payload)
+    {
+        if (!config.KvmEnabled) return;
+        try
+        {
+            var (ev, text) = InputWire.Decode(payload);
+            if (ev.Kind == InputEventKind.EdgeExit)
+            {
+                // Remote peer hit the return edge back toward us -> reclaim local cursor cleanly!
+                var localMetrics = GetLocalScreenMetrics();
+                ScreenEdge reentryEdge = MeshLayoutEngine.Opposite((ScreenEdge)ev.Flags);
+                int norm = ev.Dy != 0 ? ev.Dy : ev.Dx;
+                var warpPt = MeshLayoutEngine.MapEntryPoint(reentryEdge, norm, localMetrics.Width, localMetrics.Height);
+                lock (stateGate) activeKvmTargetNodeId = null;
+                kvmHeartbeatTimer?.Dispose();
+                kvmHeartbeatTimer = null;
+                if (OperatingSystem.IsWindows())
+                    kvmBackend?.ExitRemoteCapture(warpPt);
+                return;
+            }
+
+            if (OperatingSystem.IsWindows() && kvmBackend is not null)
+            {
+                if (ev.Kind == InputEventKind.EdgeEnter)
+                    kvmBackend.BeginRemoteTargetSession(sourceNodeId, (ScreenEdge)ev.Flags, ev.Dy != 0 ? ev.Dy : ev.Dx);
+                else
+                    kvmBackend.InjectInputEvent(in ev, text);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke("Ignored malformed KVM input frame: " + ex.Message);
+        }
+    }
+
+    public async ValueTask<bool> TryHandleMeshMessageAsync(string sourceNodeId, Frame frame, Message message, Connection replyConn, CancellationToken ct)
+    {
+        switch (message.Type)
+        {
+            case "mesh.layout.sync":
+                if (message.Body.TryGetProperty("nodes", out var nodesEl) && nodesEl.ValueKind == JsonValueKind.Array)
+                {
+                    var updates = new List<MeshNodePositionUpdate>();
+                    foreach (var el in nodesEl.EnumerateArray())
+                    {
+                        string? nid = el.TryGetProperty("nodeId", out var idEl) ? idEl.GetString() : null;
+                        int lx = el.TryGetProperty("layoutX", out var xEl) && xEl.TryGetInt32(out int xv) ? xv : 0;
+                        int ly = el.TryGetProperty("layoutY", out var yEl) && yEl.TryGetInt32(out int yv) ? yv : 0;
+                        if (!string.IsNullOrWhiteSpace(nid))
+                            updates.Add(new MeshNodePositionUpdate(nid, lx, ly));
+                    }
+                    Layout.ApplyPositions(updates);
+                    SyncEdgeDragWindows();
+                }
+                if (!string.IsNullOrEmpty(message.Id))
+                    await replyConn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(("synced", true)), replyTo: message.Id), ct);
+                return true;
+
+            case "kvm.release":
+                if (OperatingSystem.IsWindows())
+                    kvmBackend?.ForceReleaseAllInjected();
+                if (!string.IsNullOrEmpty(message.Id))
+                    await replyConn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(("released", true)), replyTo: message.Id), ct);
+                return true;
+
+            case "filedrag.offer":
+                if (config.FileDragEnabled)
+                    HandleIncomingFileDragOffer(sourceNodeId, message.Body);
+                if (!string.IsNullOrEmpty(message.Id))
+                    await replyConn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(("accepted", config.FileDragEnabled)), replyTo: message.Id), ct);
+                return true;
+
+            case "filedrag.cancel":
+            {
+                string? tid = message.Body.TryGetProperty("transferId", out var tEl) ? tEl.GetString() : null;
+                if (!string.IsNullOrWhiteSpace(tid))
+                    CancelTransfer(tid);
+                return true;
+            }
+
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Initiates a Smart Hybrid cross-OS file drag offer from local Windows paths to a neighboring peer.
+    /// Files &lt;= 25 MiB advertise <c>speculative</c>; files &gt; 25 MiB or directories advertise <c>promise</c>.
+    /// Source files are NEVER deleted or modified (strict Copy semantics).
+    /// </summary>
+    public async Task<BulkDragOfferManifest?> StartOutgoingFileDragAsync(
+        string targetNodeId,
+        IReadOnlyList<string> localPaths,
+        CancellationToken ct)
+    {
+        if (bulkServer is null || localFingerprint is null || localPaths.Count == 0)
+            return null;
+        if (!meshPeers.TryGetValue(targetNodeId, out var peer) || !peer.SupportsFileDrag)
+            return null;
+
+        string transferId = Guid.NewGuid().ToString("N");
+        string hostIp = LanNetworkDiscovery.GetReachableAddresses().FirstOrDefault() ?? "127.0.0.1";
+        var manifest = bulkServer.RegisterOffer(transferId, localNodeId, targetNodeId, hostIp, localFingerprint, localPaths);
+        if (manifest.Items.Length == 0)
+        {
+            bulkServer.CancelOffer(transferId);
+            return null;
+        }
+
+        string label = manifest.Items.Length == 1 ? manifest.Items[0].Name : $"{manifest.Items[0].Name} (+{manifest.Items.Length - 1})";
+        transfers[transferId] = new MeshActiveTransferSnapshot(
+            transferId, "outgoing", manifest.Mode, label, 0, manifest.TotalBytes,
+            manifest.Mode == "speculative" ? "prestreaming" : "promised");
+
+        await peer.Connection.SendAsync(LogicalChannel.Control, Message.Create("filedrag.offer", manifest), ct);
+        Log?.Invoke($"File drag offer ({manifest.Mode}, {manifest.Items.Length} item(s), {manifest.TotalBytes} B) -> {peer.Name}");
+        return manifest;
+    }
+
+    // ==================== Private Helpers ====================
+
+    private void StartOsBackends()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        kvmBackend = new WindowsKvmBackend(Layout, localNodeId);
+        kvmBackend.UpdateSettings(config.EdgeDwellMs, config.CornerDeadZonePx);
+        kvmBackend.Log += msg => Log?.Invoke(msg);
+        kvmBackend.EdgeCrossed += OnLocalEdgeCrossed;
+        kvmBackend.CapturedInput += OnLocalCapturedInput;
+        kvmBackend.FailsafeReleased += OnLocalFailsafeReleased;
+        kvmBackend.ReturnEdgeHit += OnRemoteTargetReturnEdgeHit;
+        kvmBackend.Start();
+
+        fileDragBackend = new WindowsFileDragBackend();
+        fileDragBackend.Log += msg => Log?.Invoke(msg);
+        fileDragBackend.EdgeFilesDragged += OnLocalEdgeFilesDragged;
+        SyncEdgeDragWindows();
+    }
+
+    private void SyncEdgeDragWindows()
+    {
+        if (!enableOsHooks || !OperatingSystem.IsWindows() || fileDragBackend is null) return;
+        if (!config.FileDragEnabled)
+        {
+            fileDragBackend.Stop();
+            return;
+        }
+        var edges = Layout.GetActiveNeighborEdges(localNodeId, requireFileDrag: true);
+        if (edges.Length == 0)
+            fileDragBackend.Stop();
+        else
+            fileDragBackend.Start(edges);
+    }
+
+    private void OnLocalEdgeCrossed(EdgeCrossingDecision decision)
+    {
+        if (!config.KvmEnabled || !meshPeers.TryGetValue(decision.TargetNodeId, out var peer) || !peer.SupportsKvm)
+            return;
+
+        bool swap = config.SwapCtrlCmdForMac && string.Equals(peer.DeviceKind, "macos", StringComparison.OrdinalIgnoreCase);
+        lock (stateGate) activeKvmTargetNodeId = peer.NodeId;
+
+        if (OperatingSystem.IsWindows())
+            kvmBackend?.EnterRemoteCapture(peer.NodeId, swap);
+
+        byte[] enterFrame = InputWire.Encode(new InputEvent(
+            InputEventKind.EdgeEnter,
+            Flags: (ushort)decision.EntryEdge,
+            HidUsage: 0,
+            Modifiers: InputModifiers.None,
+            Dx: decision.EntryEdge is ScreenEdge.Top or ScreenEdge.Bottom ? decision.NormalizedCoordinate : 0,
+            Dy: decision.EntryEdge is ScreenEdge.Left or ScreenEdge.Right ? decision.NormalizedCoordinate : 0,
+            EventTimeUs: MonotonicUs()));
+        _ = SendInputFrameBestEffortAsync(peer.Connection, enterFrame);
+
+        kvmHeartbeatTimer?.Dispose();
+        kvmHeartbeatTimer = new Timer(_ => SendKvmHeartbeat(peer.NodeId), null, 150, 150);
+        Log?.Invoke($"KVM control crossed {decision.ExitEdge} -> '{peer.Name}' ({peer.DeviceKind})");
+    }
+
+    private void OnLocalCapturedInput(InputEvent ev, string? text)
+    {
+        string? targetId;
+        lock (stateGate) targetId = activeKvmTargetNodeId;
+        if (targetId is null || !meshPeers.TryGetValue(targetId, out var peer))
+            return;
+
+        byte[] payload = InputWire.Encode(in ev, text);
+        _ = SendInputFrameBestEffortAsync(peer.Connection, payload);
+    }
+
+    private void OnLocalFailsafeReleased()
+    {
+        Log?.Invoke("KVM fail-safe hotkey triggered (Ctrl+Alt+Home or double Scroll Lock) — released local capture.");
+        ReleaseKvmControl();
+    }
+
+    private void OnRemoteTargetReturnEdgeHit(ScreenEdge edge, int normalizedCoord)
+    {
+        byte[] exitFrame = InputWire.Encode(new InputEvent(
+            InputEventKind.EdgeExit,
+            Flags: (ushort)edge,
+            Dx: edge is ScreenEdge.Top or ScreenEdge.Bottom ? normalizedCoord : 0,
+            Dy: edge is ScreenEdge.Left or ScreenEdge.Right ? normalizedCoord : 0,
+            EventTimeUs: MonotonicUs()));
+        foreach (var peer in meshPeers.Values)
+        {
+            if (peer.SupportsKvm)
+                _ = SendInputFrameBestEffortAsync(peer.Connection, exitFrame);
+        }
+    }
+
+    private void SendKvmHeartbeat(string targetNodeId)
+    {
+        string? active;
+        lock (stateGate) active = activeKvmTargetNodeId;
+        if (!string.Equals(active, targetNodeId, StringComparison.OrdinalIgnoreCase)) return;
+        if (!meshPeers.TryGetValue(targetNodeId, out var peer))
+        {
+            ReleaseKvmControl();
+            return;
+        }
+        byte[] hb = InputWire.Encode(new InputEvent(InputEventKind.Heartbeat, EventTimeUs: MonotonicUs()));
+        _ = SendInputFrameBestEffortAsync(peer.Connection, hb);
+    }
+
+    private void OnLocalEdgeFilesDragged(ScreenEdge edge, string[] paths, int cursorX, int cursorY)
+    {
+        var decision = Layout.ResolveEdgeCrossing(localNodeId, edge, cursorX, cursorY, cornerDeadZonePx: 0, requireFileDrag: true);
+        if (decision is null) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await StartOutgoingFileDragAsync(decision.TargetNodeId, paths, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                Log?.Invoke("Edge file drag offer failed: " + ex.Message);
+            }
+        });
+    }
+
+    private void HandleIncomingFileDragOffer(string sourceNodeId, JsonElement body)
+    {
+        var offer = WireJson.Read<BulkDragOfferManifest>(body);
+        if (offer is null || offer.Items.Length == 0 || !meshPeers.TryGetValue(sourceNodeId, out var peer))
+            return;
+
+        string stageDir = Path.Combine(stagingRoot, BulkPathGuard.SanitizeItemName(offer.TransferId));
+        Directory.CreateDirectory(stageDir);
+        var cts = new CancellationTokenSource();
+        var state = new IncomingTransferState { Offer = offer, SourcePeer = peer, StagingDir = stageDir, Cts = cts };
+        incomingOffers[offer.TransferId] = state;
+
+        string label = offer.Items.Length == 1 ? offer.Items[0].Name : $"{offer.Items[0].Name} (+{offer.Items.Length - 1})";
+        transfers[offer.TransferId] = new MeshActiveTransferSnapshot(
+            offer.TransferId, "incoming", offer.Mode, label, 0, offer.TotalBytes,
+            offer.Mode == "speculative" ? "prestreaming" : "promised");
+
+        // Smart Hybrid timing: <= 25 MiB regular files immediately pre-stream in background!
+        if (string.Equals(offer.Mode, "speculative", StringComparison.OrdinalIgnoreCase))
+        {
+            for (int i = 0; i < offer.Items.Length; i++)
+            {
+                int idx = i;
+                state.MaterializedItems[idx] = PullIncomingItemAsync(state, idx, cts.Token);
+            }
+        }
+
+        // Launch true native OS OLE DoDragDrop session so Explorer, Desktop, Chrome, Discord, VS Code accept the drop natively!
+        if (enableOsHooks && OperatingSystem.IsWindows() && fileDragBackend is not null)
+        {
+            fileDragBackend.StartNativeVirtualDropSession(
+                offer,
+                openItemStreamAsync: async (idx, token) =>
+                {
+                    string filePath = await state.MaterializedItems.GetOrAdd(idx, i => PullIncomingItemAsync(state, i, token));
+                    return new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
+                },
+                materializeDirectoryAsync: (idx, token) =>
+                    state.MaterializedItems.GetOrAdd(idx, i => PullIncomingItemAsync(state, i, token)),
+                onCompleted: outcome =>
+                {
+                    if (transfers.TryGetValue(offer.TransferId, out var snap))
+                        transfers[offer.TransferId] = snap with { State = outcome == "dropped" ? "completed" : outcome };
+                },
+                cts.Token);
+        }
+    }
+
+    private async Task<string> PullIncomingItemAsync(IncomingTransferState state, int itemIndex, CancellationToken ct)
+    {
+        var item = state.Offer.Items[itemIndex];
+        string safeName = BulkPathGuard.SanitizeItemName(item.Name);
+        string destPath = Path.Combine(state.StagingDir, safeName);
+        string host = !string.IsNullOrWhiteSpace(state.Offer.BulkHost) ? state.Offer.BulkHost : state.SourcePeer.RemoteAddress;
+        int port = state.Offer.BulkPort > 0 ? state.Offer.BulkPort : state.SourcePeer.BulkPort;
+        string fp = !string.IsNullOrWhiteSpace(state.Offer.Fingerprint) ? state.Offer.Fingerprint : (state.SourcePeer.Fingerprint ?? "");
+
+        if (transfers.TryGetValue(state.Offer.TransferId, out var cur))
+            transfers[state.Offer.TransferId] = cur with { State = "transferring" };
+
+        try
+        {
+            string sha = await BulkTlsClient.PullItemAsync(
+                host, port, fp, state.SourcePeer.SessionKey,
+                localNodeId, localName,
+                state.Offer.TransferId, itemIndex, item.IsDirectory, destPath,
+                bytes =>
+                {
+                    if (transfers.TryGetValue(state.Offer.TransferId, out var snap))
+                        transfers[state.Offer.TransferId] = snap with { BytesTransferred = bytes, State = "transferring" };
+                },
+                ct);
+
+            if (transfers.TryGetValue(state.Offer.TransferId, out var done))
+                transfers[state.Offer.TransferId] = done with { BytesTransferred = Math.Max(done.BytesTransferred, item.Size), State = "completed", Sha256Hex = sha };
+            return destPath;
+        }
+        catch (Exception ex)
+        {
+            if (transfers.TryGetValue(state.Offer.TransferId, out var fail))
+                transfers[state.Offer.TransferId] = fail with { State = ct.IsCancellationRequested ? "cancelled" : "failed", Error = ex.Message };
+            throw;
+        }
+    }
+
+    // ==================== Outbound Peer Client Loop ====================
+
+    private void StartPeerClientLoop()
+    {
+        StopPeerClientLoop();
+        peerClientCts = new CancellationTokenSource();
+        var token = peerClientCts.Token;
+        peerClientTask = Task.Run(() => RunPeerClientLoopAsync(token), CancellationToken.None);
+    }
+
+    private void StopPeerClientLoop()
+    {
+        var cts = peerClientCts;
+        peerClientCts = null;
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+    }
+
+    private async Task RunPeerClientLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            MeshMasterProfile? master;
+            lock (stateGate)
+            {
+                master = savedMasters.FirstOrDefault(m => string.Equals(m.PcId, config.ActiveMasterPcId, StringComparison.OrdinalIgnoreCase))
+                    ?? savedMasters.FirstOrDefault();
+            }
+
+            if (master is null)
+            {
+                lock (stateGate)
+                {
+                    peerClientState = "unpaired";
+                    peerClientError = "Pair with a Windows or macOS Master first.";
+                }
+                try { await Task.Delay(2000, ct); } catch { break; }
+                continue;
+            }
+
+            byte[] masterKey;
+            try { masterKey = Convert.FromHexString(master.SessionKeyHex); }
+            catch
+            {
+                lock (stateGate) { peerClientState = "error"; peerClientError = "Invalid saved Master session key"; }
+                try { await Task.Delay(5000, ct); } catch { break; }
+                continue;
+            }
+
+            // Build candidate hosts: discovered mDNS IP for this pcId first, then saved hosts.
+            var hosts = new List<string>();
+            var mdnsMatch = mdnsBrowser?.Snapshot().FirstOrDefault(h => string.Equals(h.PcId, master.PcId, StringComparison.OrdinalIgnoreCase));
+            if (mdnsMatch is not null) hosts.Add(mdnsMatch.HostAddress);
+            foreach (string h in master.Hosts)
+                if (!hosts.Contains(h, StringComparer.OrdinalIgnoreCase)) hosts.Add(h);
+
+            bool connectedOnce = false;
+            foreach (string host in hosts)
+            {
+                if (ct.IsCancellationRequested) break;
+                try
+                {
+                    lock (stateGate) { peerClientState = "connecting"; peerClientError = null; }
+                    var (tcp, ssl) = await LanTlsServer.ConnectPinnedClientAsync(host, master.Port, master.Fingerprint, ct);
+                    await using var _ = ssl;
+                    using var __ = tcp;
+                    await LanTlsServer.AuthenticatePeerClientAsync(ssl, masterKey, localNodeId, localName, "windows", ct);
+
+                    await using var conn = new Connection(ssl);
+                    connectedOnce = true;
+                    lock (stateGate)
+                    {
+                        peerClientState = "connected";
+                        connectedMasterPcId = master.PcId;
+                        connectedMasterName = master.PcName;
+                        peerClientError = null;
+                    }
+                    Log?.Invoke($"Peer Client connected to Master '{master.PcName}' ({host}:{master.Port})");
+
+                    try
+                    {
+                        await conn.RunAsync(async (frame, message, token) =>
+                        {
+                            if (frame.Channel == LogicalChannel.Input)
+                            {
+                                HandleIncomingInputFrame(master.PcId, frame.Payload);
+                                return;
+                            }
+                            if (message is null) return;
+
+                            if (message.Type == "hello")
+                            {
+                                var metrics = GetLocalScreenMetrics();
+                                RegisterPeerFromHello(master.PcId, master.PcName, host, conn, message.Body, masterKey, master.Fingerprint);
+                                await conn.SendAsync(LogicalChannel.Control, Message.Create("ok", WireJson.Object(
+                                    ("agent", "BackThread.WindowsPeer"),
+                                    ("deviceId", localNodeId),
+                                    ("deviceName", localName),
+                                    ("deviceKind", "windows"),
+                                    ("role", "Peer"),
+                                    ("bulkPort", BulkPort),
+                                    ("fingerprint", localFingerprint),
+                                    ("screenMetrics", metrics),
+                                    ("capabilities", new[] { "mesh-peer-v1", "kvm-v1", "file-drag-v1" })), replyTo: message.Id), token);
+                                return;
+                            }
+
+                            if (await TryHandleMeshMessageAsync(master.PcId, frame, message, conn, token))
+                                return;
+
+                            if (!string.IsNullOrEmpty(message.Id))
+                                await conn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(), replyTo: message.Id), token);
+                        }, ct);
+                    }
+                    finally
+                    {
+                        UnregisterPeer(master.PcId);
+                        lock (stateGate)
+                        {
+                            connectedMasterPcId = null;
+                            connectedMasterName = null;
+                            peerClientState = "reconnecting";
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    lock (stateGate)
+                    {
+                        peerClientState = "reconnecting";
+                        peerClientError = ex.Message;
+                    }
+                }
+            }
+
+            try { await Task.Delay(connectedOnce ? 1000 : 3000, ct); } catch { break; }
+        }
+    }
+
+    private async Task BroadcastLayoutSyncAsync(CancellationToken ct)
+    {
+        var nodes = Layout.Snapshot().Select(n => WireJson.Object(
+            ("nodeId", n.NodeId), ("layoutX", n.LayoutX), ("layoutY", n.LayoutY))).ToArray();
+        var body = WireJson.Object(("nodes", nodes));
+        foreach (var peer in meshPeers.Values)
+        {
+            try
+            {
+                await peer.Connection.SendAsync(LogicalChannel.Control, Message.Create("mesh.layout.sync", body), ct);
+            }
+            catch { }
+        }
+    }
+
+    private void RefreshLocalLayoutNode()
+    {
+        var metrics = GetLocalScreenMetrics();
+        Layout.UpsertNode(new MeshNodeLayout(
+            NodeId: localNodeId,
+            Name: localName,
+            DeviceKind: "windows",
+            Role: config.Role,
+            Width: metrics.Width,
+            Height: metrics.Height,
+            Scale: metrics.Scale,
+            LayoutX: 0,
+            LayoutY: 0,
+            Online: true,
+            IsLocal: true,
+            SupportsKvm: config.KvmEnabled,
+            SupportsFileDrag: config.FileDragEnabled,
+            BulkPort: BulkPort,
+            Fingerprint: localFingerprint), preserveSavedPosition: true);
+    }
+
+    private static ScreenMetricsSnapshot ParseScreenMetrics(JsonElement body)
+    {
+        if (body.TryGetProperty("screenMetrics", out var sm) && sm.ValueKind == JsonValueKind.Object)
+        {
+            int w = sm.TryGetProperty("width", out var wEl) && wEl.TryGetInt32(out int wv) && wv > 0 ? wv : 1920;
+            int h = sm.TryGetProperty("height", out var hEl) && hEl.TryGetInt32(out int hv) && hv > 0 ? hv : 1080;
+            double s = sm.TryGetProperty("scale", out var sEl) && sEl.TryGetDouble(out double sv) && sv > 0 ? sv : 1.0;
+            int ox = sm.TryGetProperty("originX", out var oxEl) && oxEl.TryGetInt32(out int oxv) ? oxv : 0;
+            int oy = sm.TryGetProperty("originY", out var oyEl) && oyEl.TryGetInt32(out int oyv) ? oyv : 0;
+            return new ScreenMetricsSnapshot(w, h, s, ox, oy);
+        }
+        return new ScreenMetricsSnapshot(1920, 1080, 1.0, 0, 0);
+    }
+
+    private static MeshRole ParseRole(string? role)
+        => string.Equals(role?.Trim(), "Peer", StringComparison.OrdinalIgnoreCase) ? MeshRole.Peer : MeshRole.Master;
+
+    private static ulong MonotonicUs()
+        => (ulong)(Stopwatch.GetTimestamp() * 1_000_000L / Stopwatch.Frequency);
+
+    private static async Task SendInputFrameBestEffortAsync(Connection conn, byte[] payload)
+    {
+        try { await conn.SendFrameAsync(LogicalChannel.Input, payload, MonotonicUs(), CancellationToken.None); }
+        catch { }
+    }
+
+    private static async Task SendControlBestEffortAsync(Connection conn, string type, object body)
+    {
+        try { await conn.SendAsync(LogicalChannel.Control, Message.Create(type, body), CancellationToken.None); }
+        catch { }
+    }
+
+    private static MeshKvmConfig LoadConfig(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                return WireJson.Read<MeshKvmConfig>(File.ReadAllText(path)) ?? new MeshKvmConfig();
+        }
+        catch { }
+        return new MeshKvmConfig();
+    }
+
+    private void SaveConfig()
+    {
+        try
+        {
+            string tmp = configPath + ".tmp";
+            File.WriteAllText(tmp, WireJson.String(config));
+            File.Move(tmp, configPath, overwrite: true);
+        }
+        catch { }
+    }
+
+    private static List<MeshMasterProfile> LoadMasters(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                return [.. (WireJson.Read<MeshMasterProfile[]>(File.ReadAllText(path)) ?? [])];
+        }
+        catch { }
+        return [];
+    }
+
+    private void SaveMasters()
+    {
+        try
+        {
+            string tmp = mastersPath + ".tmp";
+            File.WriteAllText(tmp, WireJson.String(savedMasters.ToArray()));
+            LanCertificateStore.RestrictToOwner(tmp);
+            File.Move(tmp, mastersPath, overwrite: true);
+            LanCertificateStore.RestrictToOwner(mastersPath);
+        }
+        catch { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (disposed) return;
+        disposed = true;
+        ReleaseKvmControl();
+        StopPeerClientLoop();
+        if (peerClientTask is not null)
+        {
+            try { await peerClientTask; } catch { }
+        }
+        foreach (var inc in incomingOffers.Values)
+        {
+            try { inc.Cts.Cancel(); inc.Cts.Dispose(); } catch { }
+        }
+        incomingOffers.Clear();
+
+        if (OperatingSystem.IsWindows())
+        {
+            kvmBackend?.Dispose();
+            fileDragBackend?.Dispose();
+        }
+        if (mdnsBrowser is not null) await mdnsBrowser.DisposeAsync();
+        if (bulkServer is not null) await bulkServer.DisposeAsync();
+    }
+}

@@ -2,6 +2,19 @@ import Foundation
 import Network
 import Security
 
+public struct BTMeshPeerInfo: Sendable {
+    public let peerId: String
+    public let deviceId: String
+    public let deviceName: String
+    public let deviceKind: String
+    public let remoteAddress: String
+    public let bulkPort: Int
+    public let fingerprint: String?
+    public let supportsKvm: Bool
+    public let supportsFileDrag: Bool
+    public let screenMetrics: BTScreenMetrics
+}
+
 public protocol BTHostServerDelegate: AnyObject, Sendable {
     func hostDidConnectPeer(deviceId: String, deviceName: String)
     func hostDidDisconnectPeer()
@@ -10,37 +23,62 @@ public protocol BTHostServerDelegate: AnyObject, Sendable {
     func hostDidReceiveReturnToMac(_ body: [String: Any])
     func hostDidReceiveFocusPolicy(_ policy: String)
     func hostDidLog(_ line: String)
+
+    // Stage 1 Mesh / KVM / FileDrag callbacks (optional via default extension)
+    func hostDidConnectMeshPeer(_ peer: BTMeshPeerInfo)
+    func hostDidDisconnectMeshPeer(peerId: String)
+    func hostDidReceiveInputFrame(peerId: String, payload: Data)
+    func hostDidReceiveMeshMessage(peerId: String, type: String, body: [String: Any], replyId: String?)
+}
+
+public extension BTHostServerDelegate {
+    func hostDidConnectMeshPeer(_ peer: BTMeshPeerInfo) {}
+    func hostDidDisconnectMeshPeer(peerId: String) {}
+    func hostDidReceiveInputFrame(peerId: String, payload: Data) {}
+    func hostDidReceiveMeshMessage(peerId: String, type: String, body: [String: Any], replyId: String?) {}
 }
 
 public final class BTTlsHostServer: @unchecked Sendable {
     public let identity: BTHostIdentity
     public let pairingManager: BTPairingManager
     public let port: UInt16
+    public let maxPeerSessions: Int
+    public var bulkPort: UInt16 = 0
+    public var localScreenMetricsProvider: (@Sendable () -> BTScreenMetrics)?
     public weak var delegate: BTHostServerDelegate?
 
     private let queue = DispatchQueue(label: "app.backthread.mac.tls", qos: .userInteractive)
     private let stateLock = NSLock()
     private var listener: NWListener?
-    private var activePeer: PeerSession?
+    private var peers: [String: PeerSession] = [:]
+    private var primaryAudioPeerId: String?
     private var generationCounter: UInt64 = 1
 
-    public init(identity: BTHostIdentity, pairingManager: BTPairingManager, port: UInt16 = 23453) {
+    public init(identity: BTHostIdentity, pairingManager: BTPairingManager, port: UInt16 = 23453, maxPeerSessions: Int = 8) {
         self.identity = identity
         self.pairingManager = pairingManager
         self.port = port
+        self.maxPeerSessions = min(8, max(1, maxPeerSessions))
     }
 
     public var isPeerConnected: Bool {
         stateLock.lock()
-        let connected = activePeer?.isReady ?? false
+        let connected = peers.values.contains(where: { $0.isReady })
         stateLock.unlock()
         return connected
+    }
+
+    public var connectedPeerCount: Int {
+        stateLock.lock()
+        let c = peers.values.filter { $0.isReady }.count
+        stateLock.unlock()
+        return c
     }
 
     public var currentPeerIds: (pcId: String, peerId: String, generation: UInt64)? {
         stateLock.lock()
         defer { stateLock.unlock() }
-        guard let p = activePeer, p.isReady else { return nil }
+        guard let p = resolvePrimaryAudioPeerLocked(), p.isReady else { return nil }
         return (identity.pcId, p.peerId, p.generation)
     }
 
@@ -74,13 +112,15 @@ public final class BTTlsHostServer: @unchecked Sendable {
         let newListener = try NWListener(using: params, on: nwPort)
         var txt = NWTXTRecord()
         txt["pc"] = identity.pcId
+        txt["fp"] = String(identity.fingerprintHex.prefix(16))
+        txt["port"] = "\(port)"
         newListener.service = NWListener.Service(name: identity.pcName, type: "_backthread._tcp", domain: "local.", txtRecord: txt)
 
         newListener.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {
             case .ready:
-                self.delegate?.hostDidLog("Bonjour _backthread._tcp + TLS active on :\(self.port) (\(self.identity.checkCode))")
+                self.delegate?.hostDidLog("Bonjour _backthread._tcp + TLS active on :\(self.port) (max \(self.maxPeerSessions) peers, \(self.identity.checkCode))")
             case .failed(let err):
                 self.delegate?.hostDidLog("TLS listener failed: \(err.localizedDescription)")
             default:
@@ -103,25 +143,51 @@ public final class BTTlsHostServer: @unchecked Sendable {
         stateLock.lock()
         let l = listener
         listener = nil
-        let p = activePeer
-        activePeer = nil
+        let activeList = Array(peers.values)
+        peers.removeAll()
+        primaryAudioPeerId = nil
         stateLock.unlock()
 
-        p?.close()
+        for p in activeList { p.close() }
         l?.cancel()
     }
 
     public func sendControl(type: String, body: [String: Any], channel: BTLogicalChannel = .control, id: String? = UUID().uuidString.lowercased()) {
         stateLock.lock()
-        let peer = activePeer
+        let peer = resolvePrimaryAudioPeerLocked()
         stateLock.unlock()
         guard let peer, peer.isReady else { return }
         peer.sendMessage(type: type, body: body, channel: channel, id: id)
     }
 
+    public func sendControl(to peerId: String, type: String, body: [String: Any], channel: BTLogicalChannel = .control, id: String? = UUID().uuidString.lowercased(), replyTo: String? = nil) {
+        stateLock.lock()
+        let peer = peers[peerId]
+        stateLock.unlock()
+        guard let peer, peer.isReady else { return }
+        peer.sendMessage(type: type, body: body, channel: channel, id: id, replyTo: replyTo)
+    }
+
+    public func broadcastMeshControl(type: String, body: [String: Any], channel: BTLogicalChannel = .control) {
+        stateLock.lock()
+        let targets = peers.values.filter { $0.isReady && $0.isMeshPeer }
+        stateLock.unlock()
+        for peer in targets {
+            peer.sendMessage(type: type, body: body, channel: channel, id: UUID().uuidString.lowercased())
+        }
+    }
+
+    public func sendInputFrame(to peerId: String, payload: Data) {
+        stateLock.lock()
+        let peer = peers[peerId]
+        stateLock.unlock()
+        guard let peer, peer.isReady else { return }
+        peer.sendRawFrame(channel: .input, payload: payload)
+    }
+
     public func sendAudioPacket(_ pcm3840: Data) {
         stateLock.lock()
-        let peer = activePeer
+        let peer = resolvePrimaryAudioPeerLocked()
         stateLock.unlock()
         guard let peer, peer.isReady, peer.audioStreaming else { return }
         peer.sendRawFrame(channel: .audio, payload: pcm3840)
@@ -129,7 +195,7 @@ public final class BTTlsHostServer: @unchecked Sendable {
 
     public func startRemoteAudio(gain: Float = 1.0, muted: Bool = false) {
         stateLock.lock()
-        let peer = activePeer
+        let peer = resolvePrimaryAudioPeerLocked()
         stateLock.unlock()
         guard let peer, peer.isReady else { return }
         peer.startAudio(gain: gain, muted: muted)
@@ -137,10 +203,17 @@ public final class BTTlsHostServer: @unchecked Sendable {
 
     public func stopRemoteAudio() {
         stateLock.lock()
-        let peer = activePeer
+        let peer = resolvePrimaryAudioPeerLocked()
         stateLock.unlock()
         guard let peer, peer.isReady else { return }
         peer.stopAudio()
+    }
+
+    private func resolvePrimaryAudioPeerLocked() -> PeerSession? {
+        if let pid = primaryAudioPeerId, let p = peers[pid], p.isReady {
+            return p
+        }
+        return peers.values.first(where: { $0.isReady && !$0.isDesktopMeshOnly }) ?? peers.values.first(where: { $0.isReady })
     }
 
     private func handleIncomingConnection(_ conn: NWConnection) {
@@ -203,11 +276,12 @@ public final class BTTlsHostServer: @unchecked Sendable {
             "fingerprint": identity.fingerprintHex,
             "checkCode": identity.checkCode,
             "port": Int(port),
+            "bulkPort": Int(bulkPort),
             "sessionKey": identity.sessionKeyHex,
             "hosts": hosts,
             "omnipushStatus": "disabled"
         ]
-        delegate?.hostDidLog("Paired '\(deviceName ?? "iPhone")' via QR over pinned TLS")
+        delegate?.hostDidLog("Paired '\(deviceName ?? "Peer")' via QR over pinned TLS")
         sendOneShot(conn: conn, type: "pair.ok", body: respBody, replyTo: msgId) {
             conn.cancel()
         }
@@ -220,8 +294,9 @@ public final class BTTlsHostServer: @unchecked Sendable {
             return
         }
 
-        let deviceId = (body["deviceId"] as? String) ?? "iphone"
-        let deviceName = (body["deviceName"] as? String) ?? "iPhone"
+        let deviceId = (body["deviceId"] as? String) ?? "peer-\(UUID().uuidString.prefix(8))"
+        let deviceName = (body["deviceName"] as? String) ?? "BackThread Peer"
+        let deviceKind = ((body["deviceKind"] as? String) ?? "ios").lowercased()
         let clientNonce = BTAuth.randomHex32Bytes()
         let hostProof = BTAuth.proof(key: identity.sessionKey, role: "host", serverNonce: serverNonce, clientNonce: clientNonce)
 
@@ -244,22 +319,38 @@ public final class BTTlsHostServer: @unchecked Sendable {
                     }
                     let expected = BTAuth.proof(key: self.identity.sessionKey, role: "agent", serverNonce: serverNonce, clientNonce: clientNonce)
                     guard BTAuth.constantTimeEqual(agentProof, expected) else {
-                        self.delegate?.hostDidLog("Agent HMAC verification failed for \(deviceName)")
+                        self.delegate?.hostDidLog("Peer HMAC verification failed for \(deviceName)")
                         conn.cancel()
                         return
                     }
-                    self.promoteAuthenticatedPeer(conn: conn, deviceId: deviceId, deviceName: deviceName)
+                    self.promoteAuthenticatedPeer(conn: conn, deviceId: deviceId, deviceName: deviceName, deviceKind: deviceKind)
                 }
             }
         }
     }
 
-    private func promoteAuthenticatedPeer(conn: NWConnection, deviceId: String, deviceName: String) {
+    private func promoteAuthenticatedPeer(conn: NWConnection, deviceId: String, deviceName: String, deviceKind: String) {
+        var remoteIp = "127.0.0.1"
+        if case .hostPort(let host, _) = conn.endpoint {
+            remoteIp = "\(host)"
+        }
+
         stateLock.lock()
-        let prev = activePeer
+        // Replace an existing session with the same deviceId if reconnecting, else enforce maxPeerSessions (8).
+        let existingSame = peers.values.first(where: { $0.deviceId.caseInsensitiveCompare(deviceId) == .orderedSame })
+        if existingSame == nil && peers.count >= maxPeerSessions {
+            stateLock.unlock()
+            delegate?.hostDidLog("Rejected peer \(deviceName): maxPeerSessions (\(maxPeerSessions)) reached")
+            conn.cancel()
+            return
+        }
+        if let existingSame {
+            peers.removeValue(forKey: existingSame.peerId)
+        }
+
         generationCounter += 1
         let gen = generationCounter
-        let peerId = "mac-\(UUID().uuidString.prefix(8).lowercased())"
+        let peerId = deviceId.isEmpty ? "mac-\(UUID().uuidString.prefix(8).lowercased())" : deviceId
         let session = PeerSession(
             conn: conn,
             queue: queue,
@@ -268,26 +359,42 @@ public final class BTTlsHostServer: @unchecked Sendable {
             generation: gen,
             deviceId: deviceId,
             deviceName: deviceName,
+            initialDeviceKind: deviceKind,
+            remoteAddress: remoteIp,
             server: self
         )
-        activePeer = session
+        peers[peerId] = session
+        if primaryAudioPeerId == nil && deviceKind == "ios" {
+            primaryAudioPeerId = peerId
+        }
         stateLock.unlock()
 
-        prev?.close()
+        existingSame?.close()
         session.start()
     }
 
     fileprivate func peerDidClose(_ session: PeerSession) {
-        var wasCurrent = false
+        var wasRemoved = false
+        var remainingReady = false
         stateLock.lock()
-        if activePeer === session {
-            activePeer = nil
-            wasCurrent = true
+        if peers[session.peerId] === session {
+            peers.removeValue(forKey: session.peerId)
+            wasRemoved = true
         }
+        if primaryAudioPeerId == session.peerId {
+            primaryAudioPeerId = peers.values.first(where: { $0.isReady && !$0.isDesktopMeshOnly })?.peerId
+        }
+        remainingReady = peers.values.contains(where: { $0.isReady })
         stateLock.unlock()
-        if wasCurrent {
-            delegate?.hostDidLog("iPhone disconnected (\(session.deviceName))")
-            delegate?.hostDidDisconnectPeer()
+
+        if wasRemoved {
+            delegate?.hostDidLog("Peer disconnected (\(session.deviceName))")
+            if session.isMeshPeer {
+                delegate?.hostDidDisconnectMeshPeer(peerId: session.peerId)
+            }
+            if !remainingReady {
+                delegate?.hostDidDisconnectPeer()
+            }
         }
     }
 
@@ -300,8 +407,11 @@ public final class BTTlsHostServer: @unchecked Sendable {
                 do {
                     let hdr = try BTWireCodec.decodeHeader(headerData)
                     let payloadLen = Int(hdr.length)
+                    guard let ch = BTLogicalChannel(rawValue: hdr.channel) else {
+                        completion(.failure(BTWireError.invalidHeader))
+                        return
+                    }
                     if payloadLen == 0 {
-                        let ch = BTLogicalChannel(rawValue: hdr.channel) ?? .control
                         completion(.success(BTWireFrame(channel: ch, sequence: hdr.sequence, timestamp: hdr.timestamp, payload: Data())))
                         return
                     }
@@ -310,10 +420,6 @@ public final class BTTlsHostServer: @unchecked Sendable {
                         case .failure(let err):
                             completion(.failure(err))
                         case .success(let payload):
-                            guard let ch = BTLogicalChannel(rawValue: hdr.channel) else {
-                                completion(.failure(BTWireError.invalidHeader))
-                                return
-                            }
                             completion(.success(BTWireFrame(channel: ch, sequence: hdr.sequence, timestamp: hdr.timestamp, payload: payload)))
                         }
                     }
@@ -372,6 +478,7 @@ private final class PeerSession: @unchecked Sendable {
     let generation: UInt64
     let deviceId: String
     let deviceName: String
+    let remoteAddress: String
     weak var server: BTTlsHostServer?
 
     private let lock = NSLock()
@@ -379,9 +486,23 @@ private final class PeerSession: @unchecked Sendable {
     private var closed = false
     private(set) var isReady = false
     private(set) var audioStreaming = false
+    private(set) var isMeshPeer = false
+    private(set) var isDesktopMeshOnly = false
+    private var deviceKind: String
     private var pingTimer: DispatchSourceTimer?
 
-    init(conn: NWConnection, queue: DispatchQueue, pcId: String, peerId: String, generation: UInt64, deviceId: String, deviceName: String, server: BTTlsHostServer) {
+    init(
+        conn: NWConnection,
+        queue: DispatchQueue,
+        pcId: String,
+        peerId: String,
+        generation: UInt64,
+        deviceId: String,
+        deviceName: String,
+        initialDeviceKind: String,
+        remoteAddress: String,
+        server: BTTlsHostServer
+    ) {
         self.conn = conn
         self.queue = queue
         self.pcId = pcId
@@ -389,10 +510,13 @@ private final class PeerSession: @unchecked Sendable {
         self.generation = generation
         self.deviceId = deviceId
         self.deviceName = deviceName
+        self.deviceKind = initialDeviceKind
+        self.remoteAddress = remoteAddress
         self.server = server
     }
 
     func start() {
+        let metrics = server?.localScreenMetricsProvider?() ?? BTScreenMetrics()
         let helloBody: [String: Any] = [
             "host": "BackThread.Mac",
             "protocol": 2,
@@ -400,9 +524,15 @@ private final class PeerSession: @unchecked Sendable {
             "peerId": peerId,
             "pcId": pcId,
             "generation": generation,
+            "deviceKind": "macos",
+            "role": "Master",
+            "bulkPort": Int(server?.bulkPort ?? 0),
+            "fingerprint": server?.identity.fingerprintHex ?? "",
+            "screenMetrics": metrics.toDictionary(),
             "capabilities": [
                 "hybrid-media", "top-bar-notifications", "audio-modes",
-                "sync", "wifi-tls", "offload-v2", "multi-pc-v1", "peer-mixer-v1"
+                "sync", "wifi-tls", "offload-v2", "multi-pc-v1", "peer-mixer-v1",
+                "mesh-peer-v1", "kvm-v1", "file-drag-v1"
             ]
         ]
         sendMessage(type: "hello", body: helloBody, channel: .control, id: UUID().uuidString.lowercased())
@@ -502,15 +632,49 @@ private final class PeerSession: @unchecked Sendable {
     }
 
     private func handleFrame(_ frame: BTWireFrame) {
+        if frame.channel == .input {
+            server?.delegate?.hostDidReceiveInputFrame(peerId: peerId, payload: frame.payload)
+            return
+        }
+        if frame.channel == .audio || frame.channel == .files {
+            return
+        }
+
         guard let msg = try? BTWireCodec.decodeMessage(frame.payload) else { return }
         switch msg.type {
         case "ok":
             if msg.body["agent"] != nil {
+                let caps = Set((msg.body["capabilities"] as? [String]) ?? [])
+                let dk = ((msg.body["deviceKind"] as? String) ?? deviceKind).lowercased()
+                let meshCap = caps.contains("mesh-peer-v1") || caps.contains("kvm-v1") || caps.contains("file-drag-v1")
+                let desktopOnly = meshCap && !caps.contains("peer-mixer-v1") && (dk == "windows" || dk == "macos")
+
                 lock.lock()
                 isReady = true
+                deviceKind = dk
+                isMeshPeer = meshCap
+                isDesktopMeshOnly = desktopOnly
                 lock.unlock()
-                server?.delegate?.hostDidLog("Connected to \(deviceName) (\(deviceId))")
+
+                server?.delegate?.hostDidLog("Connected to \(deviceName) (\(dk), \(deviceId))")
                 server?.delegate?.hostDidConnectPeer(deviceId: deviceId, deviceName: deviceName)
+
+                if meshCap {
+                    let metrics = BTScreenMetrics.fromDictionary(msg.body["screenMetrics"] as? [String: Any])
+                    let peerInfo = BTMeshPeerInfo(
+                        peerId: peerId,
+                        deviceId: deviceId,
+                        deviceName: (msg.body["deviceName"] as? String) ?? deviceName,
+                        deviceKind: dk,
+                        remoteAddress: remoteAddress,
+                        bulkPort: (msg.body["bulkPort"] as? NSNumber)?.intValue ?? 0,
+                        fingerprint: msg.body["fingerprint"] as? String,
+                        supportsKvm: caps.contains("kvm-v1"),
+                        supportsFileDrag: caps.contains("file-drag-v1"),
+                        screenMetrics: metrics
+                    )
+                    server?.delegate?.hostDidConnectMeshPeer(peerInfo)
+                }
             } else if (msg.body["ready"] as? Bool) == true {
                 lock.lock()
                 audioStreaming = true
@@ -519,6 +683,8 @@ private final class PeerSession: @unchecked Sendable {
             }
         case "ping":
             sendMessage(type: "pong", body: [:], channel: .control, replyTo: msg.id)
+        case "mesh.layout.sync", "kvm.release", "filedrag.offer", "filedrag.cancel":
+            server?.delegate?.hostDidReceiveMeshMessage(peerId: peerId, type: msg.type, body: msg.body, replyId: msg.id)
         case "audio.volume.set":
             let vol = (msg.body["value"] as? NSNumber)?.floatValue ?? 1.0
             let muted = (msg.body["muted"] as? Bool) ?? false
@@ -533,7 +699,7 @@ private final class PeerSession: @unchecked Sendable {
             }
         case "error":
             if let errText = msg.body["error"] as? String {
-                server?.delegate?.hostDidLog("iPhone reported error: \(errText)")
+                server?.delegate?.hostDidLog("Peer reported error: \(errText)")
             }
         default:
             break

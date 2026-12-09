@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using BackThread.Desktop;
 using BackThread.Host;
+using BackThread.Host.Mesh;
 using BackThread.Host.StreamDeck;
 using BackThread.Media;
 using BackThread.Transport;
@@ -335,6 +336,45 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         Register(DaemonOperations.OmniPushTest, async (_, ct) =>
             await runtime.SendTestNotificationAsync(ct).ConfigureAwait(false));
         Register(DaemonOperations.CompatibilityProbe, (_, _) => Done(WireJson.Object(("protocolVersion", "2.0"), ("sdkVersion", "1.1.4"))));
+        Register(DaemonOperations.MeshStatus, (_, _) => Done(runtime.Mesh.GetStatusSnapshot()));
+        Register(DaemonOperations.MeshRoleSet, (p, _) =>
+        {
+            string role = RequireString(p, "role", 16);
+            if (!role.Equals("Master", StringComparison.OrdinalIgnoreCase) && !role.Equals("Peer", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("role must be Master or Peer");
+            string? masterPcId = OptionalString(p, "masterPcId", 64);
+            return Done(runtime.Mesh.SetRole(new MeshRoleSetRequest(role, masterPcId)));
+        });
+        Register(DaemonOperations.MeshPairMaster, async (p, ct) =>
+        {
+            string uri = RequireString(p, "pairingUri", 1024);
+            return await runtime.Mesh.PairWithMasterAsync(uri, ct).ConfigureAwait(false);
+        });
+        Register(DaemonOperations.MeshLayoutSet, async (p, ct) =>
+        {
+            var req = WireJson.Read<MeshLayoutUpdateRequest>(p, Json)
+                ?? throw new InvalidDataException("Invalid mesh layout update payload");
+            if (req.Nodes is null || req.Nodes.Length > 16)
+                throw new InvalidDataException("At most 16 mesh nodes are supported");
+            return await runtime.Mesh.UpdateLayoutAsync(req, ct).ConfigureAwait(false);
+        });
+        Register(DaemonOperations.MeshKvmSettingsSet, (p, _) =>
+        {
+            var req = WireJson.Read<MeshKvmSettingsRequest>(p, Json)
+                ?? throw new InvalidDataException("Invalid KVM settings payload");
+            return Done(runtime.Mesh.UpdateKvmSettings(req));
+        });
+        Register(DaemonOperations.MeshKvmRelease, (_, _) =>
+        {
+            runtime.Mesh.ReleaseKvmControl();
+            return Done(runtime.Mesh.GetStatusSnapshot());
+        });
+        Register(DaemonOperations.MeshTransferCancel, (p, _) =>
+        {
+            string transferId = RequireString(p, "transferId", 64);
+            runtime.Mesh.CancelTransfer(transferId);
+            return Done(runtime.Mesh.GetStatusSnapshot());
+        });
         Register(DaemonOperations.LiveActivityQuery, (_, _) =>
         {
             var now = DateTimeOffset.UtcNow;

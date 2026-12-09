@@ -5,7 +5,7 @@ uint64_t bt_u64(const uint8_t *p) { return (uint64_t)bt_u32(p)|((uint64_t)bt_u32
 static void p16(uint8_t *p,uint16_t v) { p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8); }
 static void p32(uint8_t *p,uint32_t v) { p16(p,(uint16_t)v);p16(p+2,(uint16_t)(v>>16)); }
 void bt_put64(uint8_t *p,uint64_t v) { p32(p,(uint32_t)v);p32(p+4,(uint32_t)(v>>32)); }
-static uint32_t limit(uint16_t c) { return c==2?8192:c==6?32808:c>=1&&c<=7?65536:0; }
+static uint32_t limit(uint16_t c) { return c==2?8192:c==6?32808:c==8?4096:c>=1&&c<=7?65536:0; }
 int bt_header_decode(const uint8_t *p,BTHeader *h) {
     if(bt_u32(p+4)!=BT_MAGIC||bt_u16(p+8)!=1) return -1;
     h->length=bt_u32(p);h->channel=bt_u16(p+10);h->sequence=bt_u32(p+12);h->timestamp=bt_u64(p+16);

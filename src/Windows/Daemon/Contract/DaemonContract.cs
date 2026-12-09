@@ -13,7 +13,7 @@ public static class DaemonContract
     public const string AppId = "backthread";
     public const string DisplayName = "BackThread";
     public const string Publisher = "trungduc22";
-    public const string Version = "0.3.0";
+    public const string Version = "0.5.0";
 
     public const string DaemonMutexName = @"Local\BackThread_Daemon_v1";
     public const string DaemonActivationPipe = "BackThread_Daemon_Act_v1";
@@ -95,6 +95,13 @@ public static class DaemonOperations
     public const string DaemonShutdown = "daemon.shutdown";
     public const string LiveActivityQuery = "live.activity.query";
     public const string CompatibilityProbe = "compat.probe";
+    public const string MeshStatus = "mesh.status";
+    public const string MeshRoleSet = "mesh.role.set";
+    public const string MeshPairMaster = "mesh.pair.master";
+    public const string MeshLayoutSet = "mesh.layout.set";
+    public const string MeshKvmSettingsSet = "mesh.kvm.settings.set";
+    public const string MeshKvmRelease = "mesh.kvm.release";
+    public const string MeshTransferCancel = "mesh.transfer.cancel";
 
     public static readonly IReadOnlyList<string> All =
     (string[])[
@@ -109,6 +116,7 @@ public static class DaemonOperations
         RulesStatus, RulesPause, ChargeGuardStatus, NotificationsStatus,
         OmniPushStatus, OmniPushSave, OmniPushTest,
         DiagnosticsSnapshot, LogsTail, DaemonShutdown, LiveActivityQuery, CompatibilityProbe,
+        MeshStatus, MeshRoleSet, MeshPairMaster, MeshLayoutSet, MeshKvmSettingsSet, MeshKvmRelease, MeshTransferCancel,
         InterAppOperations.SenseSnapshotQuery, InterAppOperations.SenseCapabilitiesQuery, InterAppOperations.GestureSnapshotQuery
     ];
 

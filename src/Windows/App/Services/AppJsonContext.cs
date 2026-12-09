@@ -38,6 +38,17 @@ internal sealed record OmniPushSettingsRequest(
 internal sealed record PeerTargetRequest(string PeerId, long Generation);
 internal sealed record PeerGainUpdate(string PeerId, long Generation, float Gain);
 internal sealed record PeerMuteUpdate(string PeerId, long Generation, bool Muted);
+internal sealed record MeshRoleRequest(string Role, string? MasterPcId = null);
+internal sealed record MeshPairMasterRequestDto(string PairingUri);
+internal sealed record MeshNodePosDto(string NodeId, int LayoutX, int LayoutY);
+internal sealed record MeshLayoutRequestDto(MeshNodePosDto[] Nodes);
+internal sealed record MeshKvmSettingsDto(
+    bool? KvmEnabled = null,
+    bool? FileDragEnabled = null,
+    int? EdgeDwellMs = null,
+    int? CornerDeadZonePx = null,
+    bool? SwapCtrlCmdForMac = null);
+internal sealed record MeshTransferCancelRequestDto(string TransferId);
 internal sealed partial record DashboardPeer(string PeerId, string DeviceId, string PcId, string Route,
     long Generation, float Gain, bool Muted, int PacketMs, bool Selected, bool MixerSupported);
 internal sealed partial record DashboardPeerLease(DashboardPeer Peer, string[] Capabilities, int TtlSeconds);
@@ -78,6 +89,13 @@ internal sealed record LogsResponse(string[] Lines);
 [JsonSerializable(typeof(RulesPauseRequest))]
 [JsonSerializable(typeof(LogsRequest))]
 [JsonSerializable(typeof(OmniPushSettingsRequest))]
+[JsonSerializable(typeof(MeshRoleRequest))]
+[JsonSerializable(typeof(MeshPairMasterRequestDto))]
+[JsonSerializable(typeof(MeshNodePosDto))]
+[JsonSerializable(typeof(MeshNodePosDto[]))]
+[JsonSerializable(typeof(MeshLayoutRequestDto))]
+[JsonSerializable(typeof(MeshKvmSettingsDto))]
+[JsonSerializable(typeof(MeshTransferCancelRequestDto))]
 [JsonSerializable(typeof(LogsResponse))]
 [JsonSerializable(typeof(UiPrefs))]
 [JsonSerializable(typeof(AppSelfTestResult))]
@@ -137,6 +155,13 @@ internal static class AppIpcContract
         [DaemonOperations.DaemonShutdown] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.LiveActivityQuery] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.CompatibilityProbe] = new(Json.EmptyRequest, Json.JsonElement),
+        [DaemonOperations.MeshStatus] = new(Json.EmptyRequest, Json.JsonElement),
+        [DaemonOperations.MeshRoleSet] = new(Json.MeshRoleRequest, Json.JsonElement),
+        [DaemonOperations.MeshPairMaster] = new(Json.MeshPairMasterRequestDto, Json.JsonElement),
+        [DaemonOperations.MeshLayoutSet] = new(Json.MeshLayoutRequestDto, Json.JsonElement),
+        [DaemonOperations.MeshKvmSettingsSet] = new(Json.MeshKvmSettingsDto, Json.JsonElement),
+        [DaemonOperations.MeshKvmRelease] = new(Json.EmptyRequest, Json.JsonElement),
+        [DaemonOperations.MeshTransferCancel] = new(Json.MeshTransferCancelRequestDto, Json.JsonElement),
         [LopitanCore.Abstractions.InterAppOperations.GestureSnapshotQuery] = new(Json.EmptyRequest,
             LopitanCore.Abstractions.CognitiveJsonContext.Default.GestureSnapshot),
         [LopitanCore.Abstractions.InterAppOperations.SenseSnapshotQuery] = new(Json.EmptyRequest,
@@ -157,7 +182,7 @@ internal static class AppIpcContract
 
     internal static int Verify(bool requireReflectionDisabled)
     {
-        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 51 ||
+        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 58 ||
             DaemonOperations.All.Distinct(StringComparer.Ordinal).Count() != Operations.Count ||
             !DaemonOperations.All.All(Operations.ContainsKey))
             throw new InvalidOperationException("App IPC metadata or reflection configuration differs from the daemon allowlist.");
@@ -220,6 +245,11 @@ internal static class AppIpcContract
         JsonTypeInfo<RulesPauseRequest> => new RulesPauseRequest(60),
         JsonTypeInfo<LogsRequest> => new LogsRequest(80),
         JsonTypeInfo<OmniPushSettingsRequest> => new OmniPushSettingsRequest(false, ["https://relay.example.org"]),
+        JsonTypeInfo<MeshRoleRequest> => new MeshRoleRequest("Master"),
+        JsonTypeInfo<MeshPairMasterRequestDto> => new MeshPairMasterRequestDto("backthread://pair#v=1&fp=0000000000000000000000000000000000000000000000000000000000000000&port=23453&h=127.0.0.1&c=abc"),
+        JsonTypeInfo<MeshLayoutRequestDto> => new MeshLayoutRequestDto([new MeshNodePosDto("pc", 0, 0)]),
+        JsonTypeInfo<MeshKvmSettingsDto> => new MeshKvmSettingsDto(KvmEnabled: true, FileDragEnabled: true, EdgeDwellMs: 120, CornerDeadZonePx: 24, SwapCtrlCmdForMac: true),
+        JsonTypeInfo<MeshTransferCancelRequestDto> => new MeshTransferCancelRequestDto("transfer123"),
         _ => throw new InvalidOperationException("Missing app request fixture.")
     };
 

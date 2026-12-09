@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace BackThread.Transport;
 
-public enum LogicalChannel : ushort { Control = 1, Audio, Media, Notifications, Jobs, Files, Diagnostics }
+public enum LogicalChannel : ushort { Control = 1, Audio, Media, Notifications, Jobs, Files, Diagnostics, Input = 8 }
 public sealed record Frame(LogicalChannel Channel, uint Sequence, ulong TimestampUs, byte[] Payload);
 public sealed record Message(string Type, string? Id, string? ReplyTo, JsonElement Body)
 {
@@ -31,6 +31,7 @@ public static class Wire
     {
         LogicalChannel.Audio => 8192,
         LogicalChannel.Files => 32808,
+        LogicalChannel.Input => 4096,
         >= LogicalChannel.Control and <= LogicalChannel.Diagnostics => 65536,
         _ => throw new InvalidDataException("Unknown logical channel")
     };

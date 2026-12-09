@@ -2,6 +2,24 @@
 
 All notable changes to BackThread are documented in this file.
 
+## [`0.5.0`] — Stage 1: Flexible Mesh Hub, Spatial KVM (Win ↔ Mac) & Cross-OS Seamless File Drag
+
+- **Flexible Mesh Hub (`Windows ↔ macOS`, up to 8 peers)**:
+  - Raised `MaxPeerSessions` from 4 to 8 across Windows (`HostConfig` / `HostRuntime` / `LanTlsServer`) and macOS (`BTTlsHostServer`).
+  - Added Master/Peer role toggle and outbound pinned-TLS Peer Client support (`MeshCoordinator` on Windows, `BTMeshPeerClient` on macOS) reusing the existing `BTH1` mutual HMAC-SHA256 protocol, QR/URI pairing claim, and Bonjour/mDNS `_backthread._tcp` discovery (`MdnsBrowser` + `BTBonjourBrowser`).
+  - Negotiated `"mesh-peer-v1"`, `"kvm-v1"`, `"file-drag-v1"`, `deviceKind`, `bulkPort`, and `screenMetrics` in `hello`/`ok`.
+- **Spatial KVM (`Windows ↔ macOS`)**:
+  - Added binary `LogicalChannel.Input = 8` (max 4096 bytes) and compact 24-byte C11 wire framing (`src/Shared/Protocol/bt_input_wire.h/.c`), linked directly into macOS `CBTWire` and matched byte-for-byte in Windows `InputWire.cs`.
+  - Supports relative/absolute mouse, mouse buttons, high-res vertical/horizontal scroll wheel, USB HID usage codes with optional `Ctrl ↔ Cmd` swap, Unicode text commit (Vietnamese IME across OSes), 2D proportional edge crossing with corner dead-zone & anti-accidental dwell, fail-safe release hotkey (`Ctrl+Alt+Home` / double `Scroll Lock`), and 500ms disconnect watchdog auto-release.
+  - Native OS capture & injection on Windows (`WH_MOUSE_LL`/`WH_KEYBOARD_LL` + `ClipCursor` + `SendInput`) and macOS (`CGEventTap` + `CGAssociateMouseAndMouseCursorPosition` + `CGEvent`), plus interactive 2D screen-layout arrangement UI on WinUI 3 (`MeshKvmPage`) and SwiftUI (`MeshKvmView`).
+- **Cross-OS Native Seamless File Drag (`Windows ↔ macOS`)**:
+  - Added 2px invisible screen-edge drag catchers using native OS drop APIs (`IDropTarget` via Native AOT `[GeneratedComClass]` on Windows, `NSDraggingDestination` on macOS — zero Explorer/Finder injection).
+  - Added dedicated QoS-isolated Bulk TLS transport (`BulkTlsServer`/`BulkTlsClient` & `BTBulkTlsServer`/`BTBulkTlsClient`, preferring `controlPort + 1` with OmniPush port-conflict fallback and reusing pinned TLS certs + mutual HMAC auth).
+  - Smart Hybrid timing: regular files `<= 25 MiB` speculatively pre-stream in background; files `> 25 MiB` or directories send lightweight promise manifests and stream directly on drop (directories stream on the fly with zero temp zip on disk); strict Copy semantics; SHA-256 verification and path-traversal protection.
+  - True Native OS Drop on target: Win32 `DoDragDrop` (`IDataObject` + `IAsyncOperation` + `CFSTR_FILEDESCRIPTORW`/`CFSTR_FILECONTENTS` / `CF_HDROP` for folders) on Windows, and `NSFilePromiseProvider` + `beginDraggingSession` on macOS.
+- **CI & Automated Tests**:
+  - Extended C11 ASan/UBSan + Clang tests (`tests/native/core_test.c`), .NET tests (`tests/BackThread.Tests/MeshKvmFileDragTests.cs`), SwiftPM tests (`BackThreadMacTests.swift`), and added `windows-ci` (unit tests + Native AOT Daemon smoke test + Native AOT WinUI 3 self-test) to `BackThread CI`.
+
 ## [`0.2.0-beta.2`] — Spotify-TV Media UI & iOS 13–18 Packaging (`.ipa` / `.tipa` / `.deb`)
 
 - **Spotify-TV Media UI (iOS & Windows `BackThread.App`)**:

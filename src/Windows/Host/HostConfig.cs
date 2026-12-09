@@ -46,7 +46,7 @@ public sealed record HostConfig
     public string? SenseDspSignerSpkiBase64 { get; init; }
     /// <summary>auto | usb | wifi | localhost</summary>
     public string Transport { get; set; } = "auto";
-    public int MaxPeerSessions { get; set; } = 4;
+    public int MaxPeerSessions { get; set; } = 8;
     public int DevicePort { get; set; } = 23451;
     public string? DeviceSerial { get; set; }
     public int ApiPort { get; set; } = 23452;

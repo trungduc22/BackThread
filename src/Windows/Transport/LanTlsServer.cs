@@ -13,7 +13,8 @@ public sealed record IncomingTlsSession(
     TransportRouteKind RouteKind,
     string RemoteAddress,
     string? DeviceId,
-    string? DeviceName) : IAsyncDisposable
+    string? DeviceName,
+    string? DeviceKind = null) : IAsyncDisposable
 {
     public ValueTask DisposeAsync()
     {
@@ -40,8 +41,8 @@ public sealed class LanTlsServer : IAsyncDisposable
     private readonly DeviceRegistry? devices;
     private readonly IPAddress bindAddress;
     private readonly TcpListener listener;
-    private readonly SemaphoreSlim handshakeSlots = new(8, 8);
-    private readonly Channel<IncomingTlsSession> accepted = Channel.CreateBounded<IncomingTlsSession>(new BoundedChannelOptions(8)
+    private readonly SemaphoreSlim handshakeSlots = new(16, 16);
+    private readonly Channel<IncomingTlsSession> accepted = Channel.CreateBounded<IncomingTlsSession>(new BoundedChannelOptions(16)
     {
         FullMode = BoundedChannelFullMode.Wait
     });
@@ -80,7 +81,7 @@ public sealed class LanTlsServer : IAsyncDisposable
     public void Start()
     {
         if (acceptLoop is not null) return;
-        listener.Start(8);
+        listener.Start(16);
         acceptLoop = Task.Run(() => AcceptLoopAsync(stop.Token));
         Log?.Invoke($"Wi-Fi TLS listener active on {bindAddress}:{Port} (check code {HumanCheckCode})");
     }
@@ -168,6 +169,7 @@ public sealed class LanTlsServer : IAsyncDisposable
             {
                 string? deviceId = msg.Body.TryGetProperty("deviceId", out var did) ? did.GetString() : null;
                 string? deviceName = msg.Body.TryGetProperty("deviceName", out var dname) ? dname.GetString() : null;
+                string? deviceKind = msg.Body.TryGetProperty("deviceKind", out var dkind) ? dkind.GetString() : null;
                 if (deviceId is not null && devices?.IsRevoked(deviceId) == true)
                 {
                     await Wire.WriteAsync(ssl, new(LogicalChannel.Control, 0, 0,
@@ -177,7 +179,7 @@ public sealed class LanTlsServer : IAsyncDisposable
                 }
 
                 await Authentication.ClientFromChallengeAsync(ssl, firstFrame, sessionKey, timeout.Token);
-                var session = new IncomingTlsSession(ssl, tcp, route, remoteText, deviceId, deviceName);
+                var session = new IncomingTlsSession(ssl, tcp, route, remoteText, deviceId, deviceName, deviceKind);
                 if (!accepted.Writer.TryWrite(session))
                 {
                     await session.DisposeAsync();
@@ -299,6 +301,98 @@ public sealed class LanTlsServer : IAsyncDisposable
             tcp.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// Authenticates an outbound desktop Peer Client against a BackThread Master (<see cref="LanTlsServer"/> or macOS
+    /// <c>BTTlsHostServer</c>) using the mutual BTH1 HMAC-SHA256 challenge/response over pinned TLS.
+    /// </summary>
+    public static async Task AuthenticatePeerClientAsync(
+        Stream stream,
+        byte[] sessionKey,
+        string deviceId,
+        string deviceName,
+        string deviceKind,
+        CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
+
+        string serverNonce = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        await Wire.WriteAsync(stream, new(LogicalChannel.Control, 0, 0, Message.Create("auth.challenge", WireJson.Object(
+            ("serverNonce", serverNonce),
+            ("deviceId", deviceId),
+            ("deviceName", deviceName),
+            ("deviceKind", deviceKind))).Encode()), timeout.Token);
+
+        var respFrame = await Wire.ReadAsync(stream, timeout.Token);
+        var resp = Message.Decode(respFrame.Payload);
+        if (respFrame.Channel != LogicalChannel.Control || resp.Type != "auth.response")
+            throw new UnauthorizedAccessException(resp.Type == "error" && resp.Body.TryGetProperty("error", out var errEl)
+                ? errEl.GetString() ?? "Master rejected authentication"
+                : "Expected auth.response from Master");
+
+        string clientNonce = resp.Body.TryGetProperty("clientNonce", out var cnEl) ? cnEl.GetString() ?? "" : "";
+        string proof = resp.Body.TryGetProperty("proof", out var prEl) ? prEl.GetString() ?? "" : "";
+        if (clientNonce.Length != 64 || !clientNonce.All(Uri.IsHexDigit))
+            throw new InvalidDataException("Invalid Master clientNonce");
+
+        string expected = Authentication.Proof(sessionKey, "host", serverNonce, clientNonce);
+        if (!System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                Convert.FromHexString(proof), Convert.FromHexString(expected)))
+            throw new UnauthorizedAccessException("Master HMAC proof verification failed");
+
+        await Wire.WriteAsync(stream, new(LogicalChannel.Control, 0, 0, Message.Create("auth.ok", WireJson.Object(
+            ("proof", Authentication.Proof(sessionKey, "agent", serverNonce, clientNonce)),
+            ("protocol", 1))).Encode()), timeout.Token);
+    }
+
+    /// <summary>
+    /// Claims a one-time pairing code from a Windows or macOS BackThread Master over pinned TLS.
+    /// </summary>
+    public static async Task<MeshMasterClaimResult> ClaimPairingAsync(
+        string host,
+        int port,
+        string expectedFingerprintHex,
+        string oneTimeCode,
+        string deviceId,
+        string deviceName,
+        string deviceKind,
+        CancellationToken ct)
+    {
+        var (tcp, ssl) = await ConnectPinnedClientAsync(host, port, expectedFingerprintHex, ct);
+        await using var _ = ssl;
+        using var __ = tcp;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+
+        string reqId = Guid.NewGuid().ToString("N");
+        await Wire.WriteAsync(ssl, new(LogicalChannel.Control, 0, 0, Message.Create("pair.claim", WireJson.Object(
+            ("code", oneTimeCode),
+            ("deviceId", deviceId),
+            ("deviceName", deviceName),
+            ("deviceKind", deviceKind)), id: reqId).Encode()), timeout.Token);
+
+        var replyFrame = await Wire.ReadAsync(ssl, timeout.Token);
+        var reply = Message.Decode(replyFrame.Payload);
+        if (reply.Type != "pair.ok")
+        {
+            string msg = reply.Body.TryGetProperty("error", out var err) ? err.GetString() ?? "Pairing rejected" : "Pairing rejected";
+            throw new UnauthorizedAccessException(msg);
+        }
+
+        string pcId = reply.Body.GetProperty("pcId").GetString() ?? "";
+        string pcName = reply.Body.GetProperty("pcName").GetString() ?? host;
+        string fp = reply.Body.GetProperty("fingerprint").GetString() ?? expectedFingerprintHex;
+        string sessionKeyHex = reply.Body.GetProperty("sessionKey").GetString() ?? "";
+        int masterPort = reply.Body.TryGetProperty("port", out var pEl) && pEl.TryGetInt32(out int p) ? p : port;
+        string[] hosts = reply.Body.TryGetProperty("hosts", out var hEl) && hEl.ValueKind == System.Text.Json.JsonValueKind.Array
+            ? hEl.EnumerateArray().Where(x => x.ValueKind == System.Text.Json.JsonValueKind.String).Select(x => x.GetString()!).Where(x => !string.IsNullOrWhiteSpace(x)).ToArray()
+            : [host];
+        if (!hosts.Contains(host, StringComparer.OrdinalIgnoreCase))
+            hosts = [host, .. hosts];
+
+        return new MeshMasterClaimResult(pcId, pcName, fp.ToLowerInvariant(), sessionKeyHex.ToLowerInvariant(), masterPort, hosts);
     }
 
     public async ValueTask DisposeAsync()

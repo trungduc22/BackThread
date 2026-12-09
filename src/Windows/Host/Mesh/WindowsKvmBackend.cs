@@ -1,0 +1,783 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using BackThread.Transport;
+
+namespace BackThread.Host.Mesh;
+
+/// <summary>
+/// Native AOT-safe Windows KVM capture (<c>WH_MOUSE_LL</c> / <c>WH_KEYBOARD_LL</c> + <c>ClipCursor</c>)
+/// and injection (<c>SendInput</c>) backend with fail-safe release hotkey and 500ms disconnect watchdog.
+/// </summary>
+[SupportedOSPlatform("windows")]
+public sealed partial class WindowsKvmBackend : IDisposable
+{
+    private const nuint BackThreadInjectTag = 0x42544B56u; // "BTKV"
+    private const int WH_KEYBOARD_LL = 13;
+    private const int WH_MOUSE_LL = 14;
+
+    private const uint WM_KEYDOWN = 0x0100;
+    private const uint WM_KEYUP = 0x0101;
+    private const uint WM_SYSKEYDOWN = 0x0104;
+    private const uint WM_SYSKEYUP = 0x0105;
+
+    private const uint WM_MOUSEMOVE = 0x0200;
+    private const uint WM_LBUTTONDOWN = 0x0201;
+    private const uint WM_LBUTTONUP = 0x0202;
+    private const uint WM_RBUTTONDOWN = 0x0204;
+    private const uint WM_RBUTTONUP = 0x0205;
+    private const uint WM_MBUTTONDOWN = 0x0207;
+    private const uint WM_MBUTTONUP = 0x0208;
+    private const uint WM_MOUSEWHEEL = 0x020A;
+    private const uint WM_XBUTTONDOWN = 0x020B;
+    private const uint WM_XBUTTONUP = 0x020C;
+    private const uint WM_MOUSEHWHEEL = 0x020E;
+
+    private const uint WM_QUIT = 0x0012;
+    private const uint VK_PACKET = 0xE7;
+    private const uint LLKHF_EXTENDED = 0x01;
+    private const uint LLKHF_INJECTED = 0x10;
+    private const uint LLMHF_INJECTED = 0x01;
+
+    private const uint INPUT_MOUSE = 0;
+    private const uint INPUT_KEYBOARD = 1;
+
+    private const uint MOUSEEVENTF_MOVE = 0x0001;
+    private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+    private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+    private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+    private const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
+    private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
+    private const uint MOUSEEVENTF_XDOWN = 0x0080;
+    private const uint MOUSEEVENTF_XUP = 0x0100;
+    private const uint MOUSEEVENTF_WHEEL = 0x0800;
+    private const uint MOUSEEVENTF_HWHEEL = 0x01000;
+    private const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
+    private const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+
+    private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const uint KEYEVENTF_UNICODE = 0x0004;
+    private const uint KEYEVENTF_SCANCODE = 0x0008;
+
+    private const int SM_CXSCREEN = 0;
+    private const int SM_CYSCREEN = 1;
+    private const int SM_XVIRTUALSCREEN = 76;
+    private const int SM_YVIRTUALSCREEN = 77;
+    private const int SM_CXVIRTUALSCREEN = 78;
+    private const int SM_CYVIRTUALSCREEN = 79;
+
+    private static WindowsKvmBackend? activeInstance;
+
+    private readonly MeshLayoutEngine layout;
+    private readonly string localNodeId;
+    private readonly EdgeDwellTracker dwell = new();
+    private readonly FailsafeHotkeyDetector failsafe = new();
+    private readonly KvmInputWatchdog watchdog = new();
+    private readonly Lock stateGate = new();
+
+    private Thread? hookThread;
+    private uint hookThreadId;
+    private nint mouseHook;
+    private nint keyboardHook;
+    private Timer? watchdogTimer;
+    private volatile bool running;
+    private volatile bool disposed;
+
+    private volatile bool capturingForRemote;
+    private string? activeTargetNodeId;
+    private bool swapCtrlCmdForTarget;
+    private int parkX = 500;
+    private int parkY = 500;
+    private int edgeDwellMs = 120;
+    private int cornerDeadZonePx = 24;
+    private InputModifiers localModifiers;
+
+    // Track remote controller info when this Windows PC is the target.
+    private string? remoteControllerNodeId;
+    private ScreenEdge? returnEdge;
+
+    public event Action<EdgeCrossingDecision>? EdgeCrossed;
+    public event Action<InputEvent, string?>? CapturedInput;
+    public event Action? FailsafeReleased;
+    public event Action<ScreenEdge, int>? ReturnEdgeHit;
+    public event Action<string>? Log;
+
+    public bool IsCapturingRemote => capturingForRemote;
+    public bool IsBeingControlledRemotely => watchdog.IsActive;
+    public string? ActiveTargetNodeId
+    {
+        get { lock (stateGate) return activeTargetNodeId; }
+    }
+
+    public WindowsKvmBackend(MeshLayoutEngine layout, string localNodeId)
+    {
+        this.layout = layout;
+        this.localNodeId = localNodeId;
+    }
+
+    public static ScreenMetricsSnapshot ReadLocalScreenMetrics()
+    {
+        if (!OperatingSystem.IsWindows())
+            return new ScreenMetricsSnapshot(1920, 1080, 1.0, 0, 0);
+
+        int w = GetSystemMetrics(SM_CXSCREEN);
+        int h = GetSystemMetrics(SM_CYSCREEN);
+        if (w <= 0) w = 1920;
+        if (h <= 0) h = 1080;
+        return new ScreenMetricsSnapshot(w, h, 1.0, 0, 0);
+    }
+
+    public void UpdateSettings(int dwellMs, int deadZonePx)
+    {
+        edgeDwellMs = Math.Clamp(dwellMs, 0, 1000);
+        cornerDeadZonePx = Math.Clamp(deadZonePx, 0, 200);
+    }
+
+    public void Start()
+    {
+        if (disposed || running || !OperatingSystem.IsWindows()) return;
+        running = true;
+        Volatile.Write(ref activeInstance, this);
+
+        watchdogTimer = new Timer(_ => PollWatchdog(), null, 100, 100);
+        hookThread = new Thread(RunHookLoop)
+        {
+            IsBackground = true,
+            Name = "BackThread.KvmHooks"
+        };
+        hookThread.SetApartmentState(ApartmentState.STA);
+        hookThread.Start();
+    }
+
+    public void Stop()
+    {
+        if (!running) return;
+        running = false;
+        ExitRemoteCapture(warpPoint: null);
+        ForceReleaseAllInjected();
+
+        watchdogTimer?.Dispose();
+        watchdogTimer = null;
+
+        uint tid = Volatile.Read(ref hookThreadId);
+        if (tid != 0)
+            PostThreadMessageW(tid, WM_QUIT, 0, 0);
+
+        if (hookThread is { IsAlive: true } t && t != Thread.CurrentThread)
+            t.Join(TimeSpan.FromSeconds(2));
+
+        hookThread = null;
+        if (ReferenceEquals(Volatile.Read(ref activeInstance), this))
+            Volatile.Write(ref activeInstance, null);
+    }
+
+    public void EnterRemoteCapture(string targetNodeId, bool swapCtrlCmd)
+    {
+        var metrics = ReadLocalScreenMetrics();
+        lock (stateGate)
+        {
+            activeTargetNodeId = targetNodeId;
+            swapCtrlCmdForTarget = swapCtrlCmd;
+            parkX = Math.Max(10, metrics.Width / 2);
+            parkY = Math.Max(10, metrics.Height / 2);
+            localModifiers = InputModifiers.None;
+            dwell.Reset();
+            failsafe.Reset();
+            capturingForRemote = true;
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            SetCursorPos(parkX, parkY);
+            var clip = new RECT { Left = parkX, Top = parkY, Right = parkX + 1, Bottom = parkY + 1 };
+            ClipCursor(in clip);
+        }
+    }
+
+    public void ExitRemoteCapture((int X, int Y)? warpPoint)
+    {
+        bool wasCapturing;
+        lock (stateGate)
+        {
+            wasCapturing = capturingForRemote;
+            capturingForRemote = false;
+            activeTargetNodeId = null;
+            localModifiers = InputModifiers.None;
+            dwell.Reset();
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            ClipCursorNull(nint.Zero);
+            if (wasCapturing && warpPoint is { } pt)
+                SetCursorPos(pt.X, pt.Y);
+        }
+    }
+
+    public void BeginRemoteTargetSession(string controllerNodeId, ScreenEdge entryEdge, int normalizedCoord)
+    {
+        var metrics = ReadLocalScreenMetrics();
+        var (tx, ty) = MeshLayoutEngine.MapEntryPoint(entryEdge, normalizedCoord, metrics.Width, metrics.Height);
+        lock (stateGate)
+        {
+            remoteControllerNodeId = controllerNodeId;
+            returnEdge = entryEdge;
+        }
+        watchdog.RecordActivity(Environment.TickCount64);
+        if (OperatingSystem.IsWindows())
+            SetCursorPos(tx, ty);
+    }
+
+    public void InjectInputEvent(in InputEvent ev, string? unicodeText)
+    {
+        if (!OperatingSystem.IsWindows() || disposed) return;
+        long now = Environment.TickCount64;
+
+        switch (ev.Kind)
+        {
+            case InputEventKind.Heartbeat:
+                watchdog.RecordActivity(now);
+                break;
+
+            case InputEventKind.ReleaseAll:
+                ForceReleaseAllInjected();
+                break;
+
+            case InputEventKind.EdgeEnter:
+                BeginRemoteTargetSession(remoteControllerNodeId ?? "", (ScreenEdge)ev.Flags, ev.Dy != 0 ? ev.Dy : ev.Dx);
+                break;
+
+            case InputEventKind.MouseRel:
+                watchdog.RecordActivity(now);
+                SendMouseInput(ev.Dx, ev.Dy, 0, MOUSEEVENTF_MOVE);
+                CheckReturnEdgeAfterMove();
+                break;
+
+            case InputEventKind.MouseAbs:
+                watchdog.RecordActivity(now);
+                SendMouseInput(ev.Dx, ev.Dy, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
+                CheckReturnEdgeAfterMove();
+                break;
+
+            case InputEventKind.MouseButton:
+            {
+                bool down = (ev.Flags & (ushort)InputEventFlags.Pressed) != 0;
+                watchdog.RecordMouseButton(ev.HidUsage, down, now);
+                InjectMouseButton(ev.HidUsage, down);
+                break;
+            }
+
+            case InputEventKind.MouseWheel:
+                watchdog.RecordActivity(now);
+                if (ev.Dy != 0)
+                    SendMouseInput(0, 0, unchecked((uint)ev.Dy), MOUSEEVENTF_WHEEL);
+                if (ev.Dx != 0)
+                    SendMouseInput(0, 0, unchecked((uint)ev.Dx), MOUSEEVENTF_HWHEEL);
+                break;
+
+            case InputEventKind.Key:
+            {
+                bool down = (ev.Flags & (ushort)InputEventFlags.Pressed) != 0;
+                bool swap = (ev.Flags & (ushort)InputEventFlags.SwapCtrlCmd) != 0;
+                var (hid, _) = HidKeyMap.ApplySwapCtrlCmd(ev.HidUsage, ev.Modifiers, swap);
+                watchdog.RecordKey(hid, down, now);
+                InjectHidKey(hid, down);
+                break;
+            }
+
+            case InputEventKind.UnicodeText:
+                watchdog.RecordActivity(now);
+                if (!string.IsNullOrEmpty(unicodeText))
+                    InjectUnicodeText(unicodeText);
+                break;
+        }
+    }
+
+    public void ForceReleaseAllInjected()
+    {
+        var (keys, buttons) = watchdog.ReleaseAll();
+        lock (stateGate)
+        {
+            remoteControllerNodeId = null;
+            returnEdge = null;
+        }
+
+        if (!OperatingSystem.IsWindows()) return;
+        foreach (ushort btn in buttons)
+            InjectMouseButton(btn, down: false);
+        foreach (ushort hid in keys)
+            InjectHidKey(hid, down: false);
+    }
+
+    private void PollWatchdog()
+    {
+        var (timedOut, keys, buttons) = watchdog.CheckTimeout(Environment.TickCount64, KvmInputWatchdog.DefaultTimeoutMs);
+        if (!timedOut) return;
+
+        lock (stateGate)
+        {
+            remoteControllerNodeId = null;
+            returnEdge = null;
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (ushort btn in buttons)
+                InjectMouseButton(btn, down: false);
+            foreach (ushort hid in keys)
+                InjectHidKey(hid, down: false);
+        }
+        Log?.Invoke($"KVM 500ms watchdog auto-released {keys.Length} key(s) and {buttons.Length} button(s).");
+    }
+
+    private void CheckReturnEdgeAfterMove()
+    {
+        ScreenEdge? expectedEdge;
+        lock (stateGate) expectedEdge = returnEdge;
+        if (expectedEdge is null || !GetCursorPos(out var pt)) return;
+
+        var metrics = ReadLocalScreenMetrics();
+        bool hit = expectedEdge switch
+        {
+            ScreenEdge.Left => pt.X <= 0,
+            ScreenEdge.Right => pt.X >= metrics.Width - 1,
+            ScreenEdge.Top => pt.Y <= 0,
+            ScreenEdge.Bottom => pt.Y >= metrics.Height - 1,
+            _ => false
+        };
+        if (!hit) return;
+
+        double frac = expectedEdge is ScreenEdge.Left or ScreenEdge.Right
+            ? Math.Clamp((double)pt.Y / Math.Max(metrics.Height - 1, 1), 0.0, 1.0)
+            : Math.Clamp((double)pt.X / Math.Max(metrics.Width - 1, 1), 0.0, 1.0);
+        int norm = (int)Math.Round(frac * 65535.0);
+        ForceReleaseAllInjected();
+        ReturnEdgeHit?.Invoke(expectedEdge.Value, norm);
+    }
+
+    private unsafe void RunHookLoop()
+    {
+        hookThreadId = GetCurrentThreadId();
+        nint mod = GetModuleHandleW(null);
+        delegate* unmanaged[Stdcall]<int, nint, nint, nint> mouseProc = &LowLevelMouseProc;
+        delegate* unmanaged[Stdcall]<int, nint, nint, nint> keyProc = &LowLevelKeyboardProc;
+
+        mouseHook = SetWindowsHookExW(WH_MOUSE_LL, (nint)mouseProc, mod, 0);
+        keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, (nint)keyProc, mod, 0);
+
+        if (mouseHook == nint.Zero || keyboardHook == nint.Zero)
+            Log?.Invoke($"Windows KVM hooks partially unavailable (mouse={mouseHook != 0}, key={keyboardHook != 0}, err={Marshal.GetLastPInvokeError()})");
+
+        try
+        {
+            while (running && GetMessageW(out var msg, nint.Zero, 0, 0) > 0)
+            {
+                TranslateMessage(in msg);
+                DispatchMessageW(in msg);
+            }
+        }
+        finally
+        {
+            if (mouseHook != nint.Zero) { UnhookWindowsHookEx(mouseHook); mouseHook = nint.Zero; }
+            if (keyboardHook != nint.Zero) { UnhookWindowsHookEx(keyboardHook); keyboardHook = nint.Zero; }
+            hookThreadId = 0;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static nint LowLevelMouseProc(int nCode, nint wParam, nint lParam)
+    {
+        var self = Volatile.Read(ref activeInstance);
+        if (nCode >= 0 && self is not null && self.HandleLowLevelMouse((uint)wParam, lParam))
+            return 1;
+        return CallNextHookEx(nint.Zero, nCode, wParam, lParam);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static nint LowLevelKeyboardProc(int nCode, nint wParam, nint lParam)
+    {
+        var self = Volatile.Read(ref activeInstance);
+        if (nCode >= 0 && self is not null && self.HandleLowLevelKeyboard((uint)wParam, lParam))
+            return 1;
+        return CallNextHookEx(nint.Zero, nCode, wParam, lParam);
+    }
+
+    private unsafe bool HandleLowLevelMouse(uint msg, nint lParam)
+    {
+        var info = *(MSLLHOOKSTRUCT*)lParam;
+        if (info.dwExtraInfo == BackThreadInjectTag || (info.flags & LLMHF_INJECTED) != 0)
+            return false;
+
+        ulong ts = (ulong)(Stopwatch.GetTimestamp() * 1_000_000L / Stopwatch.Frequency);
+        if (!capturingForRemote)
+        {
+            if (msg == WM_MOUSEMOVE)
+            {
+                var metrics = ReadLocalScreenMetrics();
+                ScreenEdge? edge = null;
+                if (info.pt.X <= 0) edge = ScreenEdge.Left;
+                else if (info.pt.X >= metrics.Width - 1) edge = ScreenEdge.Right;
+                else if (info.pt.Y <= 0) edge = ScreenEdge.Top;
+                else if (info.pt.Y >= metrics.Height - 1) edge = ScreenEdge.Bottom;
+
+                if (dwell.Update(edge, Environment.TickCount64, edgeDwellMs) && edge is not null)
+                {
+                    var decision = layout.ResolveEdgeCrossing(localNodeId, edge.Value, info.pt.X, info.pt.Y, cornerDeadZonePx);
+                    if (decision is not null)
+                    {
+                        dwell.Reset();
+                        EdgeCrossed?.Invoke(decision);
+                    }
+                }
+            }
+            return false;
+        }
+
+        // Capturing for remote peer: suppress local mouse and forward compact binary input event!
+        switch (msg)
+        {
+            case WM_MOUSEMOVE:
+            {
+                int dx = info.pt.X - parkX;
+                int dy = info.pt.Y - parkY;
+                if (dx != 0 || dy != 0)
+                {
+                    CapturedInput?.Invoke(new InputEvent(InputEventKind.MouseRel, 0, 0, localModifiers, dx, dy, ts), null);
+                }
+                return true;
+            }
+            case WM_LBUTTONDOWN:
+            case WM_LBUTTONUP:
+                CapturedInput?.Invoke(new InputEvent(InputEventKind.MouseButton,
+                    msg == WM_LBUTTONDOWN ? (ushort)InputEventFlags.Pressed : (ushort)0, MouseButtonId.Left, localModifiers, 0, 0, ts), null);
+                return true;
+            case WM_RBUTTONDOWN:
+            case WM_RBUTTONUP:
+                CapturedInput?.Invoke(new InputEvent(InputEventKind.MouseButton,
+                    msg == WM_RBUTTONDOWN ? (ushort)InputEventFlags.Pressed : (ushort)0, MouseButtonId.Right, localModifiers, 0, 0, ts), null);
+                return true;
+            case WM_MBUTTONDOWN:
+            case WM_MBUTTONUP:
+                CapturedInput?.Invoke(new InputEvent(InputEventKind.MouseButton,
+                    msg == WM_MBUTTONDOWN ? (ushort)InputEventFlags.Pressed : (ushort)0, MouseButtonId.Middle, localModifiers, 0, 0, ts), null);
+                return true;
+            case WM_XBUTTONDOWN:
+            case WM_XBUTTONUP:
+            {
+                ushort xBtn = (ushort)(info.mouseData >> 16);
+                ushort btnId = xBtn == 2 ? MouseButtonId.X2 : MouseButtonId.X1;
+                CapturedInput?.Invoke(new InputEvent(InputEventKind.MouseButton,
+                    msg == WM_XBUTTONDOWN ? (ushort)InputEventFlags.Pressed : (ushort)0, btnId, localModifiers, 0, 0, ts), null);
+                return true;
+            }
+            case WM_MOUSEWHEEL:
+            {
+                short delta = unchecked((short)(info.mouseData >> 16));
+                CapturedInput?.Invoke(new InputEvent(InputEventKind.MouseWheel, (ushort)InputEventFlags.HighRes, 0, localModifiers, 0, delta, ts), null);
+                return true;
+            }
+            case WM_MOUSEHWHEEL:
+            {
+                short delta = unchecked((short)(info.mouseData >> 16));
+                CapturedInput?.Invoke(new InputEvent(InputEventKind.MouseWheel, (ushort)InputEventFlags.HighRes, 0, localModifiers, delta, 0, ts), null);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private unsafe bool HandleLowLevelKeyboard(uint msg, nint lParam)
+    {
+        var info = *(KBDLLHOOKSTRUCT*)lParam;
+        if (info.dwExtraInfo == BackThreadInjectTag)
+            return false;
+
+        bool isDown = msg is WM_KEYDOWN or WM_SYSKEYDOWN;
+        bool isUp = msg is WM_KEYUP or WM_SYSKEYUP;
+        if (!isDown && !isUp) return false;
+
+        if (!capturingForRemote)
+            return false;
+
+        ulong ts = (ulong)(Stopwatch.GetTimestamp() * 1_000_000L / Stopwatch.Frequency);
+
+        // Vietnamese IME (UniKey/EVKey/Windows Telex) often injects composed Unicode via VK_PACKET.
+        if (info.vkCode == VK_PACKET && isDown)
+        {
+            char ch = (char)(info.scanCode & 0xFFFF);
+            if (ch != '\0')
+                CapturedInput?.Invoke(new InputEvent(InputEventKind.UnicodeText, 0, 0, localModifiers, 0, 0, ts), ch.ToString());
+            return true;
+        }
+
+        if ((info.flags & LLKHF_INJECTED) != 0)
+            return false;
+
+        bool isExtended = (info.flags & LLKHF_EXTENDED) != 0;
+        ushort hid = HidKeyMap.WindowsVkToHid((ushort)info.vkCode, isExtended);
+        if (hid == 0) return true;
+
+        UpdateLocalModifiers(hid, isDown);
+
+        if (isDown && failsafe.CheckKeyDown(hid, localModifiers, Environment.TickCount64))
+        {
+            ExitRemoteCapture(warpPoint: null);
+            FailsafeReleased?.Invoke();
+            return true;
+        }
+
+        ushort flags = isDown ? (ushort)InputEventFlags.Pressed : (ushort)0;
+        if (swapCtrlCmdForTarget)
+            flags |= (ushort)InputEventFlags.SwapCtrlCmd;
+
+        CapturedInput?.Invoke(new InputEvent(InputEventKind.Key, flags, hid, localModifiers, 0, 0, ts), null);
+        return true;
+    }
+
+    private void UpdateLocalModifiers(ushort hid, bool down)
+    {
+        InputModifiers bit = hid switch
+        {
+            HidKeyMap.HidLeftCtrl => InputModifiers.LeftCtrl,
+            HidKeyMap.HidLeftShift => InputModifiers.LeftShift,
+            HidKeyMap.HidLeftAlt => InputModifiers.LeftAlt,
+            HidKeyMap.HidLeftGui => InputModifiers.LeftMeta,
+            HidKeyMap.HidRightCtrl => InputModifiers.RightCtrl,
+            HidKeyMap.HidRightShift => InputModifiers.RightShift,
+            HidKeyMap.HidRightAlt => InputModifiers.RightAlt,
+            HidKeyMap.HidRightGui => InputModifiers.RightMeta,
+            _ => InputModifiers.None
+        };
+        if (bit == InputModifiers.None) return;
+        if (down) localModifiers |= bit;
+        else localModifiers &= ~bit;
+    }
+
+    private static unsafe void SendMouseInput(int dx, int dy, uint mouseData, uint flags)
+    {
+        var input = new INPUT
+        {
+            Type = INPUT_MOUSE,
+            Data = new INPUTUNION
+            {
+                Mouse = new MOUSEINPUT
+                {
+                    Dx = dx,
+                    Dy = dy,
+                    MouseData = mouseData,
+                    DwFlags = flags,
+                    Time = 0,
+                    DwExtraInfo = BackThreadInjectTag
+                }
+            }
+        };
+        SendInput(1, &input, sizeof(INPUT));
+    }
+
+    private static void InjectMouseButton(ushort buttonId, bool down)
+    {
+        uint flags;
+        uint data = 0;
+        switch (buttonId)
+        {
+            case MouseButtonId.Left:
+                flags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
+                break;
+            case MouseButtonId.Right:
+                flags = down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
+                break;
+            case MouseButtonId.Middle:
+                flags = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
+                break;
+            case MouseButtonId.X1:
+                flags = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP;
+                data = 1;
+                break;
+            case MouseButtonId.X2:
+                flags = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP;
+                data = 2;
+                break;
+            default:
+                return;
+        }
+        SendMouseInput(0, 0, data, flags);
+    }
+
+    private static unsafe void InjectHidKey(ushort hidUsage, bool down)
+    {
+        if (!HidKeyMap.TryHidToWindowsVk(hidUsage, out ushort vk, out bool extended))
+            return;
+
+        uint scan = MapVirtualKeyW(vk, 0);
+        uint flags = (down ? 0u : KEYEVENTF_KEYUP) | (extended ? KEYEVENTF_EXTENDEDKEY : 0u);
+        if (scan != 0) flags |= KEYEVENTF_SCANCODE;
+
+        var input = new INPUT
+        {
+            Type = INPUT_KEYBOARD,
+            Data = new INPUTUNION
+            {
+                Keyboard = new KEYBDINPUT
+                {
+                    WVk = scan != 0 ? (ushort)0 : vk,
+                    WScan = (ushort)scan,
+                    DwFlags = flags,
+                    Time = 0,
+                    DwExtraInfo = BackThreadInjectTag
+                }
+            }
+        };
+        SendInput(1, &input, sizeof(INPUT));
+    }
+
+    private static unsafe void InjectUnicodeText(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        // Inject each UTF-16 code unit (handles Vietnamese composed chars + surrogate pairs cleanly).
+        var inputs = new INPUT[text.Length * 2];
+        int n = 0;
+        foreach (char ch in text)
+        {
+            inputs[n++] = new INPUT
+            {
+                Type = INPUT_KEYBOARD,
+                Data = new INPUTUNION
+                {
+                    Keyboard = new KEYBDINPUT
+                    {
+                        WVk = 0,
+                        WScan = ch,
+                        DwFlags = KEYEVENTF_UNICODE,
+                        Time = 0,
+                        DwExtraInfo = BackThreadInjectTag
+                    }
+                }
+            };
+            inputs[n++] = new INPUT
+            {
+                Type = INPUT_KEYBOARD,
+                Data = new INPUTUNION
+                {
+                    Keyboard = new KEYBDINPUT
+                    {
+                        WVk = 0,
+                        WScan = ch,
+                        DwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                        Time = 0,
+                        DwExtraInfo = BackThreadInjectTag
+                    }
+                }
+            };
+        }
+
+        fixed (INPUT* ptr = inputs)
+        {
+            SendInput((uint)n, ptr, sizeof(INPUT));
+        }
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        Stop();
+    }
+
+    // Native Win32 structs & AOT-safe LibraryImport declarations
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X; public int Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSG { public nint hwnd; public uint message; public nint wParam; public nint lParam; public uint time; public POINT pt; public uint lPrivate; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSLLHOOKSTRUCT { public POINT pt; public uint mouseData; public uint flags; public uint time; public nuint dwExtraInfo; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KBDLLHOOKSTRUCT { public uint vkCode; public uint scanCode; public uint flags; public uint time; public nuint dwExtraInfo; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MOUSEINPUT { public int Dx; public int Dy; public uint MouseData; public uint DwFlags; public uint Time; public nuint DwExtraInfo; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KEYBDINPUT { public ushort WVk; public ushort WScan; public uint DwFlags; public uint Time; public nuint DwExtraInfo; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HARDWAREINPUT { public uint UMsg; public ushort WParamL; public ushort WParamH; }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct INPUTUNION
+    {
+        [FieldOffset(0)] public MOUSEINPUT Mouse;
+        [FieldOffset(0)] public KEYBDINPUT Keyboard;
+        [FieldOffset(0)] public HARDWAREINPUT Hardware;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT
+    {
+        public uint Type;
+        public INPUTUNION Data;
+    }
+
+    [LibraryImport("kernel32.dll", EntryPoint = "GetModuleHandleW", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial nint GetModuleHandleW(string? moduleName);
+
+    [LibraryImport("kernel32.dll")]
+    private static partial uint GetCurrentThreadId();
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    private static partial nint SetWindowsHookExW(int idHook, nint lpfn, nint hMod, uint dwThreadId);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool UnhookWindowsHookEx(nint hhk);
+
+    [LibraryImport("user32.dll")]
+    private static partial nint CallNextHookEx(nint hhk, int nCode, nint wParam, nint lParam);
+
+    [LibraryImport("user32.dll")]
+    private static partial int GetMessageW(out MSG lpMsg, nint hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool TranslateMessage(in MSG lpMsg);
+
+    [LibraryImport("user32.dll")]
+    private static partial nint DispatchMessageW(in MSG lpMsg);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool PostThreadMessageW(uint idThread, uint msg, nint wParam, nint lParam);
+
+    [LibraryImport("user32.dll")]
+    private static partial int GetSystemMetrics(int nIndex);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetCursorPos(out POINT lpPoint);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetCursorPos(int x, int y);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ClipCursor(in RECT lpRect);
+
+    [LibraryImport("user32.dll", EntryPoint = "ClipCursor")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ClipCursorNull(nint lpRect);
+
+    [LibraryImport("user32.dll")]
+    private static partial uint MapVirtualKeyW(uint uCode, uint uMapType);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    private static unsafe partial uint SendInput(uint cInputs, INPUT* pInputs, int cbSize);
+}

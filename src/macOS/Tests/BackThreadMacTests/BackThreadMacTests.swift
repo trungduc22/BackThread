@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import BackThreadMacCore
 
@@ -19,18 +20,193 @@ final class BackThreadMacTests: XCTestCase {
         XCTAssertEqual(decoded.id, "abc-1")
     }
 
-    func testPairingUriAndSingleUseClaim() throws {
+    func testInputChannel8AndC11InputWireRoundTrip() throws {
+        // 1. Relative mouse event -> exact 24-byte C11 layout
+        let rel = BTInputPayload(kind: .mouseRel, flags: 0, hidUsage: 0, modifiers: [.leftShift], dx: -42, dy: 17, eventTimeUs: 0x0102030405060708)
+        let rawRel = try BTInputWireCodec.encode(rel)
+        XCTAssertEqual(rawRel.count, 24)
+        XCTAssertEqual(rawRel[0], 1)
+        XCTAssertEqual(rawRel[1], BTInputEventKind.mouseRel.rawValue)
+
+        let wireFrame = try BTWireCodec.encodeFrame(BTWireFrame(channel: .input, sequence: 12, timestamp: 999, payload: rawRel))
+        let wireHdr = try BTWireCodec.decodeHeader(wireFrame.prefix(BTWireCodec.headerSize))
+        XCTAssertEqual(wireHdr.channel, BTLogicalChannel.input.rawValue)
+        XCTAssertEqual(wireHdr.length, 24)
+
+        let decodedRel = try BTInputWireCodec.decode(wireFrame.dropFirst(BTWireCodec.headerSize))
+        XCTAssertEqual(decodedRel, rel)
+
+        // 2. Vietnamese UTF-8 Unicode text commit
+        let viText = "Tiếng Việt ăâđêôơư 🚀"
+        let textPayload = BTInputPayload(kind: .unicodeText, eventTimeUs: 777, unicodeText: viText)
+        let rawText = try BTInputWireCodec.encode(textPayload)
+        XCTAssertEqual(rawText.count, 24 + Data(viText.utf8).count)
+        let decodedText = try BTInputWireCodec.decode(rawText)
+        XCTAssertEqual(decodedText.kind, .unicodeText)
+        XCTAssertEqual(decodedText.unicodeText, viText)
+
+        // 3. Reject malformed frames (invalid edge, trailing bytes, oversized channel 8)
+        XCTAssertThrowsError(try BTInputWireCodec.encode(BTInputPayload(kind: .edgeEnter, flags: 9)))
+        var bad = rawRel
+        bad.append(0xFF)
+        XCTAssertThrowsError(try BTInputWireCodec.decode(bad))
+        XCTAssertThrowsError(try BTWireCodec.encodeFrame(BTWireFrame(channel: .input, sequence: 1, payload: Data(count: 4097))))
+    }
+
+    func testMeshLayoutAdjacencyDwellDeadZoneAndProportionalMapping() {
+        let layout = BTMeshLayoutEngine()
+        layout.upsert(BTMeshNodeLayout(nodeId: "mac", name: "Hackintosh", deviceKind: "macos", role: "Master", width: 2560, height: 1440, scale: 2.0, layoutX: 0, layoutY: 0, online: true, isLocal: true), preserveSavedPosition: false)
+        layout.upsert(BTMeshNodeLayout(nodeId: "win", name: "Windows PC", deviceKind: "windows", role: "Peer", width: 1920, height: 1080, scale: 1.0, layoutX: 2560, layoutY: 0, online: true, isLocal: false), preserveSavedPosition: false)
+
+        // Corner dead-zone rejects y=10 and y=1430
+        XCTAssertNil(layout.resolveEdgeCrossing(sourceNodeId: "mac", edge: .right, localX: 2559, localY: 10, cornerDeadZonePx: 24))
+        XCTAssertNil(layout.resolveEdgeCrossing(sourceNodeId: "mac", edge: .right, localX: 2559, localY: 1430, cornerDeadZonePx: 24))
+
+        // Mid-edge crossing maps onto Windows left edge proportionally
+        let crossing = layout.resolveEdgeCrossing(sourceNodeId: "mac", edge: .right, localX: 2559, localY: 540, cornerDeadZonePx: 24)
+        XCTAssertNotNil(crossing)
+        XCTAssertEqual(crossing?.targetNodeId, "win")
+        XCTAssertEqual(crossing?.entryEdge, .left)
+        XCTAssertEqual(crossing?.targetX, 4)
+        XCTAssertGreaterThan(crossing?.targetY ?? 0, 400)
+        XCTAssertLessThan(crossing?.targetY ?? 1080, 700)
+
+        // Anti-accidental dwell tracker
+        let dwell = BTEdgeDwellTracker()
+        XCTAssertFalse(dwell.update(edge: .right, nowMs: 1000, dwellMs: 120))
+        XCTAssertFalse(dwell.update(edge: .right, nowMs: 1119, dwellMs: 120))
+        XCTAssertTrue(dwell.update(edge: .right, nowMs: 1120, dwellMs: 120))
+        XCTAssertFalse(dwell.update(edge: nil, nowMs: 1130, dwellMs: 120))
+        XCTAssertFalse(dwell.update(edge: .right, nowMs: 1140, dwellMs: 120))
+    }
+
+    func testHidKeyMappingAndCtrlCmdSwap() {
+        XCTAssertEqual(BTHidKeyMap.macKeyCodeToHid(0x08), 0x06) // 'C'
+        XCTAssertEqual(BTHidKeyMap.hidToMacKeyCode(0x06), 0x08)
+
+        let swapped = BTHidKeyMap.applySwapCtrlCmd(hidUsage: BTHidKeyMap.hidLeftCtrl, modifiers: [.leftCtrl, .leftShift], swap: true)
+        XCTAssertEqual(swapped.0, BTHidKeyMap.hidLeftGui)
+        XCTAssertTrue(swapped.1.contains(.leftMeta))
+        XCTAssertFalse(swapped.1.contains(.leftCtrl))
+        XCTAssertTrue(swapped.1.contains(.leftShift))
+    }
+
+    func testKvmWatchdog500msAutoReleaseAndFailsafeHotkeys() {
+        let wd = BTKvmInputWatchdog()
+        wd.recordKey(hidUsage: 0x04, pressed: true, nowMs: 1000)
+        wd.recordKey(hidUsage: BTHidKeyMap.hidLeftCtrl, pressed: true, nowMs: 1010)
+        wd.recordMouseButton(buttonId: BTMouseButtonId.left, pressed: true, nowMs: 1020)
+
+        XCTAssertFalse(wd.checkTimeout(nowMs: 1519, timeoutMs: 500).timedOut)
+        let expired = wd.checkTimeout(nowMs: 1520, timeoutMs: 500)
+        XCTAssertTrue(expired.timedOut)
+        XCTAssertEqual(expired.keys.count, 2)
+        XCTAssertEqual(expired.buttons.count, 1)
+        XCTAssertEqual(wd.heldKeyCount, 0)
+        XCTAssertEqual(wd.heldButtonCount, 0)
+
+        let fs = BTFailsafeHotkeyDetector()
+        XCTAssertFalse(fs.checkKeyDown(hidUsage: BTHidKeyMap.hidHome, modifiers: [.leftCtrl], nowMs: 100))
+        XCTAssertTrue(fs.checkKeyDown(hidUsage: BTHidKeyMap.hidHome, modifiers: [.leftCtrl, .leftAlt], nowMs: 200))
+        XCTAssertFalse(fs.checkKeyDown(hidUsage: BTHidKeyMap.hidScrollLock, modifiers: [], nowMs: 1000))
+        XCTAssertFalse(fs.checkKeyDown(hidUsage: BTHidKeyMap.hidScrollLock, modifiers: [], nowMs: 1500))
+        XCTAssertTrue(fs.checkKeyDown(hidUsage: BTHidKeyMap.hidScrollLock, modifiers: [], nowMs: 1750))
+    }
+
+    func testBulkSmartHybridPolicyPathGuardAndStreamingWithSha256() throws {
+        let limit25MB: Int64 = 25 * 1024 * 1024
+        XCTAssertEqual(BTBulkStreamProtocol.classifyTransferMode([BTBulkDragItemManifest(index: 0, name: "a.pdf", isDirectory: false, size: limit25MB, modifiedUnixMs: 0)]), "speculative")
+        XCTAssertEqual(BTBulkStreamProtocol.classifyTransferMode([BTBulkDragItemManifest(index: 0, name: "b.iso", isDirectory: false, size: limit25MB + 1, modifiedUnixMs: 0)]), "promise")
+        XCTAssertEqual(BTBulkStreamProtocol.classifyTransferMode([BTBulkDragItemManifest(index: 0, name: "dir", isDirectory: true, size: 0, modifiedUnixMs: 0)]), "promise")
+
+        for bad in ["../escape.txt", "/etc/passwd", "C:\\evil.txt", "CON", "NUL.txt", "LPT1.bin", "trailing.", "bad:name"] {
+            XCTAssertThrowsError(try BTBulkPathGuard.validateRelativePath(bad), "Should reject \(bad)")
+        }
+        XCTAssertEqual(try BTBulkPathGuard.validateRelativePath("sub\\nested\\ok.txt"), "sub/nested/ok.txt")
+
+        // Streaming file & nested directory round-trip (zero temp zip) + SHA-256 tamper rejection
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("bt-bulk-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let srcFile = tmp.appendingPathComponent("hello.bin")
+        let payload = Data((0..<(96 * 1024 + 33)).map { UInt8($0 & 0xFF) })
+        try payload.write(to: srcFile)
+
+        var packets: [(UInt8, Data)] = []
+        let sentSha = try BTBulkStreamProtocol.streamFile(at: srcFile) { raw in
+            let kind = raw[0]
+            packets.append((kind, raw.dropFirst(5)))
+        }
+        var cursor = 0
+        let dstFile = tmp.appendingPathComponent("out/hello.bin")
+        let recvSha = try BTBulkStreamProtocol.receiveFile(to: dstFile) {
+            let p = packets[cursor]
+            cursor += 1
+            return p
+        }
+        XCTAssertEqual(sentSha, recvSha)
+        XCTAssertEqual(try Data(contentsOf: dstFile), payload)
+        XCTAssertTrue(fm.fileExists(atPath: srcFile.path)) // Copy semantics: source preserved!
+
+        // Tamper SHA-256 trailer -> must throw sha256Mismatch & clean up partial file
+        packets[packets.count - 1] = (BTBulkStreamProtocol.kindEnd, Data(repeating: 0, count: 32))
+        cursor = 0
+        let badDst = tmp.appendingPathComponent("out/bad.bin")
+        XCTAssertThrowsError(try BTBulkStreamProtocol.receiveFile(to: badDst) {
+            let p = packets[cursor]
+            cursor += 1
+            return p
+        })
+        XCTAssertFalse(fm.fileExists(atPath: badDst.path))
+
+        // Streaming nested directory round-trip (zero temp zip!)
+        let srcDir = tmp.appendingPathComponent("SrcFolder", isDirectory: true)
+        let nestedDir = srcDir.appendingPathComponent("a/b", isDirectory: true)
+        let emptyDir = srcDir.appendingPathComponent("empty", isDirectory: true)
+        try fm.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+        let viData = Data("Tiếng Việt trong thư mục Mac ↔ Win".utf8)
+        try viData.write(to: nestedDir.appendingPathComponent("readme.txt"))
+
+        var dirPackets: [(UInt8, Data)] = []
+        let sentDirSha = try BTBulkStreamProtocol.streamDirectory(at: srcDir) { raw in
+            dirPackets.append((raw[0], raw.dropFirst(5)))
+        }
+        var dirIdx = 0
+        let dstDir = tmp.appendingPathComponent("DstFolder", isDirectory: true)
+        let recvDirSha = try BTBulkStreamProtocol.receiveDirectory(to: dstDir) {
+            let p = dirPackets[dirIdx]
+            dirIdx += 1
+            return p
+        }
+        XCTAssertEqual(sentDirSha, recvDirSha)
+        XCTAssertTrue(fm.fileExists(atPath: dstDir.appendingPathComponent("empty").path))
+        XCTAssertEqual(try Data(contentsOf: dstDir.appendingPathComponent("a/b/readme.txt")), viData)
+    }
+
+    func testPairingUriAndSingleUseClaimAndParser() throws {
+        let fp = String(repeating: "a", count: 64)
         let uri = BTPairingManager.buildPairingURI(
             pcName: "Hackintosh Mac",
-            fingerprintHex: String(repeating: "a", count: 64),
+            fingerprintHex: fp,
             port: 23453,
             hosts: ["192.168.1.50"],
             oneTimeCode: "code123"
         )
         XCTAssertTrue(uri.hasPrefix("backthread://pair#v=1"))
-        XCTAssertTrue(uri.contains("&fp=" + String(repeating: "a", count: 64)))
+        XCTAssertTrue(uri.contains("&fp=" + fp))
         XCTAssertTrue(uri.contains("&port=23453"))
         XCTAssertTrue(uri.contains("&c=code123"))
+
+        let parsed = BTPairingURIParser.parse(uri)
+        XCTAssertEqual(parsed?.pcName, "Hackintosh Mac")
+        XCTAssertEqual(parsed?.fingerprintHex, fp)
+        XCTAssertEqual(parsed?.port, 23453)
+        XCTAssertEqual(parsed?.hosts, ["192.168.1.50"])
+        XCTAssertEqual(parsed?.oneTimeCode, "code123")
+        XCTAssertNil(BTPairingURIParser.parse("https://example.com"))
 
         let key = Data(repeating: 0x42, count: 32)
         let p1 = BTAuth.proof(key: key, role: "host", serverNonce: String(repeating: "0", count: 64), clientNonce: String(repeating: "1", count: 64))
@@ -48,7 +224,7 @@ final class BackThreadMacTests: XCTestCase {
         XCTAssertEqual(pkts48[0].count, 3840)
 
         packer.reset()
-        let samples44k = [Float](repeating: 0.5, count: 1764 * 2) // 40ms at 44.1kHz -> ~2 packets at 48kHz
+        let samples44k = [Float](repeating: 0.5, count: 1764 * 2)
         let pkts44 = samples44k.withUnsafeBufferPointer {
             packer.appendInterleavedFloat32(samples: $0, sampleRate: 44_100.0, channels: 2)
         }

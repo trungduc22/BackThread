@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 using BackThread.Audio;
 using BackThread.Events;
+using BackThread.Host.Mesh;
 using BackThread.Host.StreamDeck;
 using BackThread.Media;
 using BackThread.Transport;
@@ -77,6 +78,7 @@ public sealed partial class HostRuntime : IDisposable
     public ChargeGuardService ChargeGuard { get; }
     public DevSessionMonitor DevMonitor { get; }
     public OmniPushProvisioningService OmniPush { get; }
+    public MeshCoordinator Mesh { get; }
 
     public PowerProfile PowerProfile
     {
@@ -101,8 +103,8 @@ public sealed partial class HostRuntime : IDisposable
         this.config = config;
         Senses = new(config);
         Gestures = new(config);
-        if (config.MaxPeerSessions is < 1 or > 4)
-            throw new InvalidDataException("maxPeerSessions must be between 1 and 4.");
+        if (config.MaxPeerSessions is < 1 or > 8)
+            throw new InvalidDataException("maxPeerSessions must be between 1 and 8.");
         peers = new PeerSessions(config.MaxPeerSessions, TimeSpan.FromSeconds(45));
         this.endpointAudio = audioController ?? new WindowsEndpointAudio();
         this.telemetryProvider = telemetryProvider ?? new SystemTelemetryProvider();
@@ -128,6 +130,12 @@ public sealed partial class HostRuntime : IDisposable
             allowLoopbackOmniPushForTests,
             enableBuiltInByDefault: config.Transport != "localhost" && httpHandler is null && config.OmniPush.ServerUrls.Length == 0);
         OmniPush.Log += msg => Log?.Invoke(msg);
+        Mesh = new MeshCoordinator(
+            appDataRoot,
+            key,
+            config.MaxPeerSessions,
+            enableOsHooks: !string.Equals(config.Transport, "localhost", StringComparison.OrdinalIgnoreCase));
+        Mesh.Log += msg => Log?.Invoke(msg);
 
         string defaultRegistryName = string.Equals(config.Transport, "localhost", StringComparison.OrdinalIgnoreCase)
             ? "devices-simulator.json"
@@ -575,14 +583,22 @@ public sealed partial class HostRuntime : IDisposable
         foreach (string source in config.BlockedSources) events.BlockedSources.Add(source);
         try { await media.InitializeAsync(); } catch (Exception ex) { Log?.Invoke("Media unavailable: " + ex.Message); }
 
+        try { OmniPush.EnsureStartedIfEnabled(); }
+        catch (Exception ex) { Log?.Invoke("OmniPush built-in relay unavailable: " + ex.Message); }
+
         bool hasTrustedDevices = Devices.List().Any(d => !d.Revoked);
         if (config.Lan.Enabled || config.Transport is "wifi" or "auto" || hasTrustedDevices)
         {
             try { EnsureLanServerStarted(); }
             catch (Exception ex) { Log?.Invoke("Wi-Fi TLS listener unavailable: " + ex.Message); }
         }
-        try { OmniPush.EnsureStartedIfEnabled(); }
-        catch (Exception ex) { Log?.Invoke("OmniPush built-in relay unavailable: " + ex.Message); }
+        try
+        {
+            IPAddress bindIp = IPAddress.TryParse(config.Lan.BindAddress, out var parsedBind) ? parsedBind : IPAddress.Any;
+            int? avoidPort = OmniPush.IsEnabled ? config.OmniPush.BuiltInPort : null;
+            Mesh.Start(lanCert, lanServer?.Port ?? config.Lan.Port, avoidPort, bindIp);
+        }
+        catch (Exception ex) { Log?.Invoke("Mesh coordinator startup warning: " + ex.Message); }
 
         // Bounded 2-worker command queue replaces unbounded Task.Run dispatch on weak PCs.
         var queue = Channel.CreateBounded<Func<Task>>(new BoundedChannelOptions(32) { FullMode = BoundedChannelFullMode.Wait });
@@ -776,11 +792,15 @@ public sealed partial class HostRuntime : IDisposable
                 var hello = await conn.RequestAsync(LogicalChannel.Control, "hello", WireJson.Object(
                     ("host", "BackThread.Host"), ("protocol", 2), ("route", route.ToString()),
                     ("peerId", peer.Id), ("pcId", peer.PcId), ("generation", peer.Generation),
+                    ("deviceKind", "windows"), ("role", Mesh.CurrentRole.ToString()),
+                    ("bulkPort", Mesh.BulkPort), ("fingerprint", lanServer?.Fingerprint),
+                    ("screenMetrics", Mesh.GetLocalScreenMetrics()),
                     ("capabilities", new[] { "hybrid-media", "buffered-media", "top-bar-notifications", "telemetry",
                         "audio-modes", "sync", "wifi-tls", "adaptive-audio", "per-app-mixer", "gpu-monitor", "offload-v2",
-                        "rules", "multi-pc-v1", "peer-mixer-v1" })), peer.Token, TimeSpan.FromSeconds(8));
+                        "rules", "multi-pc-v1", "peer-mixer-v1", "mesh-peer-v1", "kvm-v1", "file-drag-v1" })), peer.Token, TimeSpan.FromSeconds(8));
 
                 peer.SetCapabilities(hello.Body);
+                Mesh.RegisterPeerFromHello(peer.Id, deviceName, remote, conn, hello.Body);
                 if (peer.SupportsMixer && hello.Body.TryGetProperty("peerCount", out var count) && count.TryGetInt32(out var reported))
                     peer.SetPeerCount(reported);
                 Devices.UpdateFromHello(deviceId, deviceName, route, hello.Body);
@@ -814,32 +834,42 @@ public sealed partial class HostRuntime : IDisposable
                     return;
                 peers.MarkReady(peer);
                 SyncSelectedRoute();
-                SignalAudioPolicyChange();
-                RegisterPeerInAudioSync(peer);
-                await SendIfConnectedAsync(peer, LogicalChannel.Control,
-                    Message.Create("deck.snapshot", StreamDeck.BuildRemoteSnapshot(deviceConnected: true)), peer.Token);
-                if (ReferenceEquals(peers.Selected, peer))
+
+                bool isDesktopMeshOnly = peer.SupportsMeshPeer && !peer.SupportsMixer && peer.DeviceKind is "windows" or "macos";
+                if (!isDesktopMeshOnly)
                 {
-                    lock (stateGate) audioError = "";
-                    await ReconcileOnConnectAsync(conn, hello.Body, peer.Token);
-                    await ApplyConfiguredOutputModeOnConnectAsync(conn, peer.Token);
+                    SignalAudioPolicyChange();
+                    RegisterPeerInAudioSync(peer);
+                    await SendIfConnectedAsync(peer, LogicalChannel.Control,
+                        Message.Create("deck.snapshot", StreamDeck.BuildRemoteSnapshot(deviceConnected: true)), peer.Token);
+                    if (ReferenceEquals(peers.Selected, peer))
+                    {
+                        lock (stateGate) audioError = "";
+                        await ReconcileOnConnectAsync(conn, hello.Body, peer.Token);
+                        await ApplyConfiguredOutputModeOnConnectAsync(conn, peer.Token);
+                    }
+                    else
+                    {
+                        await PushAudioControlStateAsync(conn, peer.Token);
+                    }
+                    await PushAudioSyncConfigToPeerAsync(peer, GetAudioSyncSnapshot(), peer.Token);
+
+                    tasks.Add(HeartbeatAsync(peer, peer.Token));
+                    tasks.Add(AudioSyncProbeLoopAsync(peer, peer.Token));
+                    tasks.Add(MediaLoopAsync(conn, peer.Token));
+                    tasks.Add(TelemetryLoopAsync(peer, peer.Token));
+                    tasks.Add(AudioLoopAsync(peer, peer.Token));
                 }
                 else
                 {
-                    await PushAudioControlStateAsync(conn, peer.Token);
+                    tasks.Add(HeartbeatAsync(peer, peer.Token));
                 }
-                await PushAudioSyncConfigToPeerAsync(peer, GetAudioSyncSnapshot(), peer.Token);
-
-                tasks.Add(HeartbeatAsync(peer, peer.Token));
-                tasks.Add(AudioSyncProbeLoopAsync(peer, peer.Token));
-                tasks.Add(MediaLoopAsync(conn, peer.Token));
-                tasks.Add(TelemetryLoopAsync(peer, peer.Token));
-                tasks.Add(AudioLoopAsync(peer, peer.Token));
                 await await Task.WhenAny(tasks);
             }
             finally
             {
                 await lifetime.CancelAsync();
+                Mesh.UnregisterPeer(peer.Id);
                 peers.Remove(peer);
                 if (!peers.ReadyPeers().Any(p => string.Equals(p.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)))
                     AudioSync.RemoveDevice(deviceId);
@@ -1285,15 +1315,23 @@ public sealed partial class HostRuntime : IDisposable
     {
         if (!peers.IsCurrent(peer, PeerSessions.Offload))
             return;
+        if (f.Channel == LogicalChannel.Input)
+        {
+            Mesh.HandleIncomingInputFrame(peer.Id, f.Payload);
+            return;
+        }
         peer.Worker.Receive(f, m);
         if (m is null)
+            return;
+
+        if (await Mesh.TryHandleMeshMessageAsync(peer.Id, f, m, peer.Connection, ct))
             return;
 
         if (m.Type == "peers.status" && peer.SupportsMixer)
         {
             if (m.Body.TryGetProperty("generation", out var gen) && gen.TryGetInt64(out var generation) &&
                 generation == peer.Generation && m.Body.TryGetProperty("peerCount", out var count) &&
-                count.TryGetInt32(out var reported) && reported is >= 1 and <= 4)
+                count.TryGetInt32(out var reported) && reported is >= 1 and <= 8)
             {
                 if (peer.ReportedPeerCount != reported)
                 {
@@ -2609,6 +2647,7 @@ public sealed partial class HostRuntime : IDisposable
         ChargeGuard.Dispose();
         DevMonitor.Dispose();
         OmniPush.Dispose();
+        Mesh.DisposeAsync().AsTask().GetAwaiter().GetResult();
         lanCert?.Dispose();
         peers.DisposeAsync().AsTask().GetAwaiter().GetResult();
         Router.Dispose();

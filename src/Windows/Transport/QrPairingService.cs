@@ -34,6 +34,21 @@ public sealed record PairingSessionSnapshot(
     long ExpiresAtUnixMs,
     string SvgMarkup);
 
+public sealed record MeshMasterClaimResult(
+    string PcId,
+    string PcName,
+    string Fingerprint,
+    string SessionKeyHex,
+    int Port,
+    string[] Hosts);
+
+public sealed record ParsedPairingUri(
+    string PcName,
+    string Fingerprint,
+    int Port,
+    string[] Hosts,
+    string OneTimeCode);
+
 public sealed record WifiProvisionPayload(
     string PcId,
     string PcName,
@@ -144,6 +159,57 @@ public sealed class QrPairingService
             + "&port=" + tlsPort
             + "&h=" + string.Join(",", hosts.Select(Uri.EscapeDataString))
             + "&c=" + Uri.EscapeDataString(oneTimeCode);
+
+    public static bool TryParsePairingUri(string? uri, out ParsedPairingUri? parsed)
+    {
+        parsed = null;
+        if (string.IsNullOrWhiteSpace(uri)) return false;
+        string trimmed = uri.Trim();
+        int hashIdx = trimmed.IndexOf('#');
+        if (!trimmed.StartsWith("backthread://pair#", StringComparison.OrdinalIgnoreCase) || hashIdx < 0)
+            return false;
+
+        string fragment = trimmed[(hashIdx + 1)..];
+        string? pc = null, fp = null, code = null;
+        int port = 23453;
+        string[] hosts = [];
+
+        foreach (string part in fragment.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = part.IndexOf('=');
+            if (eq <= 0) continue;
+            string k = part[..eq];
+            string v = Uri.UnescapeDataString(part[(eq + 1)..]);
+            switch (k)
+            {
+                case "pc":
+                case "n":
+                    pc = v;
+                    break;
+                case "fp":
+                    fp = v.Trim().ToLowerInvariant();
+                    break;
+                case "port":
+                    if (int.TryParse(v, out int p) && p is >= 1 and <= 65535)
+                        port = p;
+                    break;
+                case "h":
+                    hosts = v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Where(h => !string.IsNullOrWhiteSpace(h)).ToArray();
+                    break;
+                case "c":
+                    code = v;
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(fp) || fp.Length != 64 || !fp.All(Uri.IsHexDigit) ||
+            string.IsNullOrWhiteSpace(code) || hosts.Length == 0)
+            return false;
+
+        parsed = new ParsedPairingUri(string.IsNullOrWhiteSpace(pc) ? hosts[0] : pc, fp, port, hosts, code);
+        return true;
+    }
 
     public static WifiProvisionPayload BuildUsbProvisionPayload(
         string pcName,

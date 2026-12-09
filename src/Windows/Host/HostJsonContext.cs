@@ -54,6 +54,23 @@ namespace BackThread.Host;
 [JsonSerializable(typeof(StreamDeck.StreamDeckActionDescriptor))]
 [JsonSerializable(typeof(StreamDeck.StreamDeckExecutionResult))]
 [JsonSerializable(typeof(StreamDeck.RemoteDeckSnapshot))]
+[JsonSerializable(typeof(Mesh.ScreenMetricsSnapshot))]
+[JsonSerializable(typeof(Mesh.MeshNodeLayout))]
+[JsonSerializable(typeof(Mesh.MeshNodeLayout[]))]
+[JsonSerializable(typeof(Mesh.MeshMasterProfile))]
+[JsonSerializable(typeof(Mesh.MeshMasterProfile[]))]
+[JsonSerializable(typeof(Mesh.MeshKvmConfig))]
+[JsonSerializable(typeof(Mesh.MeshNodePositionUpdate))]
+[JsonSerializable(typeof(Mesh.MeshNodePositionUpdate[]))]
+[JsonSerializable(typeof(Mesh.MeshLayoutUpdateRequest))]
+[JsonSerializable(typeof(Mesh.MeshRoleSetRequest))]
+[JsonSerializable(typeof(Mesh.MeshPairMasterRequest))]
+[JsonSerializable(typeof(Mesh.MeshKvmSettingsRequest))]
+[JsonSerializable(typeof(Mesh.MeshActiveTransferSnapshot))]
+[JsonSerializable(typeof(Mesh.MeshActiveTransferSnapshot[]))]
+[JsonSerializable(typeof(Mesh.MeshStatusSnapshot))]
+[JsonSerializable(typeof(Mesh.MeshMasterSummary))]
+[JsonSerializable(typeof(Mesh.MeshMasterSummary[]))]
 internal partial class HostJsonContext : JsonSerializerContext
 {
     #pragma warning disable CA2255 // Register generated contracts before the assembly's first IPC operation.

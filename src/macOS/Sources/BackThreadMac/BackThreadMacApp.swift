@@ -7,6 +7,7 @@ import SwiftUI
 
 enum BackThreadMacTab: String, CaseIterable, Identifiable {
     case overview = "Tổng quan & QR"
+    case mesh = "Mesh & KVM"
     case media = "Âm thanh & Video"
     case bridge = "Now Playing & Thông báo"
 
@@ -14,15 +15,26 @@ enum BackThreadMacTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .overview: return "qrcode"
+        case .mesh: return "display.2"
         case .media: return "speaker.wave.2.fill"
         case .bridge: return "bell.badge"
         }
     }
 }
 
+struct MacTransferItem: Identifiable, Sendable {
+    let id: String
+    let direction: String
+    let mode: String
+    let itemName: String
+    let totalBytes: Int64
+    var state: String
+    var sha256: String?
+}
+
 @Observable
 @MainActor
-final class MacHostStore: BTHostServerDelegate {
+final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
     var isServerRunning = false
     var isPeerConnected = false
     var connectedDeviceName = "Chưa kết nối"
@@ -30,11 +42,28 @@ final class MacHostStore: BTHostServerDelegate {
     var pairingURI = ""
     var reachableHosts: [String] = []
 
+    // Stage 1: Flexible Mesh Hub + Spatial KVM + Cross-OS File Drag
+    var meshRole: BTMeshRole = .master
+    var bulkPort: UInt16 = 23454
+    var maxPeerSessions = 8
+    var isKvmEnabled = true
+    var isFileDragEnabled = true
+    var edgeDwellMs = 120
+    var swapCtrlCmdForWindows = true
+    var activeKvmTargetNodeId: String?
+    var peerPairingUriInput = ""
+    var isPairingMaster = false
+    var peerClientState = "Chờ chọn Master"
+    var savedMasters: [BTMeshMasterProfile] = []
+    var discoveredMasters: [BTBonjourMaster] = []
+    var meshNodes: [BTMeshNodeLayout] = []
+    var activeTransfers: [MacTransferItem] = []
+
     var isAudioLoopbackActive = false
     var volume: Float = 1.0
     var isMuted = false
-    var audioOutputMode = "Both" // Both | PhoneOnly | PcOnly
-    var focusPolicy = "Auto"     // Auto | PhoneVideo | MacAudio | Both
+    var audioOutputMode = "Both"
+    var focusPolicy = "Auto"
 
     var offloadUrlText = ""
     var qualityCap = "auto"
@@ -54,6 +83,17 @@ final class MacHostStore: BTHostServerDelegate {
     var logs: [String] = []
 
     private var server: BTTlsHostServer?
+    private var bulkServer: BTBulkTlsServer?
+    private var peerClient: BTMeshPeerClient?
+    private let bonjourBrowser = BTBonjourBrowser()
+    private let meshLayout = BTMeshLayoutEngine()
+    private var kvmBackend: BTMacKvmBackend?
+    private let fileDragBackend = BTMacFileDragBackend()
+    private var kvmHeartbeatTimer: Timer?
+
+    private var meshPeerDirectory: [String: (info: BTMeshPeerInfo, sessionKey: Data)] = [:]
+    private var stagedSpeculativeFiles: [String: [Int: URL]] = [:]
+
     private let pairingManager = BTPairingManager()
     private var identity: BTHostIdentity?
     private var audioTap: Any?
@@ -66,17 +106,62 @@ final class MacHostStore: BTHostServerDelegate {
 
     func boot() {
         accessibilityGranted = BTNotificationBridge.isAccessibilityGranted
+        loadSavedMasters()
         do {
             let id = try BTLanIdentityStore.loadOrCreateIdentity()
             identity = id
             checkCode = id.checkCode
             reachableHosts = BTLanIdentityStore.reachableLanIPv4Addresses()
 
-            let srv = BTTlsHostServer(identity: id, pairingManager: pairingManager, port: 23453)
+            let bulk = BTBulkTlsServer(identity: id, controlPort: 23453)
+            bulk.onLog = { [weak self] line in
+                Task { @MainActor in self?.appendLog(line) }
+            }
+            try bulk.start()
+            bulkServer = bulk
+            bulkPort = bulk.port
+
+            let srv = BTTlsHostServer(identity: id, pairingManager: pairingManager, port: 23453, maxPeerSessions: maxPeerSessions)
+            srv.bulkPort = bulk.port
+            srv.localScreenMetricsProvider = { BTMacKvmBackend.currentScreenMetrics() }
             srv.delegate = self
             try srv.start()
             server = srv
             isServerRunning = true
+
+            let client = BTMeshPeerClient(deviceId: id.pcId, deviceName: id.pcName, fingerprintHex: id.fingerprintHex)
+            client.localBulkPort = bulk.port
+            client.localScreenMetricsProvider = { BTMacKvmBackend.currentScreenMetrics() }
+            client.delegate = self
+            peerClient = client
+
+            let metrics = BTMacKvmBackend.currentScreenMetrics()
+            meshLayout.upsert(BTMeshNodeLayout(
+                nodeId: id.pcId,
+                name: id.pcName,
+                deviceKind: "macos",
+                role: meshRole.rawValue,
+                width: metrics.width,
+                height: metrics.height,
+                scale: metrics.scale,
+                layoutX: 0,
+                layoutY: 0,
+                online: true,
+                isLocal: true,
+                supportsKvm: isKvmEnabled,
+                supportsFileDrag: isFileDragEnabled,
+                bulkPort: Int(bulk.port),
+                fingerprint: id.fingerprintHex
+            ), preserveSavedPosition: false)
+            refreshMeshNodesUI()
+
+            setupKvmAndFileDrag(localNodeId: id.pcId)
+
+            bonjourBrowser.onUpdate = { [weak self] found in
+                Task { @MainActor in self?.discoveredMasters = found }
+            }
+            bonjourBrowser.start()
+
             refreshPairingQR()
             startNowPlayingPolling()
             startNotificationBridge()
@@ -87,6 +172,12 @@ final class MacHostStore: BTHostServerDelegate {
     }
 
     func shutdown() {
+        releaseKvmControl()
+        kvmBackend?.stop()
+        fileDragBackend.stopEdgeCatchers()
+        bonjourBrowser.stop()
+        peerClient?.disconnect()
+        bulkServer?.stop()
         nowPlayingTimer?.invalidate()
         nowPlayingTimer = nil
         stopAudioLoopback()
@@ -94,6 +185,381 @@ final class MacHostStore: BTHostServerDelegate {
         server?.stop()
         isServerRunning = false
     }
+
+    // MARK: - Stage 1 Mesh / KVM / FileDrag Actions
+
+    func switchMeshRole(_ newRole: BTMeshRole) {
+        meshRole = newRole
+        if newRole == .master {
+            peerClient?.disconnect()
+            peerClientState = "Đang chạy Master Hub (tối đa \(maxPeerSessions) máy)"
+            setBanner("Đã chuyển sang Master Hub (chấp nhận Windows/macOS/iOS, tối đa 8 máy).", isError: false)
+        } else {
+            if let first = savedMasters.first {
+                connectToSavedMaster(first)
+            } else {
+                peerClientState = "Chưa ghép đôi Master — dán Pairing URI từ Windows/Mac Master"
+            }
+        }
+        if let id = identity {
+            let m = BTMacKvmBackend.currentScreenMetrics()
+            meshLayout.upsert(BTMeshNodeLayout(
+                nodeId: id.pcId, name: id.pcName, deviceKind: "macos", role: newRole.rawValue,
+                width: m.width, height: m.height, scale: m.scale, layoutX: 0, layoutY: 0,
+                online: true, isLocal: true, supportsKvm: isKvmEnabled, supportsFileDrag: isFileDragEnabled,
+                bulkPort: Int(bulkPort), fingerprint: id.fingerprintHex
+            ), preserveSavedPosition: true)
+            refreshMeshNodesUI()
+        }
+    }
+
+    func pairWithMasterURI() {
+        let uri = peerPairingUriInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !uri.isEmpty, let id = identity else { return }
+        isPairingMaster = true
+        BTMeshPeerClient.claimPairing(uriString: uri, deviceId: id.pcId, deviceName: id.pcName) { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isPairingMaster = false
+                switch result {
+                case .failure(let err):
+                    self.setBanner("Ghép đôi Master thất bại: \(err.localizedDescription)", isError: true)
+                    self.appendLog("Pair Master error: \(err.localizedDescription)")
+                case .success(let profile):
+                    self.savedMasters.removeAll { $0.pcId.caseInsensitiveCompare(profile.pcId) == .orderedSame }
+                    self.savedMasters.insert(profile, at: 0)
+                    self.persistSavedMasters()
+                    self.peerPairingUriInput = ""
+                    self.meshRole = .peer
+                    self.connectToSavedMaster(profile)
+                    self.setBanner("Đã ghép đôi Master '\(profile.pcName)' (\(profile.checkCode)) qua pinned TLS.", isError: false)
+                }
+            }
+        }
+    }
+
+    func connectToSavedMaster(_ profile: BTMeshMasterProfile) {
+        meshRole = .peer
+        peerClientState = "Đang kết nối \(profile.pcName)..."
+        peerClient?.connect(to: profile)
+    }
+
+    func updateNodePosition(nodeId: String, layoutX: Int, layoutY: Int) {
+        meshLayout.applyPositions([(nodeId: nodeId, layoutX: layoutX, layoutY: layoutY)])
+        refreshMeshNodesUI()
+    }
+
+    func autoArrangeSideBySide() {
+        let current = meshLayout.snapshot()
+        var x = 0
+        var updates: [(nodeId: String, layoutX: Int, layoutY: Int)] = []
+        for n in current {
+            updates.append((n.nodeId, x, 0))
+            x += max(n.width, 640)
+        }
+        meshLayout.applyPositions(updates)
+        refreshMeshNodesUI()
+    }
+
+    func saveAndSyncLayout() {
+        let current = meshLayout.snapshot()
+        let payloadNodes: [[String: Any]] = current.map {
+            ["nodeId": $0.nodeId, "layoutX": $0.layoutX, "layoutY": $0.layoutY]
+        }
+        server?.broadcastMeshControl(type: "mesh.layout.sync", body: ["nodes": payloadNodes])
+        if meshRole == .peer {
+            peerClient?.sendControl(type: "mesh.layout.sync", body: ["nodes": payloadNodes])
+        }
+        syncEdgeDragCatchers()
+        setBanner("Đã đồng bộ bố cục màn hình 2D tới toàn mạng Mesh.", isError: false)
+    }
+
+    func applyKvmSettings() {
+        kvmBackend?.updateSettings(dwellMs: edgeDwellMs, deadZonePx: 24)
+        if !isKvmEnabled {
+            releaseKvmControl()
+        }
+        syncEdgeDragCatchers()
+    }
+
+    func releaseKvmControl() {
+        let prev = activeKvmTargetNodeId
+        activeKvmTargetNodeId = nil
+        kvmHeartbeatTimer?.invalidate()
+        kvmHeartbeatTimer = nil
+        kvmBackend?.exitRemoteCapture(warpPoint: nil)
+        kvmBackend?.forceReleaseAllInjected()
+        if let prev, let relData = try? BTInputWireCodec.encode(BTInputPayload(kind: .releaseAll)) {
+            sendInputFrame(to: prev, payload: relData)
+        }
+    }
+
+    func requestAccessibility() {
+        BTNotificationBridge.requestAccessibilityPrompt()
+        accessibilityGranted = BTNotificationBridge.isAccessibilityGranted
+    }
+
+    private func setupKvmAndFileDrag(localNodeId: String) {
+        let kvm = BTMacKvmBackend(layout: meshLayout, localNodeId: localNodeId)
+        kvm.updateSettings(dwellMs: edgeDwellMs, deadZonePx: 24)
+        kvm.onLog = { [weak self] line in
+            Task { @MainActor in self?.appendLog(line) }
+        }
+        kvm.onEdgeCrossed = { [weak self] decision in
+            Task { @MainActor in self?.handleLocalEdgeCrossed(decision) }
+        }
+        kvm.onCapturedInput = { [weak self] payload in
+            Task { @MainActor in self?.handleLocalCapturedInput(payload) }
+        }
+        kvm.onFailsafeReleased = { [weak self] in
+            Task { @MainActor in
+                self?.appendLog("KVM fail-safe hotkey triggered (Ctrl+Option+Home / double ScrollLock)")
+                self?.releaseKvmControl()
+            }
+        }
+        kvm.onReturnEdgeHit = { [weak self] edge, norm in
+            Task { @MainActor in self?.handleReturnEdgeHit(edge: edge, norm: norm) }
+        }
+        kvm.start()
+        kvmBackend = kvm
+
+        fileDragBackend.onLog = { [weak self] line in
+            self?.appendLog(line)
+        }
+        fileDragBackend.onEdgeFilesDragged = { [weak self] edge, urls, pt in
+            self?.handleLocalEdgeFilesDragged(edge: edge, urls: urls, point: pt)
+        }
+    }
+
+    private func syncEdgeDragCatchers() {
+        guard isFileDragEnabled, let localId = identity?.pcId else {
+            fileDragBackend.stopEdgeCatchers()
+            return
+        }
+        let edges = meshLayout.activeNeighborEdges(for: localId, requireFileDrag: true)
+        if edges.isEmpty {
+            fileDragBackend.stopEdgeCatchers()
+        } else {
+            fileDragBackend.updateEdgeCatchers(edges: edges)
+        }
+    }
+
+    private func handleLocalEdgeCrossed(_ decision: BTEdgeCrossingDecision) {
+        guard isKvmEnabled, let entry = meshPeerDirectory[decision.targetNodeId], entry.info.supportsKvm else { return }
+        activeKvmTargetNodeId = decision.targetNodeId
+        let swap = swapCtrlCmdForWindows && entry.info.deviceKind == "windows"
+        kvmBackend?.enterRemoteCapture(swapCtrlCmd: swap)
+
+        let enterPayload = BTInputPayload(
+            kind: .edgeEnter,
+            flags: decision.entryEdge.rawValue,
+            dx: (decision.entryEdge == .top || decision.entryEdge == .bottom) ? Int32(decision.normalizedCoordinate) : 0,
+            dy: (decision.entryEdge == .left || decision.entryEdge == .right) ? Int32(decision.normalizedCoordinate) : 0,
+            eventTimeUs: UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000)
+        )
+        if let encoded = try? BTInputWireCodec.encode(enterPayload) {
+            sendInputFrame(to: decision.targetNodeId, payload: encoded)
+        }
+
+        kvmHeartbeatTimer?.invalidate()
+        let targetId = decision.targetNodeId
+        kvmHeartbeatTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeKvmTargetNodeId == targetId else { return }
+                if let hb = try? BTInputWireCodec.encode(BTInputPayload(kind: .heartbeat, eventTimeUs: UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000))) {
+                    self.sendInputFrame(to: targetId, payload: hb)
+                }
+            }
+        }
+        appendLog("KVM crossed \(decision.exitEdge) -> '\(entry.info.deviceName)' (\(entry.info.deviceKind))")
+    }
+
+    private func handleLocalCapturedInput(_ payload: BTInputPayload) {
+        guard let targetId = activeKvmTargetNodeId,
+              let encoded = try? BTInputWireCodec.encode(payload) else { return }
+        sendInputFrame(to: targetId, payload: encoded)
+    }
+
+    private func handleReturnEdgeHit(edge: BTScreenEdge, norm: Int) {
+        let exitPayload = BTInputPayload(
+            kind: .edgeExit,
+            flags: edge.rawValue,
+            dx: (edge == .top || edge == .bottom) ? Int32(norm) : 0,
+            dy: (edge == .left || edge == .right) ? Int32(norm) : 0,
+            eventTimeUs: UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000)
+        )
+        guard let data = try? BTInputWireCodec.encode(exitPayload) else { return }
+        for (peerId, entry) in meshPeerDirectory where entry.info.supportsKvm {
+            sendInputFrame(to: peerId, payload: data)
+        }
+    }
+
+    private func handleLocalEdgeFilesDragged(edge: BTScreenEdge, urls: [URL], point: CGPoint) {
+        guard isFileDragEnabled, let id = identity, let bulk = bulkServer, !urls.isEmpty else { return }
+        let metrics = BTMacKvmBackend.currentScreenMetrics()
+        let localY = max(0, metrics.height - Int(point.y))
+        guard let decision = meshLayout.resolveEdgeCrossing(
+            sourceNodeId: id.pcId, edge: edge, localX: Int(point.x), localY: localY,
+            cornerDeadZonePx: 0, requireFileDrag: true
+        ) else { return }
+
+        let transferId = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let hostIp = BTLanIdentityStore.reachableLanIPv4Addresses().first ?? "127.0.0.1"
+        do {
+            let offer = try bulk.registerOffer(
+                transferId: transferId, sourceNodeId: id.pcId, targetNodeId: decision.targetNodeId,
+                bulkHost: hostIp, urls: urls
+            )
+            let label = offer.items.count == 1 ? offer.items[0].name : "\(offer.items[0].name) (+\(offer.items.count - 1))"
+            activeTransfers.insert(MacTransferItem(
+                id: transferId, direction: "outgoing", mode: offer.mode,
+                itemName: label, totalBytes: offer.totalBytes,
+                state: offer.mode == "speculative" ? "prestreaming" : "promised"
+            ), at: 0)
+            sendMeshControl(to: decision.targetNodeId, type: "filedrag.offer", body: offer.toDictionary())
+            appendLog("File drag offer (\(offer.mode), \(offer.items.count) item(s)) -> \(decision.targetNodeId)")
+        } catch {
+            appendLog("File drag offer error: \(error.localizedDescription)")
+        }
+    }
+
+    private func handleIncomingFileDragOffer(peerId: String, body: [String: Any]) {
+        guard isFileDragEnabled,
+              let offer = BTBulkDragOfferManifest.fromDictionary(body),
+              let entry = meshPeerDirectory[peerId],
+              let localId = identity else { return }
+
+        let host = offer.bulkHost.isEmpty ? entry.info.remoteAddress : offer.bulkHost
+        let port = UInt16(offer.bulkPort > 0 ? offer.bulkPort : entry.info.bulkPort)
+        let fp = offer.fingerprint.isEmpty ? (entry.info.fingerprint ?? "") : offer.fingerprint
+        let key = entry.sessionKey
+        guard port > 0, !fp.isEmpty else { return }
+
+        let label = offer.items.count == 1 ? offer.items[0].name : "\(offer.items[0].name) (+\(offer.items.count - 1))"
+        activeTransfers.insert(MacTransferItem(
+            id: offer.transferId, direction: "incoming", mode: offer.mode,
+            itemName: label, totalBytes: offer.totalBytes,
+            state: offer.mode == "speculative" ? "prestreaming" : "promised"
+        ), at: 0)
+
+        let stageRoot = BTLanIdentityStore.defaultSupportDirectory()
+            .appendingPathComponent("filedrag-staging", isDirectory: true)
+            .appendingPathComponent(offer.transferId, isDirectory: true)
+        try? FileManager.default.createDirectory(at: stageRoot, withIntermediateDirectories: true)
+
+        // Smart Hybrid: <= 25 MiB regular files speculatively pre-stream immediately into staging cache!
+        if offer.mode == "speculative" {
+            for item in offer.items {
+                let stageURL = stageRoot.appendingPathComponent(item.name)
+                DispatchQueue.global(qos: .utility).async { [weak self] in
+                    do {
+                        let sha = try BTBulkTlsClient.pullItemSync(
+                            host: host, bulkPort: port, expectedFingerprintHex: fp,
+                            sessionKey: key, deviceId: localId.pcId, deviceName: localId.pcName,
+                            transferId: offer.transferId, itemIndex: item.index,
+                            isDirectory: item.isDirectory, destinationURL: stageURL
+                        )
+                        Task { @MainActor [weak self] in
+                            self?.stagedSpeculativeFiles[offer.transferId, default: [:]][item.index] = stageURL
+                            self?.updateTransferState(offer.transferId, state: "ready", sha256: sha)
+                        }
+                    } catch {
+                        Task { @MainActor [weak self] in
+                            self?.updateTransferState(offer.transferId, state: "failed", sha256: nil)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Start native macOS NSFilePromiseProvider drag session!
+        fileDragBackend.startNativeFilePromiseDrag(
+            offer: offer,
+            materializeItem: { [weak self] idx, destURL in
+                let item = offer.items[idx]
+                // Check if already speculatively pre-streamed to staging cache
+                var cachedURL: URL?
+                let sem = DispatchSemaphore(value: 0)
+                Task { @MainActor in
+                    cachedURL = self?.stagedSpeculativeFiles[offer.transferId]?[idx]
+                    sem.signal()
+                }
+                sem.wait()
+
+                if let cached = cachedURL, FileManager.default.fileExists(atPath: cached.path) {
+                    if FileManager.default.fileExists(atPath: destURL.path) {
+                        try FileManager.default.removeItem(at: destURL)
+                    }
+                    try FileManager.default.copyItem(at: cached, to: destURL)
+                    return
+                }
+
+                let sha = try BTBulkTlsClient.pullItemSync(
+                    host: host, bulkPort: port, expectedFingerprintHex: fp,
+                    sessionKey: key, deviceId: localId.pcId, deviceName: localId.pcName,
+                    transferId: offer.transferId, itemIndex: idx,
+                    isDirectory: item.isDirectory, destinationURL: destURL
+                )
+                Task { @MainActor [weak self] in
+                    self?.updateTransferState(offer.transferId, state: "completed", sha256: sha)
+                }
+            },
+            onCompleted: { [weak self] ok in
+                Task { @MainActor [weak self] in
+                    self?.updateTransferState(offer.transferId, state: ok ? "completed" : "cancelled", sha256: nil)
+                    self?.stagedSpeculativeFiles.removeValue(forKey: offer.transferId)
+                }
+            }
+        )
+    }
+
+    private func updateTransferState(_ id: String, state: String, sha256: String?) {
+        if let idx = activeTransfers.firstIndex(where: { $0.id == id }) {
+            activeTransfers[idx].state = state
+            if let sha256 { activeTransfers[idx].sha256 = sha256 }
+        }
+    }
+
+    private func sendInputFrame(to peerId: String, payload: Data) {
+        if meshRole == .peer {
+            peerClient?.sendInputFrame(payload)
+        } else {
+            server?.sendInputFrame(to: peerId, payload: payload)
+        }
+    }
+
+    private func sendMeshControl(to peerId: String, type: String, body: [String: Any], replyTo: String? = nil) {
+        if meshRole == .peer {
+            peerClient?.sendControl(type: type, body: body, replyTo: replyTo)
+        } else {
+            server?.sendControl(to: peerId, type: type, body: body, replyTo: replyTo)
+        }
+    }
+
+    private func refreshMeshNodesUI() {
+        meshNodes = meshLayout.snapshot()
+    }
+
+    private func savedMastersURL() -> URL {
+        BTLanIdentityStore.defaultSupportDirectory().appendingPathComponent("mesh-masters.json")
+    }
+
+    private func loadSavedMasters() {
+        if let data = try? Data(contentsOf: savedMastersURL()),
+           let decoded = try? JSONDecoder().decode([BTMeshMasterProfile].self, from: data) {
+            savedMasters = decoded
+        }
+    }
+
+    private func persistSavedMasters() {
+        if let data = try? JSONEncoder().encode(savedMasters) {
+            let url = savedMastersURL()
+            try? data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+    }
+
+    // MARK: - Existing Audio / Video / Bridge Actions
 
     func refreshPairingQR() {
         guard let identity else { return }
@@ -105,11 +571,7 @@ final class MacHostStore: BTHostServerDelegate {
     }
 
     func toggleAudioLoopback() {
-        if isAudioLoopbackActive {
-            stopAudioLoopback()
-        } else {
-            startAudioLoopback()
-        }
+        if isAudioLoopbackActive { stopAudioLoopback() } else { startAudioLoopback() }
     }
 
     func startAudioLoopback() {
@@ -213,7 +675,6 @@ final class MacHostStore: BTHostServerDelegate {
         }
     }
 
-    /// Chủ động ngắt video trên iPhone và mở lại trên Mac.
     func interruptPhoneVideoAndReturnToMac() {
         server?.sendControl(type: "media.return_to_windows", body: [
             "resumeWindows": true,
@@ -257,9 +718,7 @@ final class MacHostStore: BTHostServerDelegate {
     func startNowPlayingPolling() {
         nowPlayingTimer?.invalidate()
         nowPlayingTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.pollNowPlayingTick()
-            }
+            Task { @MainActor [weak self] in self?.pollNowPlayingTick() }
         }
     }
 
@@ -277,22 +736,15 @@ final class MacHostStore: BTHostServerDelegate {
                 guard snap != self.lastNowPlayingSnapshot else { return }
                 self.lastNowPlayingSnapshot = snap
                 guard self.isPeerConnected, let snap else { return }
-
                 let sessionDict: [String: Any] = [
-                    "title": snap.title,
-                    "artist": snap.artist,
-                    "album": snap.album,
-                    "source": snap.source,
-                    "isPlaying": snap.isPlaying,
-                    "positionSeconds": snap.positionSeconds,
-                    "durationSeconds": snap.durationSeconds
+                    "title": snap.title, "artist": snap.artist, "album": snap.album,
+                    "source": snap.source, "isPlaying": snap.isPlaying,
+                    "positionSeconds": snap.positionSeconds, "durationSeconds": snap.durationSeconds
                 ]
                 self.server?.sendControl(type: "media.state", body: [
-                    "owner": "PC",
-                    "mode": "LivePcm",
+                    "owner": "PC", "mode": "LivePcm",
                     "generation": self.server?.currentPeerIds?.generation ?? 1,
-                    "provider": snap.source,
-                    "session": sessionDict
+                    "provider": snap.source, "session": sessionDict
                 ], channel: .media)
             }
         }
@@ -305,12 +757,8 @@ final class MacHostStore: BTHostServerDelegate {
                 let expires = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
                 self.server?.sendControl(type: "event.publish", body: [
                     "id": UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
-                    "title": note.title,
-                    "body": note.body,
-                    "source": note.bundleId,
-                    "appName": note.appName,
-                    "priority": note.priority,
-                    "expiresUtc": expires
+                    "title": note.title, "body": note.body, "source": note.bundleId,
+                    "appName": note.appName, "priority": note.priority, "expiresUtc": expires
                 ], channel: .notifications)
                 self.appendLog("Notification -> iPhone [\(note.appName)]: \(note.title)")
             }
@@ -338,10 +786,7 @@ final class MacHostStore: BTHostServerDelegate {
     }
 
     nonisolated func hostDidReceivePhoneVolume(_ value: Float, muted: Bool) {
-        Task { @MainActor in
-            volume = value
-            isMuted = muted
-        }
+        Task { @MainActor in volume = value; isMuted = muted }
     }
 
     nonisolated func hostDidReceiveMediaCommand(_ body: [String: Any]) {
@@ -357,8 +802,7 @@ final class MacHostStore: BTHostServerDelegate {
         let pos = (body["positionSeconds"] as? NSNumber)?.doubleValue ?? 0
         Task { @MainActor in
             if let orig = activeOffloadOriginalUrl {
-                let resumeUrl = BTVideoOffloadService.buildResumeUrl(orig, positionSeconds: pos)
-                NSWorkspace.shared.open(resumeUrl)
+                NSWorkspace.shared.open(BTVideoOffloadService.buildResumeUrl(orig, positionSeconds: pos))
             }
             activeOffloadTitle = nil
             activeOffloadOriginalUrl = nil
@@ -367,22 +811,159 @@ final class MacHostStore: BTHostServerDelegate {
     }
 
     nonisolated func hostDidReceiveFocusPolicy(_ policy: String) {
-        Task { @MainActor in
-            focusPolicy = policy
-        }
+        Task { @MainActor in focusPolicy = policy }
     }
 
     nonisolated func hostDidLog(_ line: String) {
+        Task { @MainActor in appendLog(line) }
+    }
+
+    nonisolated func hostDidConnectMeshPeer(_ peer: BTMeshPeerInfo) {
         Task { @MainActor in
-            appendLog(line)
+            guard let key = identity?.sessionKey else { return }
+            registerMeshPeer(peer, sessionKey: key, role: "Peer")
+        }
+    }
+
+    nonisolated func hostDidDisconnectMeshPeer(peerId: String) {
+        Task { @MainActor in unregisterMeshPeer(peerId: peerId) }
+    }
+
+    nonisolated func hostDidReceiveInputFrame(peerId: String, payload: Data) {
+        Task { @MainActor in handleIncomingInputFrame(payload) }
+    }
+
+    nonisolated func hostDidReceiveMeshMessage(peerId: String, type: String, body: [String: Any], replyId: String?) {
+        let sendableBody = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
+        Task { @MainActor in
+            let parsed = (try? JSONSerialization.jsonObject(with: sendableBody) as? [String: Any]) ?? [:]
+            handleIncomingMeshMessage(peerId: peerId, type: type, body: parsed, replyId: replyId)
+        }
+    }
+
+    // MARK: - BTMeshPeerClientDelegate
+
+    nonisolated func peerClientDidConnectMaster(_ masterInfo: BTMeshPeerInfo) {
+        Task { @MainActor in
+            let keyHex = savedMasters.first(where: { $0.pcId.caseInsensitiveCompare(masterInfo.peerId) == .orderedSame })?.sessionKeyHex ?? ""
+            let key = BTAuth.dataFromHex(keyHex) ?? Data()
+            peerClientState = "Đã kết nối Master: \(masterInfo.deviceName)"
+            registerMeshPeer(masterInfo, sessionKey: key, role: "Master")
+        }
+    }
+
+    nonisolated func peerClientDidDisconnectMaster(masterPcId: String, reason: String) {
+        Task { @MainActor in
+            peerClientState = "Ngắt kết nối Master (\(reason))"
+            unregisterMeshPeer(peerId: masterPcId)
+        }
+    }
+
+    nonisolated func peerClientDidReceiveInputFrame(masterPcId: String, payload: Data) {
+        Task { @MainActor in handleIncomingInputFrame(payload) }
+    }
+
+    nonisolated func peerClientDidReceiveMeshMessage(masterPcId: String, type: String, body: [String: Any], replyId: String?) {
+        let sendableBody = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
+        Task { @MainActor in
+            let parsed = (try? JSONSerialization.jsonObject(with: sendableBody) as? [String: Any]) ?? [:]
+            handleIncomingMeshMessage(peerId: masterPcId, type: type, body: parsed, replyId: replyId)
+        }
+    }
+
+    nonisolated func peerClientDidLog(_ line: String) {
+        Task { @MainActor in appendLog(line) }
+    }
+
+    private func registerMeshPeer(_ peer: BTMeshPeerInfo, sessionKey: Data, role: String) {
+        meshPeerDirectory[peer.peerId] = (peer, sessionKey)
+        meshLayout.upsert(BTMeshNodeLayout(
+            nodeId: peer.peerId,
+            name: peer.deviceName,
+            deviceKind: peer.deviceKind,
+            role: role,
+            width: peer.screenMetrics.width,
+            height: peer.screenMetrics.height,
+            scale: peer.screenMetrics.scale,
+            layoutX: 0,
+            layoutY: 0,
+            online: true,
+            isLocal: false,
+            supportsKvm: peer.supportsKvm,
+            supportsFileDrag: peer.supportsFileDrag,
+            bulkPort: peer.bulkPort,
+            hostAddress: peer.remoteAddress,
+            fingerprint: peer.fingerprint
+        ), preserveSavedPosition: true)
+        refreshMeshNodesUI()
+        syncEdgeDragCatchers()
+    }
+
+    private func unregisterMeshPeer(peerId: String) {
+        meshPeerDirectory.removeValue(forKey: peerId)
+        meshLayout.markOffline(peerId)
+        if activeKvmTargetNodeId == peerId {
+            releaseKvmControl()
+        }
+        kvmBackend?.forceReleaseAllInjected()
+        refreshMeshNodesUI()
+        syncEdgeDragCatchers()
+    }
+
+    private func handleIncomingInputFrame(_ payload: Data) {
+        guard isKvmEnabled, let decoded = try? BTInputWireCodec.decode(payload) else { return }
+        if decoded.kind == .edgeExit {
+            let exitEdge = BTScreenEdge(rawValue: decoded.flags) ?? .left
+            let norm = Int(decoded.dy != 0 ? decoded.dy : decoded.dx)
+            let metrics = BTMacKvmBackend.currentScreenMetrics()
+            let pt = BTMeshLayoutEngine.mapEntryPoint(entryEdge: exitEdge.opposite, normalizedCoord: norm, width: metrics.width, height: metrics.height)
+            activeKvmTargetNodeId = nil
+            kvmHeartbeatTimer?.invalidate()
+            kvmHeartbeatTimer = nil
+            kvmBackend?.exitRemoteCapture(warpPoint: pt)
+            return
+        }
+        kvmBackend?.injectInputPayload(decoded)
+    }
+
+    private func handleIncomingMeshMessage(peerId: String, type: String, body: [String: Any], replyId: String?) {
+        switch type {
+        case "mesh.layout.sync":
+            if let arr = body["nodes"] as? [[String: Any]] {
+                let updates = arr.compactMap { item -> (String, Int, Int)? in
+                    guard let nid = item["nodeId"] as? String else { return nil }
+                    let lx = (item["layoutX"] as? NSNumber)?.intValue ?? 0
+                    let ly = (item["layoutY"] as? NSNumber)?.intValue ?? 0
+                    return (nid, lx, ly)
+                }
+                meshLayout.applyPositions(updates)
+                refreshMeshNodesUI()
+                syncEdgeDragCatchers()
+            }
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["synced": true], replyTo: replyId) }
+
+        case "kvm.release":
+            kvmBackend?.forceReleaseAllInjected()
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["released": true], replyTo: replyId) }
+
+        case "filedrag.offer":
+            handleIncomingFileDragOffer(peerId: peerId, body: body)
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["accepted": isFileDragEnabled], replyTo: replyId) }
+
+        case "filedrag.cancel":
+            if let tid = body["transferId"] as? String {
+                bulkServer?.cancelOffer(tid)
+                updateTransferState(tid, state: "cancelled", sha256: nil)
+            }
+
+        default:
+            break
         }
     }
 
     private func appendLog(_ line: String) {
         logs.append(line)
-        if logs.count > 120 {
-            logs.removeFirst(logs.count - 120)
-        }
+        if logs.count > 120 { logs.removeFirst(logs.count - 120) }
     }
 
     private func setBanner(_ message: String, isError: Bool) {
@@ -399,26 +980,31 @@ struct BackThreadMacApp: App {
     var body: some Scene {
         Window("BackThread Mac Host", id: "main") {
             MacHostMainView(store: store)
-                .frame(minWidth: 780, minHeight: 540)
+                .frame(minWidth: 820, minHeight: 580)
                 .onAppear {
-                    if !store.isServerRunning {
-                        store.boot()
-                    }
+                    if !store.isServerRunning { store.boot() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     store.shutdown()
                 }
         }
-        .defaultSize(width: 900, height: 600)
+        .defaultSize(width: 960, height: 640)
 
         MenuBarExtra {
             VStack(alignment: .leading, spacing: 6) {
-                Text(store.isPeerConnected ? "Đã kết nối: \(store.connectedDeviceName)" : "Đang chờ iPhone (Wi-Fi TLS)")
+                Text("BackThread Mesh (\(store.meshRole.rawValue))")
                     .font(.headline)
-                Text("Mã kiểm tra: \(store.checkCode)")
+                Text(store.isPeerConnected ? "Đã kết nối: \(store.connectedDeviceName)" : "Đang chờ thiết bị (Wi-Fi TLS)")
                     .font(.caption)
+                Text("Check code: \(store.checkCode) · Bulk :\(store.bulkPort)")
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
                 Divider()
+                if store.activeKvmTargetNodeId != nil {
+                    Button("Nhả điều khiển KVM ngay") {
+                        store.releaseKvmControl()
+                    }
+                }
                 Button(store.isAudioLoopbackActive ? "Tắt Audio Loopback" : "Bật Audio Loopback (48kHz)") {
                     store.toggleAudioLoopback()
                 }
@@ -439,7 +1025,7 @@ struct BackThreadMacApp: App {
             }
             .padding(8)
         } label: {
-            Label("BackThread", systemImage: store.isPeerConnected ? "iphone.radiowaves.left.and.right" : "iphone")
+            Label("BackThread", systemImage: store.isPeerConnected ? "iphone.radiowaves.left.and.right" : "display.2")
         }
     }
 }
@@ -453,7 +1039,7 @@ struct MacHostMainView: View {
             List(BackThreadMacTab.allCases, selection: $selectedTab) { tab in
                 Label(tab.rawValue, systemImage: tab.icon).tag(tab)
             }
-            .navigationSplitViewColumnWidth(min: 190, ideal: 210)
+            .navigationSplitViewColumnWidth(min: 190, ideal: 215)
         } detail: {
             VStack(spacing: 0) {
                 if let banner = store.statusBanner {
@@ -462,8 +1048,7 @@ struct MacHostMainView: View {
                             .foregroundStyle(store.statusIsError ? .orange : .green)
                         Text(banner).font(.callout)
                         Spacer()
-                        Button("Đóng") { store.statusBanner = nil }
-                            .buttonStyle(.borderless)
+                        Button("Đóng") { store.statusBanner = nil }.buttonStyle(.borderless)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
@@ -471,14 +1056,199 @@ struct MacHostMainView: View {
                 }
 
                 switch selectedTab {
-                case .overview:
-                    OverviewQrView(store: store)
-                case .media:
-                    AudioVideoView(store: store)
-                case .bridge:
-                    BridgeSettingsView(store: store)
+                case .overview: OverviewQrView(store: store)
+                case .mesh: MeshKvmView(store: store)
+                case .media: AudioVideoView(store: store)
+                case .bridge: BridgeSettingsView(store: store)
                 }
             }
+        }
+    }
+}
+
+struct MeshKvmView: View {
+    @Bindable var store: MacHostStore
+    @State private var dragOffsets: [String: CGSize] = [:]
+
+    private let scale: CGFloat = 0.085
+    private let originX: CGFloat = 130
+    private let originY: CGFloat = 80
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                GroupBox("Vai trò Mesh Hub linh hoạt (Windows ↔ macOS, tối đa 8 máy)") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Picker("Vai trò", selection: Binding(
+                                get: { store.meshRole },
+                                set: { store.switchMeshRole($0) }
+                            )) {
+                                Text("Master Hub (Host)").tag(BTMeshRole.master)
+                                Text("Peer Client").tag(BTMeshRole.peer)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(maxWidth: 340)
+
+                            Spacer()
+                            Button("Nhả KVM ngay") { store.releaseKvmControl() }
+                                .buttonStyle(.bordered)
+                        }
+
+                        Text("Bulk TLS riêng: :\(store.bulkPort) · Trạng thái: \(store.meshRole == .master ? "Master Hub (tối đa \(store.maxPeerSessions) máy)" : store.peerClientState)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        if store.meshRole == .peer {
+                            HStack {
+                                TextField("Dán Pairing URI từ Master (backthread://pair#v=1&...)", text: $store.peerPairingUriInput)
+                                Button("Ghép đôi & Kết nối") { store.pairWithMasterURI() }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(store.isPairingMaster || store.peerPairingUriInput.isEmpty)
+                            }
+
+                            if !store.savedMasters.isEmpty {
+                                HStack {
+                                    Text("Master đã lưu:").font(.caption).foregroundStyle(.secondary)
+                                    ForEach(store.savedMasters) { master in
+                                        Button("\(master.pcName) (\(master.checkCode))") {
+                                            store.connectToSavedMaster(master)
+                                        }
+                                        .buttonStyle(.bordered)
+                                    }
+                                }
+                            }
+
+                            if !store.discoveredMasters.isEmpty {
+                                Text("Bonjour LAN (_backthread._tcp): " + store.discoveredMasters.map { $0.name }.joined(separator: ", "))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(8)
+                }
+
+                GroupBox("Sắp xếp màn hình 2D (Kéo thả theo vị trí bàn làm việc)") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Kéo màn hình để đặt Trái / Phải / Trên / Dưới. Con trỏ và kéo tệp sẽ xuyên qua cạnh chung.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Xếp ngang tự động") { store.autoArrangeSideBySide() }
+                            Button("Lưu & Đồng bộ") { store.saveAndSyncLayout() }
+                                .buttonStyle(.borderedProminent)
+                        }
+
+                        ZStack(alignment: .topLeading) {
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(.quaternary.opacity(0.25))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(.secondary.opacity(0.3)))
+
+                            ForEach(store.meshNodes) { node in
+                                let w = min(220, max(100, CGFloat(node.width) * scale))
+                                let h = min(135, max(64, CGFloat(node.height) * scale))
+                                let offset = dragOffsets[node.nodeId] ?? .zero
+                                let posX = originX + CGFloat(node.layoutX) * scale + offset.width
+                                let posY = originY + CGFloat(node.layoutY) * scale + offset.height
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(node.name + (node.isLocal ? " (Mac này)" : ""))
+                                        .font(.caption.bold())
+                                        .lineLimit(1)
+                                    Text("\(node.deviceKind.uppercased()) · \(node.online ? "Online" : "Offline")")
+                                        .font(.caption2)
+                                        .foregroundStyle(node.online ? .green : .secondary)
+                                    Text("(\(node.layoutX), \(node.layoutY)) · \(node.width)×\(node.height)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(8)
+                                .frame(width: w, height: h, alignment: .leading)
+                                .background(node.isLocal ? Color.accentColor.opacity(0.18) : Color(nsColor: .controlBackgroundColor))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(node.online ? Color.accentColor : Color.secondary.opacity(0.4), lineWidth: node.isLocal ? 2 : 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .offset(x: max(8, posX), y: max(8, posY))
+                                .gesture(
+                                    DragGesture()
+                                        .onChanged { value in
+                                            dragOffsets[node.nodeId] = value.translation
+                                        }
+                                        .onEnded { value in
+                                            let newX = Int((Double(node.layoutX) + Double(value.translation.width / scale)) / 20.0) * 20
+                                            let newY = Int((Double(node.layoutY) + Double(value.translation.height / scale)) / 20.0) * 20
+                                            dragOffsets[node.nodeId] = .zero
+                                            store.updateNodePosition(nodeId: node.nodeId, layoutX: newX, layoutY: newY)
+                                        }
+                                )
+                            }
+                        }
+                        .frame(height: 250)
+                        .clipped()
+                    }
+                    .padding(8)
+                }
+
+                GroupBox("KVM Chuột/Bàn phím & Kéo thả tệp gốc xuyên OS") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Toggle("Bật Spatial KVM (Kênh 8 nhị phân + Tiếng Việt Unicode)", isOn: Binding(
+                                get: { store.isKvmEnabled },
+                                set: { store.isKvmEnabled = $0; store.applyKvmSettings() }
+                            ))
+                            Spacer()
+                            Button(store.accessibilityGranted ? "Đã có quyền Trợ năng" : "Cấp quyền Trợ năng") {
+                                store.requestAccessibility()
+                            }
+                            .font(.caption)
+                        }
+
+                        Toggle("Tự động đảo Ctrl ↔ Cmd khi điều khiển Windows", isOn: $store.swapCtrlCmdForWindows)
+
+                        HStack {
+                            Text("Độ trễ giữ cạnh (chống chạm nhầm):")
+                            Slider(value: Binding(
+                                get: { Double(store.edgeDwellMs) },
+                                set: { store.edgeDwellMs = Int($0); store.applyKvmSettings() }
+                            ), in: 0...500, step: 10)
+                            Text("\(store.edgeDwellMs) ms").monospacedDigit().frame(width: 55, alignment: .trailing)
+                        }
+
+                        Text("Phím thoát khẩn cấp: Ctrl+Option+Home hoặc nhấn đúp Scroll Lock (F14). Watchdog 500ms tự nhả phím kẹt khi mất mạng.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        Divider()
+
+                        Toggle("Bật kéo thả tệp gốc qua cạnh màn hình 2px (Bulk TLS :\(store.bulkPort))", isOn: Binding(
+                            get: { store.isFileDragEnabled },
+                            set: { store.isFileDragEnabled = $0; store.applyKvmSettings() }
+                        ))
+                        Text("Lai thông minh: <= 25 MB truyền ngầm ngay khi chạm cạnh; > 25 MB & thư mục truyền trực tiếp khi thả (không zip tạm). Luôn Copy + SHA-256.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        if !store.activeTransfers.isEmpty {
+                            ForEach(store.activeTransfers.prefix(5)) { tr in
+                                HStack {
+                                    Text("\(tr.direction == "outgoing" ? "↑" : "↓") \(tr.itemName) [\(tr.mode)]")
+                                        .font(.caption.bold())
+                                    Spacer()
+                                    Text("\(tr.state) (\(tr.totalBytes) B)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .padding(8)
+                }
+            }
+            .padding(20)
         }
     }
 }
@@ -492,9 +1262,9 @@ struct OverviewQrView: View {
                 GroupBox("Trạng thái kết nối") {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(store.isPeerConnected ? "Đã kết nối iPhone: \(store.connectedDeviceName)" : "Đang phát Bonjour (_backthread._tcp :23453)")
+                            Text(store.isPeerConnected ? "Đã kết nối: \(store.connectedDeviceName)" : "Đang phát Bonjour (_backthread._tcp :23453, tối đa 8 máy)")
                                 .font(.headline)
-                            Text("Check code: \(store.checkCode) · IP LAN: \(store.reachableHosts.joined(separator: ", "))")
+                            Text("Check code: \(store.checkCode) · Bulk TLS :\(store.bulkPort) · IP LAN: \(store.reachableHosts.joined(separator: ", "))")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -504,7 +1274,7 @@ struct OverviewQrView: View {
                     .padding(6)
                 }
 
-                GroupBox("Ghép đôi QR (tương thích BackThread iOS 0.3.15)") {
+                GroupBox("Ghép đôi QR / Pairing URI (tương thích iPhone & Windows Peer)") {
                     HStack(spacing: 20) {
                         if let img = renderQr(store.pairingURI) {
                             Image(nsImage: img)
@@ -513,7 +1283,7 @@ struct OverviewQrView: View {
                                 .frame(width: 200, height: 200)
                         }
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Quét mã bằng BackThread trên iPhone")
+                            Text("Quét bằng iPhone hoặc dán Pairing URI vào Windows Peer")
                                 .font(.headline)
                             Text("Mã kiểm tra TLS SHA-256: \(store.checkCode)")
                                 .font(.callout.monospaced())
@@ -566,17 +1336,12 @@ struct AudioVideoView: View {
                         HStack {
                             Toggle("Truyền âm thanh hệ thống 48kHz Stereo PCM", isOn: Binding(
                                 get: { store.isAudioLoopbackActive },
-                                set: { enabled in
-                                    if enabled { store.startAudioLoopback() } else { store.stopAudioLoopback() }
-                                }
+                                set: { enabled in if enabled { store.startAudioLoopback() } else { store.stopAudioLoopback() } }
                             ))
                             Spacer()
                             Toggle("Tắt tiếng", isOn: Binding(
                                 get: { store.isMuted },
-                                set: { val in
-                                    store.isMuted = val
-                                    store.pushVolume()
-                                }
+                                set: { val in store.isMuted = val; store.pushVolume() }
                             ))
                         }
 
@@ -584,10 +1349,7 @@ struct AudioVideoView: View {
                             Text("Âm lượng iPhone:")
                             Slider(value: Binding(
                                 get: { Double(store.volume) },
-                                set: { val in
-                                    store.volume = Float(val)
-                                    store.pushVolume()
-                                }
+                                set: { val in store.volume = Float(val); store.pushVolume() }
                             ), in: 0...1)
                             Text("\(Int(store.volume * 100))%").monospacedDigit()
                         }
@@ -595,10 +1357,7 @@ struct AudioVideoView: View {
                         HStack(spacing: 16) {
                             Picker("Đầu ra", selection: Binding(
                                 get: { store.audioOutputMode },
-                                set: { mode in
-                                    store.audioOutputMode = mode
-                                    store.pushAudioControlState()
-                                }
+                                set: { mode in store.audioOutputMode = mode; store.pushAudioControlState() }
                             )) {
                                 Text("Cả Mac & ĐT").tag("Both")
                                 Text("Chỉ ĐT").tag("PhoneOnly")
@@ -637,21 +1396,16 @@ struct AudioVideoView: View {
 
                         if let title = store.activeOffloadTitle {
                             HStack {
-                                Text("Đang phát trên ĐT: \(title)")
-                                    .font(.callout.bold())
+                                Text("Đang phát trên ĐT: \(title)").font(.callout.bold())
                                 Spacer()
-                                Button("Ngắt video ĐT → Về Mac") {
-                                    store.interruptPhoneVideoAndReturnToMac()
-                                }
-                                .buttonStyle(.bordered)
-                                .tint(.red)
+                                Button("Ngắt video ĐT → Về Mac") { store.interruptPhoneVideoAndReturnToMac() }
+                                    .buttonStyle(.bordered)
+                                    .tint(.red)
                             }
                         } else {
                             HStack {
                                 Spacer()
-                                Button("Ngắt video ĐT → Về Mac") {
-                                    store.interruptPhoneVideoAndReturnToMac()
-                                }
+                                Button("Ngắt video ĐT → Về Mac") { store.interruptPhoneVideoAndReturnToMac() }
                             }
                         }
                     }
@@ -696,9 +1450,7 @@ struct BridgeSettingsView: View {
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
-                        Button("Gửi thông báo thử") {
-                            store.sendTestNotification()
-                        }
+                        Button("Gửi thông báo thử") { store.sendTestNotification() }
                     }
                     .padding(8)
                 }

@@ -381,7 +381,7 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
     BOOL gotPayload = (fd >= 0) ? exact(fd, p.mutableBytes, h->length, NO) : [wifiStream readExact:p.mutableBytes length:h->length timeout:timeout];
     if (!gotPayload) return nil;
     if (payload) *payload = p;
-    if (h->channel == 2 || h->channel == 6) return @{};
+    if (h->channel == 2 || h->channel == 6 || h->channel == 8) return @{};
     id m = [NSJSONSerialization JSONObjectWithData:p options:0 error:nil];
     if (![m isKindOfClass:NSDictionary.class] || ![m[@"type"] isKindOfClass:NSString.class] || [m[@"type"] length] == 0 || [m[@"type"] length] > 80 || ![m[@"body"] isKindOfClass:NSDictionary.class] || !jsonDepth(m, 1)) return nil;
     for (NSString *field in @[@"id", @"replyTo"]) {

@@ -31,7 +31,7 @@ async Task Test(string name, Func<Task> action)
 }
 await Test("dashboard.generated-json-allowlist", async () =>
 {
-    Check.Equal(51, AppIpcContract.Verify(requireReflectionDisabled: false));
+    Check.Equal(58, AppIpcContract.Verify(requireReflectionDisabled: false));
     Check.True(AppJsonContext.Default.GetTypeInfo(typeof(UriBuilder)) is null);
     await Check.Throws<ArgumentException>(() => Task.FromResult(
         AppIpcContract.Encode(DaemonOperations.PeersAudioGainSet, new PeerTargetRequest("peer", 7))));
@@ -651,6 +651,7 @@ await AudioSyncTests.RunAllAsync(Test);
 await DeviceRemovalAndDeckTests.RunAllAsync(Test);
 await MultiPeerTests.RunAllAsync(Test, root, key, ct);
 await OmniPushPairingTests.RunAllAsync(Test, root, key, ct);
+await MeshKvmFileDragTests.RunAllAsync(Test, root, key, ct);
 
 string report = Path.GetFullPath(Environment.GetEnvironmentVariable("BACKTHREAD_TEST_REPORT") ?? "artifacts/test-results.json"); Directory.CreateDirectory(Path.GetDirectoryName(report)!); await File.WriteAllTextAsync(report, JsonSerializer.Serialize(new { timestampUtc = DateTimeOffset.UtcNow, simulated = true, results, failed }, new JsonSerializerOptions { WriteIndented = true }), ct);
 Console.WriteLine($"{results.Count - failed}/{results.Count} passed; report: {report}");

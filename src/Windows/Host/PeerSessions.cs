@@ -21,6 +21,10 @@ internal sealed class PeerSession : IDisposable
 {
     private int reportedPeerCount = 1;
     private int mixerSupported;
+    private int meshPeerSupported;
+    private int kvmSupported;
+    private int fileDragSupported;
+    private string deviceKind = "ios";
     public required string Id { get; init; }
     public required string DeviceId { get; init; }
     public required string PcId { get; init; }
@@ -39,21 +43,32 @@ internal sealed class PeerSession : IDisposable
     private PeerAudioMetadata mixer = null!;
     public volatile ClientViewportState Viewport = new();
     public bool SupportsMixer => Volatile.Read(ref mixerSupported) != 0;
+    public bool SupportsMeshPeer => Volatile.Read(ref meshPeerSupported) != 0;
+    public bool SupportsKvm => Volatile.Read(ref kvmSupported) != 0;
+    public bool SupportsFileDrag => Volatile.Read(ref fileDragSupported) != 0;
+    public string DeviceKind => Volatile.Read(ref deviceKind);
     public int ReportedPeerCount => Volatile.Read(ref reportedPeerCount);
     public volatile bool Ready;
 
 
     public void SetCapabilities(System.Text.Json.JsonElement hello)
     {
-        if (hello.ValueKind != System.Text.Json.JsonValueKind.Object ||
-            !hello.TryGetProperty("capabilities", out var caps) || caps.ValueKind != System.Text.Json.JsonValueKind.Array)
+        if (hello.ValueKind != System.Text.Json.JsonValueKind.Object)
+            return;
+        if (hello.TryGetProperty("deviceKind", out var dk) && dk.ValueKind == System.Text.Json.JsonValueKind.String &&
+            !string.IsNullOrWhiteSpace(dk.GetString()))
+            Volatile.Write(ref deviceKind, dk.GetString()!.Trim().ToLowerInvariant());
+        if (!hello.TryGetProperty("capabilities", out var caps) || caps.ValueKind != System.Text.Json.JsonValueKind.Array)
             return;
         var names = caps.EnumerateArray().Where(x => x.ValueKind == System.Text.Json.JsonValueKind.String)
             .Select(x => x.GetString()).ToHashSet(StringComparer.Ordinal);
         Volatile.Write(ref mixerSupported, names.Contains("multi-pc-v1") && names.Contains("peer-mixer-v1") ? 1 : 0);
+        Volatile.Write(ref meshPeerSupported, names.Contains("mesh-peer-v1") ? 1 : 0);
+        Volatile.Write(ref kvmSupported, names.Contains("kvm-v1") ? 1 : 0);
+        Volatile.Write(ref fileDragSupported, names.Contains("file-drag-v1") ? 1 : 0);
     }
 
-    public void SetPeerCount(int count) => Volatile.Write(ref reportedPeerCount, Math.Clamp(count, 1, 4));
+    public void SetPeerCount(int count) => Volatile.Write(ref reportedPeerCount, Math.Clamp(count, 1, 8));
 
     public void WakeAudio()
     {

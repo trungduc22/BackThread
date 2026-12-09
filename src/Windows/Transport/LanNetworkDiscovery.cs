@@ -222,6 +222,267 @@ public static class LanNetworkDiscovery
         BinaryPrimitives.WriteUInt32BigEndian(b, value);
         s.Write(b);
     }
+
+    public static byte[] BuildMdnsPtrQueryPacket()
+    {
+        using var ms = new MemoryStream(64);
+        WriteU16(ms, 0);      // ID
+        WriteU16(ms, 0);      // Standard query
+        WriteU16(ms, 1);      // QDCOUNT = 1
+        WriteU16(ms, 0);      // ANCOUNT
+        WriteU16(ms, 0);      // NSCOUNT
+        WriteU16(ms, 0);      // ARCOUNT
+        WriteName(ms, MdnsServiceType);
+        WriteU16(ms, 12);     // PTR
+        WriteU16(ms, 1);      // IN
+        return ms.ToArray();
+    }
+
+    /// <summary>Parses a BackThread _backthread._tcp.local. mDNS response packet into a discovered host entry.</summary>
+    public static MdnsDiscoveredHost? ParseMdnsAnnouncementPacket(ReadOnlySpan<byte> packet, IPAddress? senderAddress = null)
+    {
+        if (packet.Length < 12) return null;
+        ushort flags = BinaryPrimitives.ReadUInt16BigEndian(packet.Slice(2, 2));
+        if ((flags & 0x8000) == 0) return null; // Not a response
+
+        ushort qdCount = BinaryPrimitives.ReadUInt16BigEndian(packet.Slice(4, 2));
+        ushort anCount = BinaryPrimitives.ReadUInt16BigEndian(packet.Slice(6, 2));
+        ushort nsCount = BinaryPrimitives.ReadUInt16BigEndian(packet.Slice(8, 2));
+        ushort arCount = BinaryPrimitives.ReadUInt16BigEndian(packet.Slice(10, 2));
+
+        int offset = 12;
+        for (int i = 0; i < qdCount; i++)
+        {
+            if (!TryReadDnsName(packet, ref offset, out _)) return null;
+            if (offset + 4 > packet.Length) return null;
+            offset += 4;
+        }
+
+        string? instanceName = null;
+        string? pcId = null;
+        string? fpPrefix = null;
+        string? srvTarget = null;
+        int port = 0;
+        var aRecords = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        int totalRr = anCount + nsCount + arCount;
+        for (int i = 0; i < totalRr && offset < packet.Length; i++)
+        {
+            if (!TryReadDnsName(packet, ref offset, out string rrName)) break;
+            if (offset + 10 > packet.Length) break;
+
+            ushort type = BinaryPrimitives.ReadUInt16BigEndian(packet.Slice(offset, 2));
+            offset += 2;
+            offset += 2; // class
+            offset += 4; // ttl
+            ushort rdLen = BinaryPrimitives.ReadUInt16BigEndian(packet.Slice(offset, 2));
+            offset += 2;
+            if (offset + rdLen > packet.Length) break;
+
+            int rdataStart = offset;
+            if (type == 12 && rrName.Equals(MdnsServiceType, StringComparison.OrdinalIgnoreCase))
+            {
+                int tmp = rdataStart;
+                if (TryReadDnsName(packet, ref tmp, out string ptrName))
+                {
+                    int dot = ptrName.IndexOf("._backthread._tcp", StringComparison.OrdinalIgnoreCase);
+                    instanceName = dot > 0 ? ptrName[..dot] : ptrName;
+                }
+            }
+            else if (type == 33 && rrName.Contains("_backthread._tcp", StringComparison.OrdinalIgnoreCase) && rdLen >= 6)
+            {
+                port = BinaryPrimitives.ReadUInt16BigEndian(packet.Slice(rdataStart + 4, 2));
+                int tmp = rdataStart + 6;
+                if (TryReadDnsName(packet, ref tmp, out string target))
+                    srvTarget = target;
+                if (instanceName is null)
+                {
+                    int dot = rrName.IndexOf("._backthread._tcp", StringComparison.OrdinalIgnoreCase);
+                    instanceName = dot > 0 ? rrName[..dot] : rrName;
+                }
+            }
+            else if (type == 16 && rrName.Contains("_backthread._tcp", StringComparison.OrdinalIgnoreCase))
+            {
+                int pos = rdataStart;
+                int end = rdataStart + rdLen;
+                while (pos < end)
+                {
+                    int len = packet[pos++];
+                    if (len <= 0 || pos + len > end) break;
+                    string entry = Encoding.UTF8.GetString(packet.Slice(pos, len));
+                    pos += len;
+                    int eq = entry.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = entry[..eq];
+                    string v = entry[(eq + 1)..];
+                    if (k.Equals("pc", StringComparison.OrdinalIgnoreCase)) pcId = v;
+                    else if (k.Equals("fp", StringComparison.OrdinalIgnoreCase)) fpPrefix = v;
+                    else if (k.Equals("port", StringComparison.OrdinalIgnoreCase) && port == 0 && int.TryParse(v, out int tp)) port = tp;
+                }
+            }
+            else if (type == 1 && rdLen == 4)
+            {
+                var ip = new IPAddress(packet.Slice(rdataStart, 4));
+                aRecords[rrName] = ip.ToString();
+            }
+
+            offset = rdataStart + rdLen;
+        }
+
+        if (string.IsNullOrWhiteSpace(instanceName) || port is < 1 or > 65535)
+            return null;
+
+        string? ipText = null;
+        if (srvTarget is not null && aRecords.TryGetValue(srvTarget, out string? matchedIp))
+            ipText = matchedIp;
+        else if (aRecords.Count > 0)
+            ipText = aRecords.Values.First();
+        else if (senderAddress is not null)
+            ipText = (senderAddress.IsIPv4MappedToIPv6 ? senderAddress.MapToIPv4() : senderAddress).ToString();
+
+        if (string.IsNullOrWhiteSpace(ipText))
+            return null;
+
+        return new MdnsDiscoveredHost(
+            InstanceName: instanceName,
+            HostAddress: ipText,
+            Port: port,
+            PcId: pcId ?? "",
+            FingerprintPrefix: fpPrefix ?? "",
+            LastSeenUnixMs: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    }
+
+    private static bool TryReadDnsName(ReadOnlySpan<byte> packet, ref int offset, out string name)
+    {
+        var labels = new List<string>(8);
+        int cur = offset;
+        int endAfterFirstPointer = -1;
+        int jumps = 0;
+
+        while (cur < packet.Length)
+        {
+            byte len = packet[cur];
+            if (len == 0)
+            {
+                cur++;
+                break;
+            }
+            if ((len & 0xC0) == 0xC0)
+            {
+                if (cur + 1 >= packet.Length || ++jumps > 8)
+                {
+                    name = "";
+                    return false;
+                }
+                int ptr = ((len & 0x3F) << 8) | packet[cur + 1];
+                if (ptr >= packet.Length)
+                {
+                    name = "";
+                    return false;
+                }
+                if (endAfterFirstPointer < 0)
+                    endAfterFirstPointer = cur + 2;
+                cur = ptr;
+                continue;
+            }
+            if ((len & 0xC0) != 0 || cur + 1 + len > packet.Length)
+            {
+                name = "";
+                return false;
+            }
+            labels.Add(Encoding.UTF8.GetString(packet.Slice(cur + 1, len)));
+            cur += 1 + len;
+        }
+
+        offset = endAfterFirstPointer >= 0 ? endAfterFirstPointer : cur;
+        name = string.Join('.', labels);
+        return true;
+    }
+}
+
+public sealed record MdnsDiscoveredHost(
+    string InstanceName,
+    string HostAddress,
+    int Port,
+    string PcId,
+    string FingerprintPrefix,
+    long LastSeenUnixMs);
+
+/// <summary>
+/// Passive + active mDNS browser for _backthread._tcp.local. so Windows Peer nodes
+/// automatically discover nearby Windows or macOS BackThread Master hosts on the LAN.
+/// </summary>
+public sealed class MdnsBrowser : IAsyncDisposable
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, MdnsDiscoveredHost> discovered = new(StringComparer.OrdinalIgnoreCase);
+    private readonly CancellationTokenSource stop = new();
+    private Task? loop;
+
+    public event Action<MdnsDiscoveredHost>? HostDiscovered;
+
+    public MdnsDiscoveredHost[] Snapshot(long maxAgeMs = 180_000)
+    {
+        long cutoff = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - maxAgeMs;
+        return discovered.Values
+            .Where(h => h.LastSeenUnixMs >= cutoff)
+            .OrderBy(h => h.InstanceName, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    public void Start()
+    {
+        if (loop is not null) return;
+        loop = Task.Run(() => RunAsync(stop.Token));
+    }
+
+    private async Task RunAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var udp = new UdpClient();
+            udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            udp.Client.Bind(new IPEndPoint(IPAddress.Any, LanNetworkDiscovery.MdnsPort));
+            udp.JoinMulticastGroup(LanNetworkDiscovery.MdnsMulticastAddress);
+
+            var queryTarget = new IPEndPoint(LanNetworkDiscovery.MdnsMulticastAddress, LanNetworkDiscovery.MdnsPort);
+            byte[] queryPacket = LanNetworkDiscovery.BuildMdnsPtrQueryPacket();
+            _ = Task.Run(async () =>
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    try { await udp.SendAsync(queryPacket, queryTarget, ct); }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                    catch { }
+                    try { await Task.Delay(TimeSpan.FromSeconds(15), ct); } catch { break; }
+                }
+            }, ct);
+
+            while (!ct.IsCancellationRequested)
+            {
+                var result = await udp.ReceiveAsync(ct);
+                var host = LanNetworkDiscovery.ParseMdnsAnnouncementPacket(result.Buffer, result.RemoteEndPoint.Address);
+                if (host is null) continue;
+                string key = !string.IsNullOrWhiteSpace(host.PcId) ? host.PcId : $"{host.HostAddress}:{host.Port}";
+                discovered[key] = host;
+                HostDiscovered?.Invoke(host);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch
+        {
+            // Multicast unavailable or port restricted; manual pairing/IP still works.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        stop.Cancel();
+        if (loop is not null)
+        {
+            try { await loop; } catch { }
+        }
+        stop.Dispose();
+    }
 }
 
 /// <summary>

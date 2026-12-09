@@ -85,6 +85,11 @@ public sealed partial class ModulesPage : Page
                 "Show customizable PC shortcut tiles and media triggers on your iPhone.",
                 "Hiển thị các phím tắt PC và nút điều khiển nhanh ngay trên iPhone.",
                 "deck", true),
+            new("mesh", "grid",
+                "Mesh KVM & File Drag", "Mesh KVM & Kéo thả tệp",
+                "Share mouse, keyboard, and native file drag across Windows and macOS (up to 8 peers).",
+                "Chia sẻ chuột, bàn phím 2D và kéo thả tệp gốc giữa Windows và macOS (tối đa 8 máy).",
+                "mesh", true),
             new("workers", "bot",
                 "Background Workers", "Tác vụ chạy nền",
                 "Power profiles, rule automation, and bounded offload evaluation.",
@@ -218,6 +223,10 @@ public sealed partial class ModulesPage : Page
             {
                 await daemon.CallAsync(DaemonOperations.AudioSyncSet, new AudioSyncRequest(on));
             }
+            else if (item.Descriptor.Id == "mesh")
+            {
+                await daemon.CallAsync(DaemonOperations.MeshKvmSettingsSet, new MeshKvmSettingsDto(KvmEnabled: on, FileDragEnabled: on));
+            }
             StatusInfoBar.IsOpen = false;
         }
         catch (Exception ex)
@@ -236,9 +245,11 @@ public sealed partial class ModulesPage : Page
             var audio = await daemon.CallAsync(DaemonOperations.AudioState);
             var sync = await daemon.CallAsync(DaemonOperations.AudioSyncStatus);
             var rules = await daemon.CallAsync(DaemonOperations.RulesStatus);
+            var mesh = await daemon.CallAsync(DaemonOperations.MeshStatus);
 
             SetToggleState("audio", !string.Equals(audio.Str("mode", "Both"), "PcOnly", StringComparison.OrdinalIgnoreCase));
             SetToggleState("sync", sync.Bool("enabled"));
+            SetToggleState("mesh", mesh.Bool("kvmEnabled") || mesh.Bool("fileDragEnabled"));
             SetToggleState("workers", !rules.Bool("paused"));
             UpdateSummaryPill();
         }

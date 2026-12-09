@@ -47,7 +47,9 @@ public sealed partial class MainWindow : Window
     {
         ["offload"] = "workers",
         ["streamdeck"] = "deck",
-        ["rules"] = "workers"
+        ["rules"] = "workers",
+        ["kvm"] = "mesh",
+        ["filedrag"] = "mesh"
     };
 
     public MainWindow(IAppHost host, ISettingsStore<AppearancePreferences> appearance,
@@ -188,7 +190,8 @@ public sealed partial class MainWindow : Window
         Add("overview", localization.T("nav.overview"), "home",
             () => new OverviewPage(daemon, NavigateTo, this, effects, localization), 0);
         Add("devices", localization.T("nav.devices"), "phone_laptop", () => new DevicesPairingPage(daemon, localization), 1);
-        Add("modules", "Module", "apps", () => new ModulesPage(daemon, NavigateTo, localization), 2);
+        Add("mesh", localization.T("nav.mesh"), "grid", () => new MeshKvmPage(daemon, localization), 2);
+        Add("modules", "Module", "apps", () => new ModulesPage(daemon, NavigateTo, localization), 3);
 
         // Secondary & specialized routes live inside Home Quick Controls, Module cards, Settings, or Ctrl+K search.
         Add("audio", localization.T("nav.audio"), "speaker_2", () => new AudioPage(daemon, localization), 10, hidden: true);
@@ -218,7 +221,8 @@ public sealed partial class MainWindow : Window
         if (string.IsNullOrEmpty(q))
             return;
 
-        if (q.Contains("module") || q.Contains("mô")) NavigateTo("modules");
+        if (q.Contains("mesh") || q.Contains("kvm") || q.Contains("drag") || q.Contains("kéo") || q.Contains("chuột") || q.Contains("màn hình")) NavigateTo("mesh");
+        else if (q.Contains("module") || q.Contains("mô")) NavigateTo("modules");
         else if (q.Contains("audio") || q.Contains("âm") || q.Contains("trễ") || q.Contains("sync")) NavigateTo("audio");
         else if (q.Contains("dev") || q.Contains("thiết bị") || q.Contains("qr") || q.Contains("iphone")) NavigateTo("devices");
         else if (q.Contains("deck") || q.Contains("phím")) NavigateTo("deck");

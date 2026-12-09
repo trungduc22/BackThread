@@ -10,12 +10,13 @@ public sealed class Connection : IAsyncDisposable
 {
     private readonly record struct QueuedFrame(Frame Frame, long EnqueuedTimestamp);
     private readonly Stream stream;
+    private readonly Channel<QueuedFrame> input = Channel.CreateBounded<QueuedFrame>(new BoundedChannelOptions(256) { FullMode = BoundedChannelFullMode.Wait });
     private readonly Channel<QueuedFrame> control = Channel.CreateBounded<QueuedFrame>(new BoundedChannelOptions(32) { FullMode = BoundedChannelFullMode.Wait });
     private readonly Channel<QueuedFrame> audio;
     private readonly Channel<QueuedFrame> bulk = Channel.CreateBounded<QueuedFrame>(new BoundedChannelOptions(2) { FullMode = BoundedChannelFullMode.Wait });
     private readonly SemaphoreSlim ready = new(0);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<Message>> pending = new();
-    private readonly uint[] sequences = new uint[8];
+    private readonly uint[] sequences = new uint[9];
     private readonly CancellationTokenSource lifetime = new();
     private readonly Task writer;
     private long dropped;
@@ -51,7 +52,7 @@ public sealed class Connection : IAsyncDisposable
         uint seq;
         lock (sequences) seq = ++sequences[(int)channel];
         var qf = new QueuedFrame(new Frame(channel, seq, timestampUs, payload), Stopwatch.GetTimestamp());
-        var queue = channel == LogicalChannel.Audio ? audio : channel == LogicalChannel.Files ? bulk : control;
+        var queue = channel == LogicalChannel.Input ? input : channel == LogicalChannel.Audio ? audio : channel == LogicalChannel.Files ? bulk : control;
         if (!queue.Writer.TryWrite(qf))
         {
             if (!ct.CanBeCanceled || ct == lifetime.Token)
@@ -105,7 +106,7 @@ public sealed class Connection : IAsyncDisposable
                     activeReadTimeout = CancellationTokenSource.CreateLinkedTokenSource(linked.Token);
                 }
                 Interlocked.Exchange(ref lastReceive, Environment.TickCount64);
-                Message? message = frame.Channel is LogicalChannel.Audio or LogicalChannel.Files ? null : Message.Decode(frame.Payload);
+                Message? message = frame.Channel is LogicalChannel.Audio or LogicalChannel.Files or LogicalChannel.Input ? null : Message.Decode(frame.Payload);
                 if (message?.ReplyTo is { } id && pending.TryGetValue(id, out var p)) { p.TrySetResult(message); continue; }
                 if (message?.Type == "ping") { await SendAsync(LogicalChannel.Control, Message.Create("pong", replyTo: message.Id), linked.Token); continue; }
                 long started=Stopwatch.GetTimestamp();
@@ -128,7 +129,7 @@ public sealed class Connection : IAsyncDisposable
             while (true)
             {
                 await ready.WaitAsync(lifetime.Token);
-                while (control.Reader.TryRead(out var qf) || audio.Reader.TryRead(out qf) || bulk.Reader.TryRead(out qf))
+                while (input.Reader.TryRead(out var qf) || control.Reader.TryRead(out qf) || audio.Reader.TryRead(out qf) || bulk.Reader.TryRead(out qf))
                 {
                     timeout.CancelAfter(TimeSpan.FromSeconds(8));
                     long started = Stopwatch.GetTimestamp();
@@ -179,7 +180,7 @@ public sealed class Connection : IAsyncDisposable
         try {
             while(true){
                 ready.Wait(lifetime.Token);
-                while(control.Reader.TryRead(out var qf)||audio.Reader.TryRead(out qf)||bulk.Reader.TryRead(out qf)){
+                while(input.Reader.TryRead(out var qf)||control.Reader.TryRead(out qf)||audio.Reader.TryRead(out qf)||bulk.Reader.TryRead(out qf)){
                     lifetime.Token.ThrowIfCancellationRequested();
                     long started=Stopwatch.GetTimestamp();Wire.Write(stream,qf.Frame);RecordWrite(qf,started);
                 }
@@ -189,7 +190,7 @@ public sealed class Connection : IAsyncDisposable
     }
     public async ValueTask DisposeAsync()
     {
-        lifetime.Cancel(); stream.Dispose(); control.Writer.TryComplete(); audio.Writer.TryComplete(); bulk.Writer.TryComplete();
+        lifetime.Cancel(); stream.Dispose(); input.Writer.TryComplete(); control.Writer.TryComplete(); audio.Writer.TryComplete(); bulk.Writer.TryComplete();
         foreach (var p in pending.Values) p.TrySetException(new IOException("Connection disposed"));
         await writer;
         ready.Dispose(); lifetime.Dispose();
