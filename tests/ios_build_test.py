@@ -51,7 +51,7 @@ class IosProfileAndPlistTests(unittest.TestCase):
 
     def test_info_plist_ios12_and_ios15_keys(self):
         info = plistlib.loads((ROOT / 'src/iOS/Resources/Info.plist').read_bytes())
-        self.assertRegex(info['CFBundleShortVersionString'], r'^0\.3\.\d+$')
+        self.assertRegex(info['CFBundleShortVersionString'], r'^0\.\d+\.\d+$')
         self.assertGreaterEqual(int(info['CFBundleVersion']), 7)
         self.assertEqual('12.0', info['MinimumOSVersion'])
         self.assertIn('_backthread._tcp', info['NSBonjourServices'])

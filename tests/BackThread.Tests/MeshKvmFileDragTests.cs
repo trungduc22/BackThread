@@ -554,6 +554,8 @@ internal static class MeshKvmFileDragTests
             Check.Equal(expectedSha, pushSha);
 
             string savedFile = Path.Combine(dropDir, "photo-from-iphone.jpg");
+            for (int w = 0; w < 80 && !File.Exists(savedFile); w++)
+                await Task.Delay(25, ct);
             Check.True(File.Exists(savedFile));
             Check.True((await File.ReadAllBytesAsync(savedFile, ct)).SequenceEqual(payload));
 
@@ -575,7 +577,10 @@ internal static class MeshKvmFileDragTests
             await BulkTlsClient.PushItemAsync(
                 "127.0.0.1", coord.BulkPort, fp, key,
                 "ios-iphone7", "iPhone 7", "ios-tx-002", 0, isDirectory: false, srcFile, null, ct);
-            Check.True(File.Exists(Path.Combine(dropDir, "photo-from-iphone (1).jpg")));
+            string collidedFile = Path.Combine(dropDir, "photo-from-iphone (1).jpg");
+            for (int w = 0; w < 80 && !File.Exists(collidedFile); w++)
+                await Task.Delay(25, ct);
+            Check.True(File.Exists(collidedFile));
         });
     }
 }

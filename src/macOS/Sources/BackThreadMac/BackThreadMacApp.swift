@@ -701,13 +701,18 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             }
         }
 
+        let resolveStaged: (@Sendable (Int) -> URL?)? = (pushMode || offer.mode == "speculative")
+            ? { (idx: Int) -> URL? in
+                stageCache.waitForCachedURL(transferId: offer.transferId, itemIndex: idx, timeoutSeconds: 0.15)
+            }
+            : nil
+
         let launchNativeDrag: () -> Void = { [weak self] in
             guard let self else { return }
+            let pushReg = self.incomingPushRegistry
             self.fileDragBackend.startNativeFilePromiseDrag(
                 offer: offer,
-                resolveStagedURL: (pushMode || offer.mode == "speculative")
-                    ? { idx in stageCache.waitForCachedURL(transferId: offer.transferId, itemIndex: idx, timeoutSeconds: 0.15) }
-                    : nil,
+                resolveStagedURL: resolveStaged,
                 materializeItem: { [weak self] idx, destURL in
                     guard idx >= 0, idx < offer.items.count else {
                         throw BTBulkError.malformedStream("invalid item index")
@@ -730,7 +735,7 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
                 },
                 onCompleted: { [weak self] ok in
                     stageCache.remove(transferId: offer.transferId)
-                    self?.incomingPushRegistry.remove(transferId: offer.transferId)
+                    pushReg.remove(transferId: offer.transferId)
                     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 300) {
                         try? FileManager.default.removeItem(at: stageRoot)
                     }
@@ -1220,18 +1225,7 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
         case "mesh.screen.update":
             let metrics = BTScreenMetrics.fromDictionary(body["screenMetrics"] as? [String: Any] ?? body)
             if var entry = meshPeerDirectory[peerId.lowercased()] {
-                entry.info = BTMeshPeerInfo(
-                    peerId: entry.info.peerId,
-                    deviceId: entry.info.deviceId,
-                    deviceName: entry.info.deviceName,
-                    deviceKind: entry.info.deviceKind,
-                    remoteAddress: entry.info.remoteAddress,
-                    bulkPort: entry.info.bulkPort,
-                    fingerprint: entry.info.fingerprint,
-                    supportsKvm: entry.info.supportsKvm,
-                    supportsFileDrag: entry.info.supportsFileDrag,
-                    screenMetrics: metrics
-                )
+                entry.info.screenMetrics = metrics
                 meshPeerDirectory[peerId.lowercased()] = entry
                 if var node = meshLayout.node(for: peerId) {
                     node.width = metrics.width

@@ -12,7 +12,31 @@ public struct BTMeshPeerInfo: Sendable {
     public let fingerprint: String?
     public let supportsKvm: Bool
     public let supportsFileDrag: Bool
-    public let screenMetrics: BTScreenMetrics
+    public var screenMetrics: BTScreenMetrics
+
+    public init(
+        peerId: String,
+        deviceId: String,
+        deviceName: String,
+        deviceKind: String,
+        remoteAddress: String,
+        bulkPort: Int,
+        fingerprint: String?,
+        supportsKvm: Bool,
+        supportsFileDrag: Bool,
+        screenMetrics: BTScreenMetrics
+    ) {
+        self.peerId = peerId
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.deviceKind = deviceKind
+        self.remoteAddress = remoteAddress
+        self.bulkPort = bulkPort
+        self.fingerprint = fingerprint
+        self.supportsKvm = supportsKvm
+        self.supportsFileDrag = supportsFileDrag
+        self.screenMetrics = screenMetrics
+    }
 }
 
 public protocol BTHostServerDelegate: AnyObject, Sendable {
