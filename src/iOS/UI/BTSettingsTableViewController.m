@@ -214,9 +214,9 @@ typedef NS_ENUM(NSInteger, BTSettingsSection) {
             NSString *ver = [NSBundle.mainBundle.infoDictionary objectForKey:@"CFBundleShortVersionString"] ?: @"0.3.15";
             cell.textLabel.text = @"BackThread Companion";
 #if defined(BT_BUILD_ROOTED) && BT_BUILD_ROOTED
-            cell.detailTextLabel.text = [NSString stringWithFormat:@"v%@ · ROOTED MODULES (SSH-ONLY)", ver];
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"v%@ - ROOTED MODULES (SSH-ONLY)", ver];
 #else
-            cell.detailTextLabel.text = [NSString stringWithFormat:@"v%@ · STOCK (Public APIs)", ver];
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"v%@ - STOCK (Public APIs)", ver];
 #endif
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             break;
