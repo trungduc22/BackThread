@@ -25,8 +25,12 @@ jobs:
 
       - name: Build and test BackThread core
         run: |
-          dotnet restore tests/BackThread.Tests/BackThread.Tests.csproj --locked-mode
-          dotnet run --no-restore --project tests/BackThread.Tests/BackThread.Tests.csproj -c Release
+          if [ -d artifacts/phase10-feed ] && ls artifacts/phase10-feed/*.nupkg >/dev/null 2>&1; then
+            dotnet restore tests/BackThread.Tests/BackThread.Tests.csproj --locked-mode
+            dotnet run --no-restore --project tests/BackThread.Tests/BackThread.Tests.csproj -c Release
+          else
+            echo "Skipping .NET BackThread.Tests on Linux: private SDK feed (artifacts/phase10-feed) not provisioned on this runner."
+          fi
 
       - name: Native C11 protocol & PCM ring tests (gcc ASan/UBSan + clang)
         run: |
@@ -59,10 +63,10 @@ jobs:
       - name: Compile and package BackThread iOS 12 + iOS 13–18 arm64 (.ipa, TrollStore .tipa, rootful & rootless .deb)
         run: |
           set -euo pipefail
-          INC="-Isrc/Shared/Protocol -Isrc/Shared/UI -Isrc/iOS/Transport -Isrc/iOS/AudioReceiver -Isrc/iOS/Media -Isrc/iOS/Worker -Isrc/iOS/Agent -Isrc/iOS/UI"
+          INC="-Isrc/Shared/Protocol -Isrc/Shared/UI -Isrc/iOS/Transport -Isrc/iOS/AudioReceiver -Isrc/iOS/Media -Isrc/iOS/Worker -Isrc/iOS/Agent -Isrc/iOS/Sensors -Isrc/iOS/UI"
           C_SRCS="src/Shared/Protocol/bt_wire.c src/iOS/AudioReceiver/BTPcmRing.c"
-          AGENT_M="src/iOS/Agent/BTAgent.m src/iOS/Transport/BTWifiClient.m src/iOS/Worker/BTWorkerEngine.m src/iOS/AudioReceiver/BTAudioSessionCoordinator.m src/iOS/AudioReceiver/BTAudioReceiver.m"
-          UI_M="src/iOS/UI/main.m src/iOS/UI/BTTheme.m src/iOS/UI/BTNavigationDrawerView.m src/iOS/UI/BTVideoSurfaceView.m src/iOS/UI/BTNowPlayingView.m src/iOS/UI/BTIdleHubView.m src/iOS/UI/BTQuickActionsView.m src/iOS/UI/BTWorkerStatusView.m src/iOS/UI/BTSettingsView.m src/iOS/UI/BTNotificationOverlayView.m src/iOS/UI/BTViewController.m src/iOS/Media/BTBufferedMediaEngine.m src/iOS/Media/BTDirectMediaPlayer.m src/iOS/Media/BTYouTubeEmbedController.m"
+          AGENT_M="src/iOS/Agent/BTAgent.m src/iOS/Sensors/BTSensorPod.m src/iOS/Transport/BTOmniPushProvisioner.m src/iOS/Transport/BTWifiClient.m src/iOS/Worker/BTWorkerEngine.m src/iOS/AudioReceiver/BTAudioSessionCoordinator.m src/iOS/AudioReceiver/BTAudioReceiver.m"
+          UI_M="src/iOS/UI/main.m src/iOS/UI/BTTheme.m src/iOS/UI/BTVideoSurfaceView.m src/iOS/UI/BTNowPlayingView.m src/iOS/UI/BTQuickActionsView.m src/iOS/UI/BTSettingsTableViewController.m src/iOS/UI/BTActivityTableViewController.m src/iOS/UI/BTNotificationOverlayView.m src/iOS/UI/BTViewController.m src/iOS/Media/BTBufferedMediaEngine.m src/iOS/Media/BTDirectMediaPlayer.m src/iOS/Media/BTYouTubeEmbedController.m"
 
           build_ios_target() {
             local OUT_DIR="$1"
@@ -87,7 +91,7 @@ jobs:
             local AGENT_OBJS="$OBJS"
             xcrun -sdk iphoneos clang $CFLAGS -c src/iOS/Agent/main.m -o "$OUT_DIR/obj/agent_main.o"
             xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=$MIN_OS $LINK_EXTRA $AGENT_OBJS "$OUT_DIR/obj/agent_main.o" \
-              -framework Foundation -framework AudioToolbox -framework AVFoundation -framework Network -framework Security -framework ImageIO -framework CoreGraphics -framework SystemConfiguration \
+              -framework Foundation -framework UIKit -framework AudioToolbox -framework AVFoundation -framework Network -framework Security -framework ImageIO -framework CoreGraphics -framework SystemConfiguration -framework CoreMotion \
               -weak_framework PDFKit -weak_framework Vision -weak_framework Speech -lz \
               -o "$OUT_DIR/BackThread.Agent"
 
@@ -98,12 +102,13 @@ jobs:
               UI_OBJS="$UI_OBJS $out"
             done
             xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=$MIN_OS $LINK_EXTRA $UI_OBJS \
-              -framework UIKit -framework Foundation -framework UserNotifications -framework AVFoundation -framework AVKit -framework CoreMedia -framework AudioToolbox -framework MediaPlayer -framework WebKit -framework Security -framework Network -framework ImageIO -framework CoreGraphics -framework QuartzCore -framework SystemConfiguration \
+              -framework UIKit -framework Foundation -framework UserNotifications -framework AVFoundation -framework AVKit -framework CoreMedia -framework AudioToolbox -framework MediaPlayer -framework WebKit -framework Security -framework Network -framework ImageIO -framework CoreGraphics -framework QuartzCore -framework SystemConfiguration -framework CoreMotion \
               -weak_framework PDFKit -weak_framework Vision -weak_framework Speech -lz \
               -o "$OUT_DIR/Payload/BackThread.app/BackThread"
 
             cp src/iOS/Resources/Info.plist "$OUT_DIR/Payload/BackThread.app/"
             cp src/iOS/Resources/LaunchLandscape@2x.png "$OUT_DIR/Payload/BackThread.app/"
+            cp src/iOS/Resources/AppIcon*.png "$OUT_DIR/Payload/BackThread.app/" 2>/dev/null || true
 
             codesign --force --sign - --entitlements src/iOS/Resources/BackThread.entitlements "$OUT_DIR/Payload/BackThread.app"
             codesign --force --sign - --entitlements src/iOS/Resources/BackThread.entitlements "$OUT_DIR/BackThread.Agent"

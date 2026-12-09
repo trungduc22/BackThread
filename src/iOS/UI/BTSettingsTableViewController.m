@@ -211,9 +211,13 @@ typedef NS_ENUM(NSInteger, BTSettingsSection) {
             break;
         }
         case BTSettingsSectionAbout: {
-            NSString *ver = [NSBundle.mainBundle.infoDictionary objectForKey:@"CFBundleShortVersionString"] ?: @"0.3.3";
+            NSString *ver = [NSBundle.mainBundle.infoDictionary objectForKey:@"CFBundleShortVersionString"] ?: @"0.3.15";
             cell.textLabel.text = @"BackThread Companion";
-            cell.detailTextLabel.text = [NSString stringWithFormat:@"v%@", ver];
+#if defined(BT_BUILD_ROOTED) && BT_BUILD_ROOTED
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"v%@ · ROOTED MODULES (SSH-ONLY)", ver];
+#else
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"v%@ · STOCK (Public APIs)", ver];
+#endif
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             break;
         }
