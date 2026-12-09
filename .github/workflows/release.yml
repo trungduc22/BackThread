@@ -81,12 +81,12 @@ jobs:
           dotnet build $coreProj -c Release -p:Platform=x64 --no-restore
           dotnet pack $coreProj -c Release -p:Platform=x64 --no-build -o $feed
 
-          dotnet build $coreProj -c Release -p:Platform=x64 -p:Version=1.1.6 --no-restore
+          dotnet build $coreProj -c Release -p:Platform=x64 -p:Version=1.1.6 -p:AssemblyVersion=1.1.6.0 --no-restore
           dotnet pack $coreProj -c Release -p:Platform=x64 -p:Version=1.1.6 --no-build -o $feed
 
           $uiProj = 'NativeShellKit\src\NativeShellKit.UI\NativeShellKit.UI.csproj'
           dotnet restore $uiProj -p:Platform=x64 --force-evaluate "-p:RestoreAdditionalProjectSources=$feed"
-          dotnet build $uiProj -c Release -p:Platform=x64 -p:Version=1.1.6 --no-restore
+          dotnet build $uiProj -c Release -p:Platform=x64 -p:Version=1.1.6 -p:AssemblyVersion=1.1.6.0 --no-restore
           dotnet pack $uiProj -c Release -p:Platform=x64 -p:Version=1.1.6 --no-build -o $feed
 
       - name: Publish self-contained Windows Daemon and WinUI 3 Settings App
