@@ -165,9 +165,9 @@ jobs:
       - name: Compile and package BackThread iOS 12 + iOS 13–18 arm64 (.ipa, TrollStore .tipa, rootful & rootless .deb)
         run: |
           set -euo pipefail
-          INC="-Isrc/Shared/Protocol -Isrc/Shared/UI -Isrc/iOS/Transport -Isrc/iOS/AudioReceiver -Isrc/iOS/Media -Isrc/iOS/Worker -Isrc/iOS/Agent -Isrc/iOS/Sensors -Isrc/iOS/UI"
-          C_SRCS="src/Shared/Protocol/bt_wire.c src/iOS/AudioReceiver/BTPcmRing.c"
-          AGENT_M="src/iOS/Agent/BTAgent.m src/iOS/Sensors/BTSensorPod.m src/iOS/Transport/BTOmniPushProvisioner.m src/iOS/Transport/BTWifiClient.m src/iOS/Worker/BTWorkerEngine.m src/iOS/AudioReceiver/BTAudioSessionCoordinator.m src/iOS/AudioReceiver/BTAudioReceiver.m"
+          INC="-Isrc/Shared/Protocol -Isrc/Shared/UI -Isrc/iOS/Transport -Isrc/iOS/AudioReceiver -Isrc/iOS/Media -Isrc/iOS/Worker -Isrc/iOS/Agent -Isrc/iOS/Sensors -Isrc/iOS/UI -Isrc/iOS/HID"
+          C_SRCS="src/Shared/Protocol/bt_wire.c src/Shared/Protocol/bt_input_wire.c src/iOS/AudioReceiver/BTPcmRing.c"
+          AGENT_M="src/iOS/Agent/BTAgent.m src/iOS/Sensors/BTSensorPod.m src/iOS/Transport/BTOmniPushProvisioner.m src/iOS/Transport/BTWifiClient.m src/iOS/Transport/BTBulkTlsClient.m src/iOS/Transport/BTFileDropManager.m src/iOS/Worker/BTWorkerEngine.m src/iOS/AudioReceiver/BTAudioSessionCoordinator.m src/iOS/AudioReceiver/BTAudioReceiver.m"
           UI_M="src/iOS/UI/main.m src/iOS/UI/BTTheme.m src/iOS/UI/BTVideoSurfaceView.m src/iOS/UI/BTNowPlayingView.m src/iOS/UI/BTQuickActionsView.m src/iOS/UI/BTSettingsTableViewController.m src/iOS/UI/BTActivityTableViewController.m src/iOS/UI/BTNotificationOverlayView.m src/iOS/UI/BTViewController.m src/iOS/Media/BTBufferedMediaEngine.m src/iOS/Media/BTDirectMediaPlayer.m src/iOS/Media/BTYouTubeEmbedController.m"
 
           build_ios_target() {
@@ -184,7 +184,11 @@ jobs:
               xcrun -sdk iphoneos clang -std=c11 -arch arm64 -miphoneos-version-min=$MIN_OS -O2 -Wall -Wextra -Werror $INC -c "$f" -o "$out"
               OBJS="$OBJS $out"
             done
-            for f in $AGENT_M; do
+            local EXTRA_AGENT_M=""
+            if [ "$ROOTED" = "1" ]; then
+              EXTRA_AGENT_M="src/iOS/HID/BTHidBridgeClient.m"
+            fi
+            for f in $AGENT_M $EXTRA_AGENT_M; do
               local out="$OUT_DIR/obj/$(basename "$f").o"
               xcrun -sdk iphoneos clang $CFLAGS -c "$f" -o "$out"
               OBJS="$OBJS $out"
@@ -193,8 +197,8 @@ jobs:
             local AGENT_OBJS="$OBJS"
             xcrun -sdk iphoneos clang $CFLAGS -c src/iOS/Agent/main.m -o "$OUT_DIR/obj/agent_main.o"
             xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=$MIN_OS $LINK_EXTRA $AGENT_OBJS "$OUT_DIR/obj/agent_main.o" \
-              -framework Foundation -framework UIKit -framework AudioToolbox -framework AVFoundation -framework Network -framework Security -framework ImageIO -framework CoreGraphics -framework SystemConfiguration -framework CoreMotion \
-              -weak_framework PDFKit -weak_framework Vision -weak_framework Speech -lz \
+              -framework Foundation -framework UIKit -framework UserNotifications -framework AudioToolbox -framework AVFoundation -framework Network -framework Security -framework ImageIO -framework CoreGraphics -framework SystemConfiguration -framework CoreMotion \
+              -weak_framework Photos -weak_framework PDFKit -weak_framework Vision -weak_framework Speech -lz \
               -o "$OUT_DIR/BackThread.Agent"
 
             local UI_OBJS="$OBJS"
@@ -205,7 +209,7 @@ jobs:
             done
             xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=$MIN_OS $LINK_EXTRA $UI_OBJS \
               -framework UIKit -framework Foundation -framework UserNotifications -framework AVFoundation -framework AVKit -framework CoreMedia -framework AudioToolbox -framework MediaPlayer -framework WebKit -framework Security -framework Network -framework ImageIO -framework CoreGraphics -framework QuartzCore -framework SystemConfiguration -framework CoreMotion \
-              -weak_framework PDFKit -weak_framework Vision -weak_framework Speech -lz \
+              -weak_framework Photos -weak_framework PDFKit -weak_framework Vision -weak_framework Speech -lz \
               -o "$OUT_DIR/Payload/BackThread.app/BackThread"
 
             cp src/iOS/Resources/Info.plist "$OUT_DIR/Payload/BackThread.app/"
@@ -217,26 +221,40 @@ jobs:
           }
 
           mkdir -p artifacts/ios
-          # 1. STOCK builds (Public APIs only, zero Rooted/SSH UI): iOS 12 IPA, iOS 13-18 IPA, TrollStore TIPA
+          # 1. STOCK builds (Public APIs only, zero Rooted/SSH UI, zero HID tweak): iOS 12 IPA, iOS 13-18 IPA, TrollStore TIPA
           build_ios_target "artifacts/ios12-stock" "12.0" "-Wl,-no_fixup_chains" "0"
           build_ios_target "artifacts/ios-stock" "13.0" "" "0"
-          # 2. ROOTED builds (Shared Stock core + SSH-only Rooted UI): rootful & rootless .deb
+          # 2. ROOTED builds (Shared Stock core + SSH/HID Rooted modules): rootful & rootless .deb
           build_ios_target "artifacts/ios12-rooted" "12.0" "-Wl,-no_fixup_chains" "1"
           build_ios_target "artifacts/ios-rooted" "13.0" "" "1"
 
-          # Verify strict Stock vs Rooted compile-time boundary (no pipe -> avoids SIGPIPE under pipefail)
+          # 3. Compile Rootful-only SpringBoard tweak BackThreadHID.dylib (strictly excluded from Stock IPA/TIPA)
+          xcrun -sdk iphoneos clang -arch arm64 -dynamiclib -miphoneos-version-min=12.0 -Wl,-no_fixup_chains \
+            -O2 -Wall -Wextra -Werror -Werror=unguarded-availability-new -fobjc-arc -fblocks \
+            -Isrc/Shared/Protocol -Isrc/iOS/HID \
+            src/iOS/HID/BackThreadHID.m \
+            -framework Foundation -framework UIKit -framework CoreGraphics -framework QuartzCore \
+            -o artifacts/ios12-rooted/BackThreadHID.dylib
+          codesign --force --sign - artifacts/ios12-rooted/BackThreadHID.dylib
+
+          # Verify strict Stock vs Rooted compile-time & binary boundary
           ! grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios12-stock/Payload/BackThread.app/BackThread
           ! grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios-stock/Payload/BackThread.app/BackThread
+          ! grep -qa "backthread_hid.sock" artifacts/ios12-stock/Payload/BackThread.app/BackThread
+          ! grep -qa "backthread_hid.sock" artifacts/ios-stock/Payload/BackThread.app/BackThread
           grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios12-rooted/Payload/BackThread.app/BackThread
           grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios-rooted/Payload/BackThread.app/BackThread
+          ! otool -L artifacts/ios12-rooted/BackThreadHID.dylib | grep -qE 'IOKit|BackBoardServices'
 
           echo "=== Verified iOS 12-14 Rooted Mach-O load commands & libraries ==="
           otool -l artifacts/ios12-rooted/Payload/BackThread.app/BackThread | grep -A 4 -E 'LC_VERSION_MIN_IPHONEOS|LC_BUILD_VERSION|LC_CODE_SIGNATURE|LC_DYLD' || true
           otool -L artifacts/ios12-rooted/Payload/BackThread.app/BackThread
+          echo "=== Verified BackThreadHID.dylib libraries ==="
+          otool -L artifacts/ios12-rooted/BackThreadHID.dylib
 
           python3 - <<'PY'
           from pathlib import Path
-          import sys
+          import io, sys, tarfile, zipfile
           sys.path.insert(0, "scripts")
           import ios_build_support as s
 
@@ -246,9 +264,23 @@ jobs:
           app12_rooted = Path("artifacts/ios12-rooted/Payload/BackThread.app")
           m12 = s.macho(app12_stock / "BackThread", profile="ios12-universal")
           m12_r = s.macho(app12_rooted / "BackThread", profile="ios12-universal")
-          assert m12["signed"] and m12_r["signed"], "Expected ad-hoc signed iOS 12 Mach-O binaries"
+          m12_hid = s.macho(Path("artifacts/ios12-rooted/BackThreadHID.dylib"), profile="ios12-universal")
+          assert m12["signed"] and m12_r["signed"] and m12_hid["signed"], "Expected ad-hoc signed iOS 12 Mach-O binaries"
           s.write_ipa(Path("artifacts/ios/BackThread-iOS12.ipa"), app12_stock)
-          s.debian(Path("artifacts/ios/BackThread-iOS12-14-rootful.deb"), control, app12_rooted)
+          s.debian(
+              Path("artifacts/ios/BackThread-iOS12-14-rootful.deb"),
+              control,
+              app12_rooted,
+              extra_files=[
+                  ("./Library/MobileSubstrate/DynamicLibraries/BackThreadHID.dylib", Path("artifacts/ios12-rooted/BackThreadHID.dylib").read_bytes(), 0o755),
+                  ("./Library/MobileSubstrate/DynamicLibraries/BackThreadHID.plist", Path("src/iOS/HID/BackThreadHID.plist").read_bytes(), 0o644),
+              ],
+              extra_directories=[
+                  ("./Library", 0o755, 0, 0),
+                  ("./Library/MobileSubstrate", 0o755, 0, 0),
+                  ("./Library/MobileSubstrate/DynamicLibraries", 0o755, 0, 0),
+              ],
+          )
 
           app13_stock = Path("artifacts/ios-stock/Payload/BackThread.app")
           app13_rooted = Path("artifacts/ios-rooted/Payload/BackThread.app")
@@ -258,6 +290,15 @@ jobs:
           s.write_ipa(Path("artifacts/ios/BackThread-iOS13-18.ipa"), app13_stock)
           s.write_tipa(Path("artifacts/ios/BackThread-TrollStore-iOS14-17.tipa"), app13_stock, require_signed=True)
           s.debian_rootless(Path("artifacts/ios/BackThread-iOS15-18-rootless.deb"), control, app13_rooted)
+
+          for ipa_name in ("BackThread-iOS12.ipa", "BackThread-iOS13-18.ipa", "BackThread-TrollStore-iOS14-17.tipa"):
+              with zipfile.ZipFile(Path("artifacts/ios") / ipa_name) as zf:
+                  bad = [n for n in zf.namelist() if "BackThreadHID" in n]
+                  assert not bad, f"Stock archive {ipa_name} must not contain BackThreadHID: {bad}"
+
+          # Verify BackThreadHID.dylib + .plist exist in rootful .deb data.tar.gz
+          deb_raw = Path("artifacts/ios/BackThread-iOS12-14-rootful.deb").read_bytes()
+          assert b"BackThreadHID.dylib" in deb_raw and b"BackThreadHID.plist" in deb_raw
 
           for f in (
               "BackThread-iOS12.ipa",

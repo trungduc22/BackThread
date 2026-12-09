@@ -1,11 +1,18 @@
 #import "BTAgent.h"
 #import "../AudioReceiver/BTAudioReceiver.h"
+#import "../Transport/BTFileDropManager.h"
 #import "../Transport/BTOmniPushProvisioner.h"
 #import "../Transport/BTWifiClient.h"
 #import "../Worker/BTWorkerEngine.h"
 #import "../Sensors/BTSensorPod.h"
 #import "../../Shared/Protocol/bt_wire.h"
+#import "../../Shared/Protocol/bt_input_wire.h"
+#if BT_BUILD_ROOTED
+#import "../HID/BTHidBridgeClient.h"
+#import "../HID/BackThreadHIDProtocol.h"
+#endif
 #import <AVFoundation/AVFoundation.h>
+#import <UIKit/UIKit.h>
 #import <CommonCrypto/CommonHMAC.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <Network/Network.h>
@@ -80,7 +87,7 @@ static BOOL jsonDepth(id value, unsigned depth) {
 @public
     int fd;
     unsigned slot;
-    uint32_t sequences[8], previousAudio;
+    uint32_t sequences[16], previousAudio;
     uint64_t localGeneration, generation, audioPackets, audioBytes, audioGaps;
     BOOL ready, multi, audioOn, muted, volumeMuted;
     NSUInteger packetBytes;
@@ -97,6 +104,9 @@ static BOOL jsonDepth(id value, unsigned depth) {
 @property(nonatomic, copy) NSString *pcId;
 @property(nonatomic, copy) NSString *peerId;
 @property(nonatomic, copy) NSString *outputMode;
+@property(nonatomic, assign) uint16_t bulkPort;
+@property(nonatomic, copy) NSString *remoteFingerprint;
+@property(nonatomic, copy) NSArray<NSString *> *candidateHosts;
 @property(atomic) BOOL closed;
 @end
 
@@ -145,7 +155,9 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
     NSString *_configDir;
     NSString *_deviceId;
     BTAudioReceiver *_audio;
+    BTFileDropManager *_fileDropManager;
     BTWifiClient *_wifiClient;
+    NSDictionary *_cachedScreenMetrics;
     int _listener;
     NSMutableArray *_links;
     dispatch_group_t _networkGroup;
@@ -196,6 +208,26 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
         _audioControlLock = [NSLock new];
         _audio = [BTAudioReceiver new];
         _wifiClient = [[BTWifiClient alloc] initWithStorageDirectory:_configDir];
+        _fileDropManager = [[BTFileDropManager alloc] initWithWifiClient:_wifiClient];
+        _cachedScreenMetrics = @{@"width": @375, @"height": @667, @"scale": @2.0, @"originX": @0, @"originY": @0};
+        __weak typeof(self) weakSelfInit = self;
+        _fileDropManager.onEvent = ^(NSString *evType, NSDictionary *evBody) {
+            [weakSelfInit notify:evType body:evBody];
+        };
+        if (NSThread.isMainThread) {
+            [self refreshCachedScreenMetricsOnMain];
+        } else {
+            dispatch_async(dispatch_get_main_queue(), ^{ [weakSelfInit refreshCachedScreenMetricsOnMain]; });
+        }
+#if BT_BUILD_ROOTED
+        _fileDropManager.onPillUpdate = ^(NSString * _Nullable label) {
+            [[BTHidBridgeClient shared] showDragPill:label];
+        };
+        [BTHidBridgeClient shared].onEdgeCross = ^(uint8_t edge, uint16_t normPos) {
+            [weakSelfInit sendInputEdgeExit:edge normalizedPos:normPos];
+        };
+        [[BTHidBridgeClient shared] probeWithCompletion:nil];
+#endif
         _wifiWakeSem = dispatch_semaphore_create(0);
         _network = dispatch_queue_create("app.backthread.network", DISPATCH_QUEUE_SERIAL);
         _wifiNetwork = dispatch_queue_create("app.backthread.wifi.session", DISPATCH_QUEUE_SERIAL);
@@ -240,7 +272,129 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
 }
 
 - (BTAudioReceiver *)audio { return _audio; }
+- (BTFileDropManager *)fileDropManager { return _fileDropManager; }
 - (BTWifiClient *)wifiClient { return _wifiClient; }
+
+- (void)refreshCachedScreenMetricsOnMain {
+    CGSize sz = [UIScreen mainScreen].bounds.size;
+    CGFloat sc = MAX(1.0, [UIScreen mainScreen].scale);
+    if (sz.width < 1.0 || sz.height < 1.0) sz = CGSizeMake(375.0, 667.0);
+    NSDictionary *snap = @{
+        @"width": @((NSInteger)llround(sz.width)),
+        @"height": @((NSInteger)llround(sz.height)),
+        @"scale": @(sc),
+        @"originX": @0,
+        @"originY": @0
+    };
+    @synchronized(self) { _cachedScreenMetrics = snap; }
+}
+
+- (NSDictionary *)currentScreenMetrics {
+    @synchronized(self) { return _cachedScreenMetrics ?: @{@"width": @375, @"height": @667, @"scale": @2.0}; }
+}
+
+- (void)notifyScreenMetricsChanged {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self notifyScreenMetricsChanged]; });
+        return;
+    }
+    [self refreshCachedScreenMetricsOnMain];
+    NSDictionary *metrics = [self currentScreenMetrics];
+    [self sendControlMessage:@"mesh.screen.update" body:@{@"screenMetrics": metrics} channel:1];
+}
+
+- (void)sendInputEdgeExit:(uint8_t)edge normalizedPos:(uint16_t)normPos {
+    BTPeerLink *peer = [self selectedPeer];
+    if (!peer) return;
+    BTInputEvent ev = {0};
+    ev.version = BT_INPUT_VERSION;
+    ev.kind = BT_INPUT_EDGE_EXIT;
+    ev.flags = edge;
+    if (edge == BT_INPUT_EDGE_LEFT || edge == BT_INPUT_EDGE_RIGHT) {
+        ev.dy = (int32_t)normPos;
+    } else {
+        ev.dx = (int32_t)normPos;
+    }
+    ev.event_time_us = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000ULL;
+    uint8_t buf[BT_INPUT_HEADER_SIZE];
+    size_t written = 0;
+    if (bt_input_encode(buf, sizeof(buf), &ev, NULL, 0, &written) == 0 && written > 0) {
+        NSData *data = [NSData dataWithBytes:buf length:written];
+        dispatch_async(_commands, ^{
+            [self writeFrame:data channel:BT_CHANNEL_INPUT peer:peer];
+        });
+    }
+}
+
+- (NSDictionary *)meshKvmStatusSnapshot {
+    BTPeerLink *peer = [self selectedPeer];
+    BOOL tweakOk = NO;
+    BOOL hidOk = NO;
+    NSString *hidSummary = @"Stock iOS (File Drop only)";
+#if BT_BUILD_ROOTED
+    tweakOk = [BTHidBridgeClient shared].tweakConnected;
+    hidOk = [BTHidBridgeClient shared].hidAvailable;
+    hidSummary = [BTHidBridgeClient shared].statusSummary ?: @"Checking...";
+#endif
+    return @{
+        @"connected": @(peer != nil),
+        @"peerName": peer.pcId ?: @"",
+        @"tweakConnected": @(tweakOk),
+        @"hidAvailable": @(hidOk),
+        @"hidSummary": hidSummary,
+        @"dropDirectory": _fileDropManager.dropDirectory ?: @"",
+        @"lastReceivedSummary": _fileDropManager.lastReceivedSummary ?: @"",
+        @"lastReceivedPath": _fileDropManager.lastReceivedPath ?: @""
+    };
+}
+
+- (void)sendFilesToActivePeer:(NSArray<NSURL *> *)urls
+                     autoSave:(BOOL)autoSave
+                   completion:(void (^)(BOOL ok, NSString *message))completion {
+    BTPeerLink *peer = [self selectedPeer];
+    if (!peer || !peer->ready) {
+        if (completion) completion(NO, @"Chưa kết nối tới Windows hoặc Mac Master");
+        return;
+    }
+    if (peer.bulkPort == 0 || peer.remoteFingerprint.length != 64 || peer.candidateHosts.count == 0) {
+        if (completion) completion(NO, @"Master chưa hỗ trợ Bulk TLS hoặc thiếu địa chỉ LAN");
+        return;
+    }
+    NSArray<NSString *> *paths = nil;
+    NSDictionary *offer = [_fileDropManager preparePushOfferFromURLs:urls
+                                                        sourceNodeId:_deviceId ?: @"iphone"
+                                                        targetNodeId:peer.pcId ?: @""
+                                                            autoSave:autoSave
+                                                         resolvedOut:&paths];
+    if (!offer || paths.count == 0) {
+        if (completion) completion(NO, @"Không đọc được file đã chọn");
+        return;
+    }
+
+    NSString *tid = offer[@"transferId"];
+    NSArray<NSString *> *hosts = peer.candidateHosts;
+    uint16_t bPort = peer.bulkPort;
+    NSString *fp = peer.remoteFingerprint;
+    NSData *sKey = peer.sessionKey;
+    NSString *devId = _deviceId ?: @"iphone";
+    NSString *devName = self.deviceName ?: @"iPhone";
+
+    dispatch_async(_commands, ^{
+        if (![self send:@"filedrag.offer" body:offer reply:nil channel:1 peer:peer]) {
+            if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, @"Gửi filedrag.offer thất bại"); });
+            return;
+        }
+        [self->_fileDropManager pushPreparedPaths:paths
+                                       transferId:tid
+                                   candidateHosts:hosts
+                                         bulkPort:bPort
+                                      fingerprint:fp
+                                       sessionKey:sKey
+                                         deviceId:devId
+                                       deviceName:devName
+                                       completion:completion];
+    });
+}
 - (NSArray<BTPeerLink *> *)readyPeersLocked {
     NSMutableArray<BTPeerLink *> *readyPeers = [NSMutableArray new];
     for (id candidate in _links) {
@@ -342,7 +496,7 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
 }
 
 - (BOOL)writeFrame:(NSData *)data channel:(uint16_t)channel peer:(BTPeerLink *)peer {
-    if (!peer || channel >= 8) return NO;
+    if (!peer || channel >= 16) return NO;
     [peer.writeLock lock];
     BOOL ok = NO;
     if (!peer.closed && !_stopping) {
@@ -572,12 +726,29 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
     @autoreleasepool {
         @try {
             if (pc) {
+                NSMutableArray<NSString *> *hosts = [NSMutableArray arrayWithArray:pc.hosts ?: @[]];
                 BTTlsStream *stream = [_wifiClient connectToPairedPC:pc timeout:4.0 error:NULL];
                 @synchronized(peer) {
                     if (peer.closed) [stream close];
-                    else peer.stream = stream;
+                    else {
+                        peer.stream = stream;
+                        if (stream.remoteHost.length && ![hosts containsObject:stream.remoteHost]) {
+                            [hosts insertObject:stream.remoteHost atIndex:0];
+                        }
+                        peer.candidateHosts = [hosts copy];
+                        peer.remoteFingerprint = pc.fingerprint;
+                        if (pc.port > 0) peer.bulkPort = (uint16_t)(pc.port + 1);
+                    }
                 }
                 if (!stream) return;
+            } else {
+                NSArray<BTPairedPC *> *pcs = [_wifiClient pairedPCs];
+                BTPairedPC *firstPc = pcs.firstObject;
+                if (firstPc) {
+                    peer.candidateHosts = firstPc.hosts ?: @[];
+                    peer.remoteFingerprint = firstPc.fingerprint;
+                    if (firstPc.port > 0) peer.bulkPort = (uint16_t)(firstPc.port + 1);
+                }
             }
             if (peer.closed || ![self authenticatePeer:peer]) return;
             if (peer->fd >= 0) {
@@ -602,6 +773,9 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
             [_audio setConnectedPeerCount:count];
             [_tx unlock];
             if (count == 0) [_audio stopIfDisconnected];
+#if BT_BUILD_ROOTED
+            if (count == 0) [[BTHidBridgeClient shared] releaseAll];
+#endif
             if (hadHello) [self broadcastPeerStatus];
             dispatch_group_leave(_networkGroup);
         }
@@ -853,12 +1027,28 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
     NSUInteger cores = [NSProcessInfo processInfo].processorCount;
     BOOL hasNeural = (os.majorVersion >= 15 || ramMb >= 3000);
 
+    NSMutableArray<NSString *> *caps = [@[
+        @"pcm", @"jobs", @"files", @"events", @"UIKit", @"direct-handoff",
+        @"hybrid-media", @"buffered-media", @"top-bar-notifications",
+        @"telemetry", @"audio-modes", @"sync",
+        @"wifi-tls", @"adaptive-audio", @"offload-v2", @"rules",
+        @"multi-pc-v1", @"peer-mixer-v1", @"mesh-peer-v1", @"file-drag-v1"
+    ] mutableCopy];
+#if BT_BUILD_ROOTED
+    if ([[BTHidBridgeClient shared] ensureConnectedSync]) {
+        [caps addObject:@"kvm-v1"];
+    }
+#endif
+
     NSMutableDictionary *body = [@{
         @"agent": @"BackThread.Agent",
-        @"version": @"0.3.0",
+        @"version": @"0.6.0",
         @"simulated": @NO,
         @"deviceId": _deviceId ?: @"iphone",
         @"deviceName": self.deviceName ?: @"iPhone",
+        @"deviceKind": @"ios",
+        @"role": @"Peer",
+        @"screenMetrics": [self currentScreenMetrics],
         @"iosVersion": iosVersion,
         @"ramMb": @(ramMb),
         @"cpuCores": @(cores),
@@ -866,12 +1056,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
         @"thermalState": [BTWorkerEngine thermalStateName],
         @"supportedCodecs": @[@"pcm16"],
         @"supportedJobs": [BTWorkerEngine supportedJobKinds],
-        @"capabilities": @[
-            @"pcm", @"jobs", @"files", @"events", @"UIKit", @"direct-handoff",
-            @"hybrid-media", @"buffered-media", @"top-bar-notifications",
-            @"telemetry", @"audio-modes", @"sync",
-            @"wifi-tls", @"adaptive-audio", @"offload-v2", @"rules", @"multi-pc-v1", @"peer-mixer-v1"
-        ]
+        @"capabilities": [caps copy]
     } mutableCopy];
     @synchronized(self) {
         if (_lastBatteryLevel >= 0) {
@@ -908,6 +1093,10 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
             peer.peerId = peerId;
             peer->generation = generation;
         }
+        int bp = [body[@"bulkPort"] isKindOfClass:NSNumber.class] ? [body[@"bulkPort"] intValue] : 0;
+        if (bp > 0 && bp <= 65535) peer.bulkPort = (uint16_t)bp;
+        NSString *fp = [body[@"fingerprint"] isKindOfClass:NSString.class] ? [body[@"fingerprint"] lowercaseString] : nil;
+        if (hexString(fp, 64)) peer.remoteFingerprint = fp;
         peer->multi = multi;
         peer->ready = YES;
         [_audio setConnectedPeerCount:(unsigned)[self readyPeersLocked].count];
@@ -989,6 +1178,19 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                         }
                     }
                 });
+                continue;
+            }
+
+            if (h.channel == BT_CHANNEL_INPUT) {
+                BTInputEvent ev;
+                if (bt_input_decode((const uint8_t *)payload.bytes, payload.length, &ev, NULL, NULL) == 0) {
+                    if (ev.kind == BT_INPUT_MOUSE_BUTTON && !(ev.flags & BT_INPUT_FLAG_PRESSED) && ev.hid_usage == BT_MOUSE_BUTTON_LEFT) {
+                        [_fileDropManager completeActiveDropIfPresent];
+                    }
+                }
+#if BT_BUILD_ROOTED
+                [[BTHidBridgeClient shared] handleWireInputPayload:payload];
+#endif
                 continue;
             }
 
@@ -1220,6 +1422,44 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
             else if ([type isEqual:@"job.submit"]) { [self submit:b message:m channel:h.channel peer:peer]; }
             else if ([type isEqual:@"job.query"]) { NSDictionary *s; @synchronized(self) { s = _jobs[b[@"jobId"]]; } if (s) [self send:@"ok" body:s reply:rid channel:h.channel peer:peer]; else [self fail:@"Unknown job" message:m channel:h.channel peer:peer]; }
             else if ([type isEqual:@"job.cancel"]) { BOOL found; @synchronized(self) { found = [@[@"queued", @"running"] containsObject:_jobs[b[@"jobId"]][@"state"]]; if (found) [_cancelled addObject:b[@"jobId"]]; } [self send:@"ok" body:@{@"cancelled": @(found)} reply:rid channel:h.channel peer:peer]; }
+            else if ([type isEqual:@"mesh.layout.sync"]) {
+                uint32_t edgesMask = 0u;
+#if BT_BUILD_ROOTED
+                NSArray *activeEdges = [b[@"activeEdges"] isKindOfClass:NSArray.class] ? b[@"activeEdges"] : nil;
+                if (activeEdges) {
+                    for (id edgeObj in activeEdges) {
+                        if ([edgeObj isKindOfClass:NSNumber.class]) {
+                            int e = [edgeObj intValue];
+                            if (e >= 0 && e < 4) edgesMask |= (1u << e);
+                        }
+                    }
+                }
+                [[BTHidBridgeClient shared] setActiveEdgesMask:edgesMask];
+#else
+                (void)edgesMask;
+#endif
+                if (rid) [self send:@"ok" body:@{@"synced": @YES} reply:rid channel:h.channel peer:peer];
+            }
+            else if ([type isEqual:@"kvm.release"]) {
+#if BT_BUILD_ROOTED
+                [[BTHidBridgeClient shared] releaseAll];
+#endif
+                if (rid) [self send:@"ok" body:@{@"released": @YES} reply:rid channel:h.channel peer:peer];
+            }
+            else if ([type isEqual:@"filedrag.offer"]) {
+                [_fileDropManager handleIncomingOffer:b
+                                       candidateHosts:peer.candidateHosts ?: @[]
+                                     fallbackBulkPort:peer.bulkPort
+                                  fallbackFingerprint:peer.remoteFingerprint
+                                           sessionKey:peer.sessionKey
+                                             deviceId:_deviceId ?: @"iphone"
+                                           deviceName:self.deviceName ?: @"iPhone"];
+                if (rid) [self send:@"ok" body:@{@"accepted": @YES} reply:rid channel:h.channel peer:peer];
+            }
+            else if ([type isEqual:@"filedrag.cancel"]) {
+                NSString *tid = [b[@"transferId"] isKindOfClass:NSString.class] ? b[@"transferId"] : nil;
+                if (tid.length) [_fileDropManager handleOfferCancel:tid];
+            }
             else if ([type isEqual:@"file.begin"]) {
                 if (dispatch_semaphore_wait(_fileSlots, DISPATCH_TIME_NOW) != 0) {
                     [self fail:@"File I/O queue is busy" message:m channel:h.channel peer:peer];

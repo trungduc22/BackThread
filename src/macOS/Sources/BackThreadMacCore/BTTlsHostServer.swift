@@ -694,7 +694,7 @@ private final class PeerSession: @unchecked Sendable {
             }
         case "ping":
             sendMessage(type: "pong", body: [:], channel: .control, replyTo: msg.id)
-        case "mesh.layout.sync", "kvm.release", "filedrag.offer", "filedrag.cancel":
+        case "mesh.layout.sync", "mesh.screen.update", "kvm.release", "filedrag.offer", "filedrag.cancel":
             server?.delegate?.hostDidReceiveMeshMessage(peerId: peerId, type: msg.type, body: msg.body, replyId: msg.id)
         case "audio.volume.set":
             let vol = (msg.body["value"] as? NSNumber)?.floatValue ?? 1.0

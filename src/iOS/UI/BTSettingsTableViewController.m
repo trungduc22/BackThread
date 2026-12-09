@@ -3,10 +3,11 @@
 
 typedef NS_ENUM(NSInteger, BTSettingsSection) {
     BTSettingsSectionPairing = 0,
-    BTSettingsSectionPlayback = 1,
-    BTSettingsSectionDiagnostics = 2,
-    BTSettingsSectionAbout = 3,
-    BTSettingsSectionCount = 4
+    BTSettingsSectionMeshKvm = 1,
+    BTSettingsSectionPlayback = 2,
+    BTSettingsSectionDiagnostics = 3,
+    BTSettingsSectionAbout = 4,
+    BTSettingsSectionCount = 5
 };
 
 @implementation BTSettingsTableViewController {
@@ -18,6 +19,11 @@ typedef NS_ENUM(NSInteger, BTSettingsSection) {
     NSString *_qualityCap;
     BOOL _keepAwake;
     BOOL _sensorPodEnabled;
+    NSString *_hidSummary;
+    BOOL _hidActive;
+    NSString *_lastDropSummary;
+    NSString *_lastDropPath;
+    NSString *_dropStatusMessage;
 }
 
 - (instancetype)initWithNativeStyle {
@@ -36,6 +42,11 @@ typedef NS_ENUM(NSInteger, BTSettingsSection) {
         _qualityCap = @"auto";
         _keepAwake = YES;
         _sensorPodEnabled = NO;
+        _hidSummary = @"Checking SpringBoard tweak...";
+        _hidActive = NO;
+        _lastDropSummary = @"None yet";
+        _lastDropPath = @"";
+        _dropStatusMessage = @"Received files save to Files/BackThreadDrop (Photos also to Camera Roll).";
     }
     return self;
 }
@@ -90,6 +101,23 @@ typedef NS_ENUM(NSInteger, BTSettingsSection) {
     }
 }
 
+- (void)updateMeshStatus:(NSDictionary *)snapshot {
+    if (![snapshot isKindOfClass:NSDictionary.class]) return;
+    _hidActive = [snapshot[@"hidAvailable"] boolValue] && [snapshot[@"tweakConnected"] boolValue];
+    NSString *summary = [snapshot[@"hidSummary"] isKindOfClass:NSString.class] ? snapshot[@"hidSummary"] : nil;
+    if (summary.length) _hidSummary = [summary copy];
+    NSString *lastSum = [snapshot[@"lastReceivedSummary"] isKindOfClass:NSString.class] ? snapshot[@"lastReceivedSummary"] : nil;
+    _lastDropSummary = lastSum.length ? [lastSum copy] : @"None yet";
+    NSString *lastPath = [snapshot[@"lastReceivedPath"] isKindOfClass:NSString.class] ? snapshot[@"lastReceivedPath"] : @"";
+    _lastDropPath = [lastPath copy];
+    NSString *statusMsg = [snapshot[@"statusMessage"] isKindOfClass:NSString.class] ? snapshot[@"statusMessage"] : nil;
+    if (statusMsg.length) _dropStatusMessage = [statusMsg copy];
+    if (self.isViewLoaded) {
+        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:BTSettingsSectionMeshKvm]
+                      withRowAnimation:UITableViewRowAnimationNone];
+    }
+}
+
 #pragma mark - UITableViewDataSource
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -101,6 +129,12 @@ typedef NS_ENUM(NSInteger, BTSettingsSection) {
     (void)tableView;
     switch ((BTSettingsSection)section) {
         case BTSettingsSectionPairing: return 3;
+        case BTSettingsSectionMeshKvm:
+#if defined(BT_BUILD_ROOTED) && BT_BUILD_ROOTED
+            return 4;
+#else
+            return 3;
+#endif
         case BTSettingsSectionPlayback: return 4;
         case BTSettingsSectionDiagnostics: return 3;
         case BTSettingsSectionAbout: return 1;
@@ -112,6 +146,7 @@ typedef NS_ENUM(NSInteger, BTSettingsSection) {
     (void)tableView;
     switch ((BTSettingsSection)section) {
         case BTSettingsSectionPairing: return @"Pairing & Connection";
+        case BTSettingsSectionMeshKvm: return @"Mesh KVM & File Drop";
         case BTSettingsSectionPlayback: return @"Playback";
         case BTSettingsSectionDiagnostics: return @"Audio & Storage";
         case BTSettingsSectionAbout: return @"About";
@@ -123,6 +158,9 @@ typedef NS_ENUM(NSInteger, BTSettingsSection) {
     (void)tableView;
     if (section == BTSettingsSectionPairing) {
         return @"Open BackThread on Windows → Devices → Pair iPhone (QR), or plug in a trusted Apple USB cable.";
+    }
+    if (section == BTSettingsSectionMeshKvm) {
+        return _dropStatusMessage;
     }
     if (section == BTSettingsSectionDiagnostics) {
         return _cacheFooter;
@@ -161,6 +199,40 @@ typedef NS_ENUM(NSInteger, BTSettingsSection) {
                 cell.textLabel.textColor = [BTTheme systemTintColor];
                 cell.detailTextLabel.text = nil;
                 cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            }
+            break;
+        }
+        case BTSettingsSectionMeshKvm: {
+#if defined(BT_BUILD_ROOTED) && BT_BUILD_ROOTED
+            if (indexPath.row == 0) {
+                cell.textLabel.text = @"HID Tweak";
+                cell.detailTextLabel.text = _hidSummary;
+                cell.detailTextLabel.textColor = _hidActive ? [BTTheme accentGreen] : [BTTheme accentAmber];
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                break;
+            }
+            NSInteger rowOffset = indexPath.row - 1;
+#else
+            NSInteger rowOffset = indexPath.row;
+#endif
+            if (rowOffset == 0) {
+                cell.textLabel.text = @"Send File to PC/Mac";
+                cell.textLabel.textColor = [BTTheme systemTintColor];
+                cell.detailTextLabel.text = @"Files / .deb";
+                cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            } else if (rowOffset == 1) {
+                cell.textLabel.text = @"Send Photo or Video to PC/Mac";
+                cell.textLabel.textColor = [BTTheme systemTintColor];
+                cell.detailTextLabel.text = @"Camera Roll";
+                cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            } else {
+                cell.textLabel.text = @"Last Received Drop";
+                cell.detailTextLabel.text = _lastDropSummary;
+                if (_lastDropPath.length > 0) {
+                    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+                } else {
+                    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                }
             }
             break;
         }
@@ -239,6 +311,18 @@ typedef NS_ENUM(NSInteger, BTSettingsSection) {
             if (indexPath.row == 1 && self.onScanQrTapped) self.onScanQrTapped();
             else if (indexPath.row == 2 && self.onEnterKeyTapped) self.onEnterKeyTapped();
             break;
+        case BTSettingsSectionMeshKvm: {
+#if defined(BT_BUILD_ROOTED) && BT_BUILD_ROOTED
+            if (indexPath.row == 0) break;
+            NSInteger rowOffset = indexPath.row - 1;
+#else
+            NSInteger rowOffset = indexPath.row;
+#endif
+            if (rowOffset == 0 && self.onSendFileTapped) self.onSendFileTapped();
+            else if (rowOffset == 1 && self.onSendPhotoTapped) self.onSendPhotoTapped();
+            else if (rowOffset == 2 && _lastDropPath.length > 0 && self.onOpenLastDropTapped) self.onOpenLastDropTapped();
+            break;
+        }
         case BTSettingsSectionPlayback:
             if (indexPath.row == 0) [self presentFocusPolicySheetFromView:sourceCell];
             else if (indexPath.row == 1) [self presentQualityCapSheetFromView:sourceCell];

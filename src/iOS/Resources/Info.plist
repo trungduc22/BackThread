@@ -5,8 +5,8 @@
  <key>CFBundleExecutable</key><string>BackThread</string>
  <key>CFBundleName</key><string>BackThread</string>
  <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>app.backthread.companion</string><key>CFBundleURLSchemes</key><array><string>backthread</string></array></dict></array>
- <key>CFBundleVersion</key><string>21</string>
- <key>CFBundleShortVersionString</key><string>0.3.16</string>
+ <key>CFBundleVersion</key><string>22</string>
+ <key>CFBundleShortVersionString</key><string>0.6.0</string>
  <key>CFBundleIconFiles</key><array>
   <string>AppIcon60x60</string>
   <string>AppIcon40x40</string>
@@ -50,6 +50,9 @@
  <key>NSSpeechRecognitionUsageDescription</key><string>BackThread can run on-device speech transcription jobs offloaded from your paired Windows PC.</string>
  <key>NSMicrophoneUsageDescription</key><string>Optional audio session access for on-device speech recognition jobs.</string>
  <key>NSMotionUsageDescription</key><string>Share motion categories with your paired PC only when you turn on the sensor pod.</string>
+ <key>NSPhotoLibraryAddUsageDescription</key><string>BackThread saves photos and videos dropped from your paired Windows or Mac computer to your Photo Library.</string>
+ <key>UIFileSharingEnabled</key><true/>
+ <key>LSSupportsOpeningDocumentsInPlace</key><true/>
  <key>UILaunchScreen</key><dict/>
  <key>UILaunchImages</key><array><dict>
   <key>UILaunchImageName</key><string>LaunchLandscape</string>

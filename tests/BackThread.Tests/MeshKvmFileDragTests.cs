@@ -477,5 +477,105 @@ internal static class MeshKvmFileDragTests
                 try { await masterReader; } catch { }
             }
         });
+
+        await test("ios.mesh-registration-screen-rotation-and-bulk-push-autosave", async () =>
+        {
+            string dir = Path.Combine(root, "ios-mesh-push");
+            string dropDir = Path.Combine(dir, "BackThreadDrop");
+            string srcFile = Path.Combine(dir, "photo-from-iphone.jpg");
+            Directory.CreateDirectory(dir);
+            byte[] payload = RandomNumberGenerator.GetBytes(32 * 1024 + 77);
+            await File.WriteAllBytesAsync(srcFile, payload, ct);
+            string expectedSha = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
+
+            using var cert = LanCertificateStore.CreateEphemeral("WinHub");
+            string fp = LanCertificateStore.GetFingerprint(cert);
+
+            await using var coord = new MeshCoordinator(dir, key, maxPeerSessions: 8, enableOsHooks: false)
+            {
+                AutoSaveDropDirectoryOverride = dropDir
+            };
+            coord.Start(cert, controlPort: 0, avoidBulkPort: null, bindAddress: IPAddress.Loopback);
+            Check.True(coord.BulkPort > 0);
+
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            using var clientTcp = new TcpClient { NoDelay = true };
+            var connectTask = clientTcp.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port, ct);
+            using var serverTcp = await listener.AcceptTcpClientAsync(ct);
+            await connectTask;
+
+            await using var peerSide = new Connection(clientTcp.GetStream());
+            var iosHello = Message.Create("hello", WireJson.Object(
+                ("deviceKind", "ios"),
+                ("role", "Peer"),
+                ("capabilities", new[] { "mesh-peer-v1", "kvm-v1", "file-drag-v1" }),
+                ("screenMetrics", new ScreenMetricsSnapshot(375, 667, 2.0))));
+            coord.RegisterPeerFromHello("ios-iphone7", "iPhone 7", "127.0.0.1", peerSide, iosHello.Body, key, null, broadcastLayout: false);
+
+            var node = coord.Layout.GetNode("ios-iphone7");
+            Check.True(node is not null);
+            Check.Equal("ios", node!.DeviceKind);
+            Check.True(node.SupportsKvm);
+            Check.True(node.SupportsFileDrag);
+            Check.Equal(375, node.Width);
+            Check.Equal(667, node.Height);
+
+            // Simulate iPhone rotating to Landscape via mesh.screen.update
+            var rotMsg = Message.Create("mesh.screen.update", WireJson.Object(
+                ("screenMetrics", new ScreenMetricsSnapshot(667, 375, 2.0))));
+            bool rotHandled = await coord.TryHandleMeshMessageAsync("ios-iphone7",
+                new Frame(LogicalChannel.Control, 1, 0, rotMsg.Encode()), rotMsg, peerSide, ct);
+            Check.True(rotHandled);
+            var rotated = coord.Layout.GetNode("ios-iphone7");
+            Check.Equal(667, rotated!.Width);
+            Check.Equal(375, rotated.Height);
+
+            // Simulate iPhone -> Windows pushMode offer + BulkTlsClient.PushItemAsync
+            var pushOffer = Message.Create("filedrag.offer", WireJson.Object(
+                ("transferId", "ios-tx-001"),
+                ("sourceNodeId", "ios-iphone7"),
+                ("targetNodeId", coord.LocalNodeId),
+                ("bulkHost", ""),
+                ("bulkPort", 0),
+                ("fingerprint", ""),
+                ("mode", "push"),
+                ("pushMode", true),
+                ("autoSave", true),
+                ("totalBytes", payload.LongLength),
+                ("items", new[] { new BulkDragItemManifest(0, "photo-from-iphone.jpg", false, payload.LongLength, 0) })));
+            bool offerHandled = await coord.TryHandleMeshMessageAsync("ios-iphone7",
+                new Frame(LogicalChannel.Control, 2, 0, pushOffer.Encode()), pushOffer, peerSide, ct);
+            Check.True(offerHandled);
+
+            string pushSha = await BulkTlsClient.PushItemAsync(
+                "127.0.0.1", coord.BulkPort, fp, key,
+                "ios-iphone7", "iPhone 7", "ios-tx-001", 0, isDirectory: false, srcFile, null, ct);
+            Check.Equal(expectedSha, pushSha);
+
+            string savedFile = Path.Combine(dropDir, "photo-from-iphone.jpg");
+            Check.True(File.Exists(savedFile));
+            Check.True((await File.ReadAllBytesAsync(savedFile, ct)).SequenceEqual(payload));
+
+            // Pushing same filename again must collide safely with " (1)" instead of overwriting
+            var pushOffer2 = Message.Create("filedrag.offer", WireJson.Object(
+                ("transferId", "ios-tx-002"),
+                ("sourceNodeId", "ios-iphone7"),
+                ("targetNodeId", coord.LocalNodeId),
+                ("bulkHost", ""),
+                ("bulkPort", 0),
+                ("fingerprint", ""),
+                ("mode", "push"),
+                ("pushMode", true),
+                ("autoSave", true),
+                ("totalBytes", payload.LongLength),
+                ("items", new[] { new BulkDragItemManifest(0, "photo-from-iphone.jpg", false, payload.LongLength, 0) })));
+            await coord.TryHandleMeshMessageAsync("ios-iphone7",
+                new Frame(LogicalChannel.Control, 3, 0, pushOffer2.Encode()), pushOffer2, peerSide, ct);
+            await BulkTlsClient.PushItemAsync(
+                "127.0.0.1", coord.BulkPort, fp, key,
+                "ios-iphone7", "iPhone 7", "ios-tx-002", 0, isDirectory: false, srcFile, null, ct);
+            Check.True(File.Exists(Path.Combine(dropDir, "photo-from-iphone (1).jpg")));
+        });
     }
 }

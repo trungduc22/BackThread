@@ -617,6 +617,7 @@ public sealed partial class WindowsFileDragBackend : IDisposable
         {
             pmedium = default;
             if (allowHdrop &&
+                materializeDirectoryAsync is not null &&
                 pformatetcIn.cfFormat == CF_HDROP && (pformatetcIn.tymed & TYMED_HGLOBAL) != 0)
             {
                 var paths = new List<string>(offer.Items.Length);

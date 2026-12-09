@@ -565,6 +565,28 @@ static NSData *BTDataFromHex(NSString *hex) {
     return nil;
 }
 
+- (nullable BTTlsStream *)connectToHost:(NSString *)host
+                                   port:(uint16_t)port
+                            fingerprint:(NSString *)fingerprint
+                                timeout:(NSTimeInterval)timeout
+                                  error:(NSError **)error {
+    if (!host.length || port == 0 || !BTIsHex(fingerprint, 64)) {
+        if (error) *error = [NSError errorWithDomain:@"BackThread.WiFi" code:12 userInfo:@{NSLocalizedDescriptionKey: @"Invalid Bulk TLS host, port or fingerprint"}];
+        return nil;
+    }
+    NSString *portStr = [NSString stringWithFormat:@"%u", (unsigned)port];
+    nw_endpoint_t ep = nw_endpoint_create_host(host.UTF8String, portStr.UTF8String);
+    if (!ep) {
+        if (error) *error = [NSError errorWithDomain:@"BackThread.WiFi" code:13 userInfo:@{NSLocalizedDescriptionKey: @"Unable to create Bulk TLS endpoint"}];
+        return nil;
+    }
+    return [BTTlsStream connectToEndpoint:ep
+                                labelHost:host
+                   expectedFingerprintHex:fingerprint
+                                  timeout:timeout
+                                    error:error];
+}
+
 - (void)claimProposal:(BTPairingProposal *)proposal
              deviceId:(NSString *)deviceId
            deviceName:(NSString *)deviceName

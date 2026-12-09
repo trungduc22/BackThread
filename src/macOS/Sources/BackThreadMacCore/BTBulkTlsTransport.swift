@@ -477,6 +477,7 @@ public final class BTBulkTlsServer: @unchecked Sendable {
     /// Optional per-device session key resolver so a macOS Peer can authenticate Bulk TLS pull requests
     /// from its paired Master (using the Master's 32-byte key) as well as local Master clients.
     public var sessionKeyResolver: (@Sendable (String?) -> Data?)?
+    public var onIncomingPush: (@Sendable (_ transferId: String, _ itemIndex: Int, _ isDirectory: Bool, _ readPacket: () throws -> (UInt8, Data)) throws -> Void)?
     public var onLog: (@Sendable (String) -> Void)?
 
     private let queue = DispatchQueue(label: "app.backthread.mac.bulk.server", qos: .utility)
@@ -649,15 +650,34 @@ public final class BTBulkTlsServer: @unchecked Sendable {
             let expected = BTAuth.proof(key: authKey, role: "agent", serverNonce: serverNonce, clientNonce: clientNonce)
             guard BTAuth.constantTimeEqual(agentProof, expected) else { return }
 
-            // 2. Bulk pull request
+            // 2. Bulk pull or push request
             let reqFrame = try BTBulkConnectionIO.readWireFrameSync(conn)
             let req = try BTWireCodec.decodeMessage(reqFrame.payload)
-            guard req.type == "bulk.pull",
-                  let transferId = req.body["transferId"] as? String else {
+            guard let transferId = req.body["transferId"] as? String else {
                 try BTBulkConnectionIO.writeWireMessageSync(conn, type: "error", body: ["error": "Unsupported bulk command"], replyTo: req.id)
                 return
             }
             let itemIndex = (req.body["itemIndex"] as? NSNumber)?.intValue ?? 0
+
+            if req.type == "bulk.push" {
+                guard let pushHandler = onIncomingPush else {
+                    try BTBulkConnectionIO.writeWireMessageSync(conn, type: "error", body: ["error": "Bulk push handler not enabled"], replyTo: req.id)
+                    return
+                }
+                let isDirectory = (req.body["isDirectory"] as? Bool) ?? false
+                try BTBulkConnectionIO.writeWireMessageSync(conn, type: "bulk.ready", body: [
+                    "transferId": transferId,
+                    "itemIndex": itemIndex
+                ], replyTo: req.id)
+                try pushHandler(transferId, itemIndex, isDirectory, BTBulkConnectionIO.makePacketReader(conn))
+                BTBulkConnectionIO.closeGracefullySync(conn)
+                return
+            }
+
+            guard req.type == "bulk.pull" else {
+                try BTBulkConnectionIO.writeWireMessageSync(conn, type: "error", body: ["error": "Unsupported bulk command"], replyTo: req.id)
+                return
+            }
 
             lock.lock()
             let offer = offers[transferId]
@@ -701,25 +721,21 @@ public final class BTBulkTlsServer: @unchecked Sendable {
 }
 
 public enum BTBulkTlsClient {
-    public static func pullItemSync(
+    private static func connectAndAuthenticate(
         host: String,
         bulkPort: UInt16,
         expectedFingerprintHex: String,
         sessionKey: Data,
         deviceId: String,
         deviceName: String,
-        transferId: String,
-        itemIndex: Int,
-        isDirectory: Bool,
-        destinationURL: URL
-    ) throws -> String {
-        let q = DispatchQueue(label: "app.backthread.mac.bulk.client", qos: .utility)
+        queueLabel: String
+    ) throws -> NWConnection {
+        let q = DispatchQueue(label: queueLabel, qos: .utility)
         guard let nwPort = NWEndpoint.Port(rawValue: bulkPort) else {
             throw BTBulkError.malformedStream("invalid port")
         }
         let params = BTPinnedTlsFactory.makePinnedTlsParameters(expectedFingerprintHex: expectedFingerprintHex, queue: q)
         let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
-        defer { conn.cancel() }
 
         let readySem = DispatchSemaphore(value: 0)
         var connectErr: Error?
@@ -736,11 +752,14 @@ public enum BTBulkTlsClient {
         }
         conn.start(queue: q)
         if readySem.wait(timeout: .now() + 10) == .timedOut {
+            conn.cancel()
             throw BTBulkError.remoteError("Bulk TLS connect timeout")
         }
-        if let connectErr { throw connectErr }
+        if let connectErr {
+            conn.cancel()
+            throw connectErr
+        }
 
-        // 1. Mutual BTH1 auth
         let serverNonce = BTAuth.randomHex32Bytes()
         try BTBulkConnectionIO.writeWireMessageSync(conn, type: "auth.challenge", body: [
             "serverNonce": serverNonce,
@@ -753,16 +772,38 @@ public enum BTBulkTlsClient {
         guard resp.type == "auth.response",
               let clientNonce = resp.body["clientNonce"] as? String,
               let proof = resp.body["proof"] as? String else {
+            conn.cancel()
             throw BTBulkError.remoteError("Bulk auth failed")
         }
         let expected = BTAuth.proof(key: sessionKey, role: "host", serverNonce: serverNonce, clientNonce: clientNonce)
         guard BTAuth.constantTimeEqual(proof, expected) else {
+            conn.cancel()
             throw BTBulkError.remoteError("Bulk host proof mismatch")
         }
         let agentProof = BTAuth.proof(key: sessionKey, role: "agent", serverNonce: serverNonce, clientNonce: clientNonce)
         try BTBulkConnectionIO.writeWireMessageSync(conn, type: "auth.ok", body: ["proof": agentProof, "protocol": 1])
+        return conn
+    }
 
-        // 2. Bulk pull request
+    public static func pullItemSync(
+        host: String,
+        bulkPort: UInt16,
+        expectedFingerprintHex: String,
+        sessionKey: Data,
+        deviceId: String,
+        deviceName: String,
+        transferId: String,
+        itemIndex: Int,
+        isDirectory: Bool,
+        destinationURL: URL
+    ) throws -> String {
+        let conn = try connectAndAuthenticate(
+            host: host, bulkPort: bulkPort, expectedFingerprintHex: expectedFingerprintHex,
+            sessionKey: sessionKey, deviceId: deviceId, deviceName: deviceName,
+            queueLabel: "app.backthread.mac.bulk.client"
+        )
+        defer { conn.cancel() }
+
         try BTBulkConnectionIO.writeWireMessageSync(conn, type: "bulk.pull", body: [
             "transferId": transferId,
             "itemIndex": itemIndex
@@ -775,25 +816,71 @@ public enum BTBulkTlsClient {
             throw BTBulkError.remoteError(msg)
         }
 
-        let readPacket: () throws -> (UInt8, Data) = {
-            let hdr = try BTBulkConnectionIO.readExactSync(conn, length: 5)
-            let kind = hdr[0]
-            let len = Int(UInt32(hdr[1]) | (UInt32(hdr[2]) << 8) | (UInt32(hdr[3]) << 16) | (UInt32(hdr[4]) << 24))
-            guard len <= BTBulkStreamProtocol.maxChunkSize else {
-                throw BTBulkError.malformedStream("chunk too large")
-            }
-            let payload = len == 0 ? Data() : try BTBulkConnectionIO.readExactSync(conn, length: len)
-            return (kind, payload)
-        }
-
+        let readPacket = BTBulkConnectionIO.makePacketReader(conn)
         return isDirectory
             ? try BTBulkStreamProtocol.receiveDirectory(to: destinationURL, readPacket: readPacket)
             : try BTBulkStreamProtocol.receiveFile(to: destinationURL, readPacket: readPacket)
+    }
+
+    public static func pushItemSync(
+        host: String,
+        bulkPort: UInt16,
+        expectedFingerprintHex: String,
+        sessionKey: Data,
+        deviceId: String,
+        deviceName: String,
+        transferId: String,
+        itemIndex: Int,
+        isDirectory: Bool,
+        sourceURL: URL
+    ) throws -> String {
+        let conn = try connectAndAuthenticate(
+            host: host, bulkPort: bulkPort, expectedFingerprintHex: expectedFingerprintHex,
+            sessionKey: sessionKey, deviceId: deviceId, deviceName: deviceName,
+            queueLabel: "app.backthread.mac.bulk.client.push"
+        )
+        defer { conn.cancel() }
+
+        try BTBulkConnectionIO.writeWireMessageSync(conn, type: "bulk.push", body: [
+            "transferId": transferId,
+            "itemIndex": itemIndex,
+            "isDirectory": isDirectory
+        ], id: UUID().uuidString.lowercased())
+
+        let replyFrame = try BTBulkConnectionIO.readWireFrameSync(conn)
+        let reply = try BTWireCodec.decodeMessage(replyFrame.payload)
+        guard reply.type == "bulk.ready" else {
+            let msg = (reply.body["error"] as? String) ?? "Bulk push rejected"
+            throw BTBulkError.remoteError(msg)
+        }
+
+        let sha = isDirectory
+            ? try BTBulkStreamProtocol.streamDirectory(at: sourceURL) { pkt in
+                try BTBulkConnectionIO.writeRawSync(conn, pkt)
+            }
+            : try BTBulkStreamProtocol.streamFile(at: sourceURL) { pkt in
+                try BTBulkConnectionIO.writeRawSync(conn, pkt)
+            }
+        BTBulkConnectionIO.closeGracefullySync(conn)
+        return sha
     }
 }
 
 private enum BTBulkConnectionIO {
     private static let ioTimeoutSeconds: TimeInterval = 30.0
+
+    static func makePacketReader(_ conn: NWConnection) -> () throws -> (UInt8, Data) {
+        {
+            let hdr = try readExactSync(conn, length: 5)
+            let kind = hdr[0]
+            let len = Int(UInt32(hdr[1]) | (UInt32(hdr[2]) << 8) | (UInt32(hdr[3]) << 16) | (UInt32(hdr[4]) << 24))
+            guard len <= BTBulkStreamProtocol.maxChunkSize else {
+                throw BTBulkError.malformedStream("chunk too large")
+            }
+            let payload = len == 0 ? Data() : try readExactSync(conn, length: len)
+            return (kind, payload)
+        }
+    }
 
     static func writeRawSync(_ conn: NWConnection, _ data: Data) throws {
         let sem = DispatchSemaphore(value: 0)

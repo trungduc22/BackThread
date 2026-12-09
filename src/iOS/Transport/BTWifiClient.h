@@ -50,6 +50,12 @@ NS_ASSUME_NONNULL_BEGIN
                                     timeout:(NSTimeInterval)timeout
                                       error:(NSError * _Nullable * _Nullable)error;
 
+- (nullable BTTlsStream *)connectToHost:(NSString *)host
+                                   port:(uint16_t)port
+                            fingerprint:(NSString *)fingerprint
+                                timeout:(NSTimeInterval)timeout
+                                  error:(NSError * _Nullable * _Nullable)error;
+
 - (void)claimProposal:(BTPairingProposal *)proposal
              deviceId:(NSString *)deviceId
            deviceName:(NSString *)deviceName

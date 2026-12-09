@@ -13,6 +13,7 @@
 #import "../Media/BTBufferedMediaEngine.h"
 #import "../Media/BTYouTubeEmbedController.h"
 #import "../Transport/BTWifiClient.h"
+#import "../Transport/BTFileDropManager.h"
 #import <AVFoundation/AVFoundation.h>
 #import <AVKit/AVKit.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -360,7 +361,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     return [BTTheme accentGreen];
 }
 
-@interface BTViewController () <UNUserNotificationCenterDelegate, UITabBarControllerDelegate>
+@interface BTViewController () <UNUserNotificationCenterDelegate, UITabBarControllerDelegate, UIDocumentPickerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate>
 @end
 
 @implementation BTViewController {
@@ -576,6 +577,9 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         if (strong) [strong->_directPlayer handleMemoryPressure];
     };
     _settingsVC.onClearHistoryTapped = ^{ [weakSelf clearNotificationHistory]; };
+    _settingsVC.onSendFileTapped = ^{ [weakSelf presentSendFilePicker]; };
+    _settingsVC.onSendPhotoTapped = ^{ [weakSelf presentSendPhotoPicker]; };
+    _settingsVC.onOpenLastDropTapped = ^{ [weakSelf shareLastReceivedDrop]; };
 
     self.viewControllers = @[
         [self wrappedTabController:_mediaVC title:@"Media" symbolName:@"media" tag:BTTabMedia],
@@ -640,6 +644,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
             [self setNeedsUpdateOfHomeIndicatorAutoHidden];
         }
         [self->_mediaVC.nowPlayingView setNeedsLayout];
+        [self->_agent notifyScreenMetricsChanged];
     }];
 }
 
@@ -1038,6 +1043,44 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         if (valNum) {
             [_mediaVC.nowPlayingView updateVolume:valNum.floatValue];
         }
+    } else if ([type isEqualToString:@"filedrag.incoming"]) {
+        NSString *label = BTSafeStr(body[@"label"], @"File");
+        NSString *mode = BTSafeStr(body[@"mode"], @"promise");
+        NSMutableDictionary *snap = [[_agent meshKvmStatusSnapshot] mutableCopy];
+        snap[@"statusMessage"] = [NSString stringWithFormat:@"Incoming drag: %@", label];
+        [_settingsVC updateMeshStatus:snap];
+#if !BT_BUILD_ROOTED
+        /* In Stock iOS without SpringBoard HUD, offer immediate banner accept for promise drops */
+        if (![mode isEqualToString:@"speculative"]) {
+            [_agent.fileDropManager acceptActiveOfferExplicitly];
+        }
+#else
+        (void)mode;
+#endif
+    } else if ([type isEqualToString:@"filedrag.completed"]) {
+        NSString *summary = BTSafeStr(body[@"summary"], @"File");
+        NSString *path = BTSafeStr(body[@"path"], @"");
+        NSString *action = BTSafeStr(body[@"action"], @"saved");
+        NSMutableDictionary *snap = [[_agent meshKvmStatusSnapshot] mutableCopy];
+        snap[@"statusMessage"] = [NSString stringWithFormat:@"Received: %@", summary];
+        [_settingsVC updateMeshStatus:snap];
+        [_actionsVC.quickActionsView showFeedbackText:[NSString stringWithFormat:@"Dropped -> %@", summary]];
+        if ([action isEqualToString:@"install-package"] && path.length > 0 && self.presentedViewController == nil) {
+            UIAlertController *pkgAlert = [UIAlertController alertControllerWithTitle:@"Package Ready"
+                                                                              message:[NSString stringWithFormat:@"Saved %@. Open in Filza / Sileo / Files?", summary]
+                                                                       preferredStyle:UIAlertControllerStyleAlert];
+            [pkgAlert addAction:[UIAlertAction actionWithTitle:@"Open With..." style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull a) {
+                (void)a;
+                [self shareFileAtPath:path];
+            }]];
+            [pkgAlert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
+            [self presentViewController:pkgAlert animated:YES completion:nil];
+        }
+    } else if ([type isEqualToString:@"filedrag.error"]) {
+        NSString *err = BTSafeStr(body[@"error"], @"File drop failed");
+        NSMutableDictionary *snap = [[_agent meshKvmStatusSnapshot] mutableCopy];
+        snap[@"statusMessage"] = err;
+        [_settingsVC updateMeshStatus:snap];
     } else if ([type isEqualToString:@"error"]) {
         NSString *err = BTSafeStr(body[@"error"], @"The host rejected the request");
         [_mediaVC.nowPlayingView setOffloadPending:NO message:err];
@@ -1285,7 +1328,103 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
     [_settingsVC updateDiagnosticsWithConnection:_connectionText
                                         pcmStats:pcmStats
                                    sessionStatus:sessionStatus];
+    if (_agent) {
+        [_settingsVC updateMeshStatus:[_agent meshKvmStatusSnapshot]];
+    }
     [_mediaVC.nowPlayingView updateNotificationCount:_events.count];
+}
+
+#pragma mark - Mesh KVM 2-Way File Drop Pickers
+
+- (void)presentSendFilePicker {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.item"]
+                                                                                                    inMode:UIDocumentPickerModeImport];
+#pragma clang diagnostic pop
+    picker.delegate = self;
+    picker.allowsMultipleSelection = YES;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)presentSendPhotoPicker {
+    if (![UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypePhotoLibrary]) {
+        [self updateDropStatusBanner:@"Photo library unavailable"];
+        return;
+    }
+    UIImagePickerController *picker = [UIImagePickerController new];
+    picker.sourceType = UIImagePickerControllerSourceTypePhotoLibrary;
+    picker.mediaTypes = @[@"public.image", @"public.movie"];
+    picker.delegate = self;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)shareLastReceivedDrop {
+    NSString *path = _agent.fileDropManager.lastReceivedPath;
+    if (path.length) [self shareFileAtPath:path];
+}
+
+- (void)shareFileAtPath:(NSString *)path {
+    NSURL *url = [NSURL fileURLWithPath:path];
+    if (!url) return;
+    UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
+    if (avc.popoverPresentationController) {
+        avc.popoverPresentationController.sourceView = self.view;
+        avc.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+    }
+    [self presentViewController:avc animated:YES completion:nil];
+}
+
+- (void)updateDropStatusBanner:(NSString *)message {
+    NSMutableDictionary *snap = [[_agent meshKvmStatusSnapshot] mutableCopy] ?: [NSMutableDictionary new];
+    snap[@"statusMessage"] = message ?: @"";
+    [_settingsVC updateMeshStatus:snap];
+}
+
+- (void)pushSelectedFileURLsToMaster:(NSArray<NSURL *> *)urls {
+    if (!urls.count) return;
+    [self updateDropStatusBanner:@"Sending to PC/Mac..."];
+    __weak typeof(self) weakSelf = self;
+    [_agent sendFilesToActivePeer:urls autoSave:YES completion:^(BOOL ok, NSString *message) {
+        BTViewController *strong = weakSelf;
+        if (!strong) return;
+        [strong updateDropStatusBanner:message ?: (ok ? @"Sent!" : @"Send failed")];
+        [strong->_actionsVC.quickActionsView showFeedbackText:message ?: (ok ? @"Sent" : @"Failed")];
+    }];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    (void)controller;
+    [self pushSelectedFileURLsToMaster:urls];
+}
+
+- (void)imagePickerController:(UIImagePickerController *)picker didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> *)info {
+    NSURL *mediaUrl = info[UIImagePickerControllerMediaURL];
+    NSURL *imageUrl = info[UIImagePickerControllerImageURL];
+    NSURL *chosenUrl = mediaUrl ?: imageUrl;
+    if (!chosenUrl) {
+        UIImage *img = info[UIImagePickerControllerOriginalImage];
+        if (img) {
+            NSData *jpg = UIImageJPEGRepresentation(img, 0.94);
+            if (jpg) {
+                NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"iPhone-Photo-%@.jpg", [[[NSUUID UUID] UUIDString] substringToIndex:6]]];
+                if ([jpg writeToFile:tmpPath atomically:YES]) {
+                    chosenUrl = [NSURL fileURLWithPath:tmpPath];
+                }
+            }
+        }
+    }
+    [picker dismissViewControllerAnimated:YES completion:^{
+        if (chosenUrl) {
+            [self pushSelectedFileURLsToMaster:@[chosenUrl]];
+        } else {
+            [self updateDropStatusBanner:@"Could not read selected photo/video"];
+        }
+    }];
+}
+
+- (void)imagePickerControllerDidCancel:(UIImagePickerController *)picker {
+    [picker dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (void)reportPhoneHealth {

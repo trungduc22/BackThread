@@ -107,6 +107,51 @@ private final class BTSpeculativeStageCache: @unchecked Sendable {
     }
 }
 
+private final class BTIncomingPushRegistry: @unchecked Sendable {
+    struct RegisteredOffer {
+        let transferId: String
+        let stagingDir: URL
+        let safeNames: [String]
+        let autoSave: Bool
+        var completedIndices: Set<Int> = []
+    }
+
+    private let lock = NSLock()
+    private var offers: [String: RegisteredOffer] = [:]
+
+    func register(transferId: String, stagingDir: URL, safeNames: [String], autoSave: Bool) {
+        lock.lock()
+        offers[transferId] = RegisteredOffer(transferId: transferId, stagingDir: stagingDir, safeNames: safeNames, autoSave: autoSave)
+        lock.unlock()
+    }
+
+    func prepareDestination(transferId: String, itemIndex: Int) -> URL? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let o = offers[transferId], itemIndex >= 0, itemIndex < o.safeNames.count else { return nil }
+        return o.stagingDir.appendingPathComponent(o.safeNames[itemIndex])
+    }
+
+    func markItemCompleted(transferId: String, itemIndex: Int) -> (allDone: Bool, autoSave: Bool, stagingDir: URL, safeNames: [String])? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var o = offers[transferId] else { return nil }
+        o.completedIndices.insert(itemIndex)
+        offers[transferId] = o
+        let done = o.completedIndices.count >= o.safeNames.count
+        if done && o.autoSave {
+            offers.removeValue(forKey: transferId)
+        }
+        return (done, o.autoSave, o.stagingDir, o.safeNames)
+    }
+
+    func remove(transferId: String) {
+        lock.lock()
+        offers.removeValue(forKey: transferId)
+        lock.unlock()
+    }
+}
+
 @Observable
 @MainActor
 final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
@@ -169,6 +214,7 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
     private var meshPeerDirectory: [String: (info: BTMeshPeerInfo, sessionKey: Data)] = [:]
     private let bulkKeyRing = BTBulkKeyRing()
     private let speculativeStageCache = BTSpeculativeStageCache()
+    private let incomingPushRegistry = BTIncomingPushRegistry()
     private var pendingIncomingDrag: (transferId: String, launch: () -> Void)?
     private var lastLocalEdgeDragUptime: TimeInterval = 0
 
@@ -194,7 +240,35 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
 
             let bulk = BTBulkTlsServer(identity: id, controlPort: 23453)
             let keyRing = bulkKeyRing
+            let pushReg = incomingPushRegistry
+            let stageCache = speculativeStageCache
             bulk.sessionKeyResolver = { deviceId in keyRing.key(for: deviceId) }
+            bulk.onIncomingPush = { [weak self] transferId, itemIndex, isDir, readPacket in
+                guard let destURL = pushReg.prepareDestination(transferId: transferId, itemIndex: itemIndex) else {
+                    throw BTBulkError.remoteError("Unknown incoming push transfer \(transferId)")
+                }
+                let sha = isDir
+                    ? try BTBulkStreamProtocol.receiveDirectory(to: destURL, readPacket: readPacket)
+                    : try BTBulkStreamProtocol.receiveFile(to: destURL, readPacket: readPacket)
+                stageCache.complete(transferId: transferId, itemIndex: itemIndex, url: destURL)
+                if let status = pushReg.markItemCompleted(transferId: transferId, itemIndex: itemIndex),
+                   status.allDone, status.autoSave {
+                    let savedNames = Self.saveStagedItemsToDownloads(stagingDir: status.stagingDir, safeNames: status.safeNames)
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 30) {
+                        try? FileManager.default.removeItem(at: status.stagingDir)
+                    }
+                    Task { @MainActor [weak self] in
+                        self?.updateTransferState(transferId, state: "completed", sha256: sha)
+                        let joined = savedNames.joined(separator: ", ")
+                        self?.setBanner("Đã nhận từ iPhone vào Downloads/BackThreadDrop: \(joined)", isError: false)
+                        self?.appendLog("iPhone push saved: \(joined) (sha256: \(sha.prefix(12))…)")
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        self?.updateTransferState(transferId, state: "ready", sha256: sha)
+                    }
+                }
+            }
             bulk.onLog = { [weak self] line in
                 Task { @MainActor in self?.appendLog(line) }
             }
@@ -350,9 +424,16 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
         let payloadNodes: [[String: Any]] = current.map {
             ["nodeId": $0.nodeId, "layoutX": $0.layoutX, "layoutY": $0.layoutY]
         }
-        server?.broadcastMeshControl(type: "mesh.layout.sync", body: ["nodes": payloadNodes])
         if meshRole == .peer {
             peerClient?.sendControl(type: "mesh.layout.sync", body: ["nodes": payloadNodes])
+        } else {
+            for (_, entry) in meshPeerDirectory {
+                let edges = meshLayout.activeNeighborEdges(for: entry.info.peerId).map { Int($0.rawValue) }
+                server?.sendControl(to: entry.info.peerId, type: "mesh.layout.sync", body: [
+                    "nodes": payloadNodes,
+                    "activeEdges": edges
+                ])
+            }
         }
         syncEdgeDragCatchers()
         setBanner("Đã đồng bộ bố cục màn hình 2D tới toàn mạng Mesh.", isError: false)
@@ -530,6 +611,9 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
               let localId = identity,
               let safeTransferId = try? BTBulkPathGuard.sanitizeItemName(offer.transferId) else { return }
 
+        let pushMode = (body["pushMode"] as? Bool) ?? (offer.mode.caseInsensitiveCompare("push") == .orderedSame)
+        let autoSave = (body["autoSave"] as? Bool) ?? false
+
         var candidateHosts: [String] = []
         let remoteNorm = BTTlsHostServer.normalizeRemoteAddress(entry.info.remoteAddress)
         if !remoteNorm.isEmpty && remoteNorm.lowercased() != "unknown" {
@@ -544,20 +628,37 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
         let port = UInt16(offer.bulkPort > 0 ? offer.bulkPort : entry.info.bulkPort)
         let fp = offer.fingerprint.isEmpty ? (entry.info.fingerprint ?? "") : offer.fingerprint
         let key = entry.sessionKey
-        guard port > 0, !fp.isEmpty else { return }
+        if !pushMode {
+            guard port > 0, !fp.isEmpty else { return }
+        }
 
         let safeNames = offer.items.map { (try? BTBulkPathGuard.sanitizeItemName($0.name)) ?? "item-\($0.index)" }
         let label = safeNames.count == 1 ? safeNames[0] : "\(safeNames[0]) (+\(safeNames.count - 1))"
         activeTransfers.insert(MacTransferItem(
-            id: offer.transferId, direction: "incoming", mode: offer.mode,
+            id: offer.transferId, direction: "incoming", mode: pushMode ? "push" : offer.mode,
             itemName: label, totalBytes: offer.totalBytes,
-            state: offer.mode == "speculative" ? "prestreaming" : "promised"
+            state: (pushMode || offer.mode == "speculative") ? "prestreaming" : "promised"
         ), at: 0)
 
         let stageRoot = BTLanIdentityStore.defaultSupportDirectory()
             .appendingPathComponent("filedrag-staging", isDirectory: true)
             .appendingPathComponent(safeTransferId, isDirectory: true)
         try? FileManager.default.createDirectory(at: stageRoot, withIntermediateDirectories: true)
+
+        if pushMode {
+            for item in offer.items {
+                speculativeStageCache.begin(transferId: offer.transferId, itemIndex: item.index)
+            }
+            incomingPushRegistry.register(
+                transferId: offer.transferId,
+                stagingDir: stageRoot,
+                safeNames: safeNames,
+                autoSave: autoSave
+            )
+            if autoSave {
+                return
+            }
+        }
 
         let pullHosts = candidateHosts
         let stageCache = speculativeStageCache
@@ -579,7 +680,7 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
         }
 
         // Smart Hybrid: <= 25 MiB regular files speculatively pre-stream immediately into staging cache!
-        if offer.mode == "speculative" {
+        if !pushMode && offer.mode == "speculative" {
             for (pos, item) in offer.items.enumerated() {
                 let stageURL = stageRoot.appendingPathComponent(safeNames[pos])
                 stageCache.begin(transferId: offer.transferId, itemIndex: item.index)
@@ -604,7 +705,7 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             guard let self else { return }
             self.fileDragBackend.startNativeFilePromiseDrag(
                 offer: offer,
-                resolveStagedURL: offer.mode == "speculative"
+                resolveStagedURL: (pushMode || offer.mode == "speculative")
                     ? { idx in stageCache.waitForCachedURL(transferId: offer.transferId, itemIndex: idx, timeoutSeconds: 0.15) }
                     : nil,
                 materializeItem: { [weak self] idx, destURL in
@@ -629,6 +730,7 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
                 },
                 onCompleted: { [weak self] ok in
                     stageCache.remove(transferId: offer.transferId)
+                    self?.incomingPushRegistry.remove(transferId: offer.transferId)
                     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 300) {
                         try? FileManager.default.removeItem(at: stageRoot)
                     }
@@ -1060,7 +1162,11 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             let payloadNodes: [[String: Any]] = meshLayout.snapshot().map {
                 ["nodeId": $0.nodeId, "layoutX": $0.layoutX, "layoutY": $0.layoutY]
             }
-            server?.sendControl(to: peer.peerId, type: "mesh.layout.sync", body: ["nodes": payloadNodes])
+            let edges = meshLayout.activeNeighborEdges(for: peer.peerId).map { Int($0.rawValue) }
+            server?.sendControl(to: peer.peerId, type: "mesh.layout.sync", body: [
+                "nodes": payloadNodes,
+                "activeEdges": edges
+            ])
         }
     }
 
@@ -1111,6 +1217,33 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             }
             if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["synced": true], replyTo: replyId) }
 
+        case "mesh.screen.update":
+            let metrics = BTScreenMetrics.fromDictionary(body["screenMetrics"] as? [String: Any] ?? body)
+            if var entry = meshPeerDirectory[peerId.lowercased()] {
+                entry.info = BTMeshPeerInfo(
+                    peerId: entry.info.peerId,
+                    deviceId: entry.info.deviceId,
+                    deviceName: entry.info.deviceName,
+                    deviceKind: entry.info.deviceKind,
+                    remoteAddress: entry.info.remoteAddress,
+                    bulkPort: entry.info.bulkPort,
+                    fingerprint: entry.info.fingerprint,
+                    supportsKvm: entry.info.supportsKvm,
+                    supportsFileDrag: entry.info.supportsFileDrag,
+                    screenMetrics: metrics
+                )
+                meshPeerDirectory[peerId.lowercased()] = entry
+                if var node = meshLayout.node(for: peerId) {
+                    node.width = metrics.width
+                    node.height = metrics.height
+                    node.scale = metrics.scale
+                    meshLayout.upsert(node, preserveSavedPosition: true)
+                    refreshMeshNodesUI()
+                    syncEdgeDragCatchers()
+                }
+            }
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["updated": true], replyTo: replyId) }
+
         case "kvm.release":
             kvmBackend?.forceReleaseAllInjected()
             if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["released": true], replyTo: replyId) }
@@ -1123,6 +1256,7 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             if let tid = body["transferId"] as? String {
                 bulkServer?.cancelOffer(tid)
                 speculativeStageCache.cancel(transferId: tid)
+                incomingPushRegistry.remove(transferId: tid)
                 if pendingIncomingDrag?.transferId.caseInsensitiveCompare(tid) == .orderedSame {
                     pendingIncomingDrag = nil
                 }
@@ -1132,6 +1266,36 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
         default:
             break
         }
+    }
+
+    private nonisolated static func saveStagedItemsToDownloads(stagingDir: URL, safeNames: [String]) -> [String] {
+        let fm = FileManager.default
+        let downloads = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
+        let dropRoot = downloads.appendingPathComponent("BackThreadDrop", isDirectory: true)
+        try? fm.createDirectory(at: dropRoot, withIntermediateDirectories: true)
+
+        var saved: [String] = []
+        for name in safeNames {
+            let src = stagingDir.appendingPathComponent(name)
+            guard fm.fileExists(atPath: src.path) else { continue }
+            var dst = dropRoot.appendingPathComponent(name)
+            if fm.fileExists(atPath: dst.path) {
+                let stem = (name as NSString).deletingPathExtension
+                let ext = (name as NSString).pathExtension
+                var suffix = 1
+                repeat {
+                    let candidate = ext.isEmpty ? "\(stem) (\(suffix))" : "\(stem) (\(suffix)).\(ext)"
+                    dst = dropRoot.appendingPathComponent(candidate)
+                    suffix += 1
+                } while fm.fileExists(atPath: dst.path) && suffix < 500
+            }
+            do {
+                try fm.copyItem(at: src, to: dst)
+                saved.append(dst.lastPathComponent)
+            } catch { }
+        }
+        return saved
     }
 
     private func appendLog(_ line: String) {

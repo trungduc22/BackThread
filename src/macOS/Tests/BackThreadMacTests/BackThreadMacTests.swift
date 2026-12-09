@@ -330,15 +330,61 @@ final class BackThreadMacTests: XCTestCase {
         ))
     }
 
+    func testBulkServerHandlesIncomingPushWithSha256() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("bt-push-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let identity = try BTLanIdentityStore.loadOrCreateIdentity(directory: tmp.appendingPathComponent("id", isDirectory: true), hostName: "TestMacHub")
+        let srcFile = tmp.appendingPathComponent("iphone-photo.png")
+        let payload = Data("iPhone -> Mac Bulk Push UTF-8 + Binary Payload 🚀".utf8)
+        try payload.write(to: srcFile)
+
+        let pushedDst = tmp.appendingPathComponent("staged/iphone-photo.png")
+        let server = BTBulkTlsServer(identity: identity, controlPort: 0)
+        server.onIncomingPush = { _, _, isDir, readPacket in
+            XCTAssertFalse(isDir)
+            _ = try BTBulkStreamProtocol.receiveFile(to: pushedDst, readPacket: readPacket)
+        }
+        try server.start()
+        defer { server.stop() }
+
+        let pushSha = try BTBulkTlsClient.pushItemSync(
+            host: "127.0.0.1",
+            bulkPort: server.boundPort,
+            expectedFingerprintHex: identity.fingerprintHex,
+            sessionKey: identity.sessionKey,
+            deviceId: "ios-peer-01",
+            deviceName: "iPhone 7",
+            transferId: "ios-push-1",
+            itemIndex: 0,
+            isDirectory: false,
+            sourceURL: srcFile
+        )
+        XCTAssertEqual(pushSha.count, 64)
+        XCTAssertEqual(try Data(contentsOf: pushedDst), payload)
+    }
+
+    private final class DummyPromiseDelegate: NSObject, NSFilePromiseProviderDelegate {
+        func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
+            "sample.png"
+        }
+        func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, writePromiseTo url: URL, completionHandler: @escaping ((any Error)?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
     func testHybridFilePromiseProviderFileUrlAdvertisement() {
         let pb = NSPasteboard.withUniqueName()
+        let delegate = DummyPromiseDelegate()
         let stagedURL = URL(fileURLWithPath: "/tmp/backthread-staged-sample.png")
-        let stagedProvider = BTHybridFilePromiseProvider(fileType: "public.png", delegate: nil) { stagedURL }
+        let stagedProvider = BTHybridFilePromiseProvider(fileType: "public.png", delegate: delegate) { stagedURL }
         let stagedTypes = stagedProvider.writableTypes(for: pb)
         XCTAssertTrue(stagedTypes.contains(.fileURL))
         XCTAssertEqual(stagedProvider.pasteboardPropertyList(forType: .fileURL) as? String, stagedURL.absoluteString)
 
-        let unstagedProvider = BTHybridFilePromiseProvider(fileType: "public.png", delegate: nil) { nil }
+        let unstagedProvider = BTHybridFilePromiseProvider(fileType: "public.png", delegate: delegate) { nil }
         let unstagedTypes = unstagedProvider.writableTypes(for: pb)
         XCTAssertFalse(unstagedTypes.contains(.fileURL))
         XCTAssertNil(unstagedProvider.pasteboardPropertyList(forType: .fileURL))

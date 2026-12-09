@@ -10,7 +10,7 @@ public final class BTHybridFilePromiseProvider: NSFilePromiseProvider, @unchecke
 
     public init(
         fileType: String,
-        delegate: (any NSFilePromiseProviderDelegate)?,
+        delegate: any NSFilePromiseProviderDelegate,
         stagedURLProvider: @escaping @Sendable () -> URL?
     ) {
         self.stagedURLProvider = stagedURLProvider

@@ -64,9 +64,9 @@ def macho(path, profile='ios12-universal'):
                 raise ValueError('Invalid code signature range')
             result['signed'] = struct.unpack_from('>I', data, start)[0] == 0xfade0cc0
         offset += length
-    if kind == 2:
+    if kind in (2, 6):
         if result.get('platform') != 2:
-            raise ValueError('Executable must target iOS platform')
+            raise ValueError('Mach-O must target iOS platform')
         if profile == 'ios12-universal':
             if result.get('minimumOS') != '12.0.0':
                 raise ValueError('Executable must target iOS 12.0')
@@ -183,11 +183,20 @@ def tar_gzip(entries, epoch=0, directories=()):
     return gzip.compress(buffer.getvalue(), mtime=epoch)
 
 
-def debian(path, control, app, epoch=0):
-    postinst = b'#!/bin/sh\nset -eu\nif [ "${1:-}" = configure ] && command -v uicache >/dev/null 2>&1; then\n uicache -p /Applications/BackThread.app || echo "Register BackThread with your existing app installer." >&2\nfi\n'
+def debian(path, control, app, epoch=0, extra_files=(), extra_directories=()):
+    has_hid = any('BackThreadHID.dylib' in name for name, _, _ in extra_files)
+    hid_note = ' echo "BackThreadHID.dylib installed. Respring (Restart SpringBoard) to activate Mesh KVM cursor & HID."\n' if has_hid else ''
+    postinst = (
+        '#!/bin/sh\nset -eu\nif [ "${1:-}" = configure ] && command -v uicache >/dev/null 2>&1; then\n'
+        ' uicache -p /Applications/BackThread.app || echo "Register BackThread with your existing app installer." >&2\n'
+        f'{hid_note}'
+        'fi\n'
+    ).encode()
     pre_remove = b'#!/bin/sh\nset -eu\nif [ "${1:-}" = remove ] && command -v uicache >/dev/null 2>&1; then\n uicache -u /Applications/BackThread.app || true\nfi\n'
     data = [(f'./Applications/BackThread.app/{p.relative_to(app).as_posix()}', p.read_bytes(), 0o755 if p.name == 'BackThread' else 0o644) for p in app.rglob('*') if p.is_file()]
+    data.extend(extra_files)
     directories=[('./Applications/BackThread.app',0o755,0,0)]+[(f'./Applications/BackThread.app/{p.relative_to(app).as_posix()}',0o755,0,0) for p in app.rglob('*') if p.is_dir()]
+    directories.extend(extra_directories)
     write_debian(path,[('./control', control, 0o644), ('./postinst', postinst, 0o755), ('./prerm', pre_remove, 0o755)],data,epoch,data_directories=directories)
 
 

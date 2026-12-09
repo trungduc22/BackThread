@@ -36,6 +36,10 @@ public sealed class MeshCoordinator : IAsyncDisposable
         public required ConnectedMeshPeer SourcePeer { get; init; }
         public required string StagingDir { get; init; }
         public required CancellationTokenSource Cts { get; init; }
+        public bool PushMode { get; init; }
+        public bool AutoSave { get; init; }
+        public int CompletedPushCount;
+        public ConcurrentDictionary<int, TaskCompletionSource<string>> PushWaiters { get; } = new();
         public ConcurrentDictionary<int, Task<string>> MaterializedItems { get; } = new();
     }
 
@@ -78,6 +82,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
     public int BulkPort => bulkServer?.Port ?? 0;
     public MeshRole CurrentRole => ParseRole(config.Role);
     public string LocalNodeId => localNodeId;
+    public string? AutoSaveDropDirectoryOverride { get; set; }
     public event Action<string>? Log;
 
     public MeshCoordinator(
@@ -142,7 +147,8 @@ public sealed class MeshCoordinator : IAsyncDisposable
                 int preferredBulk = controlPort > 0 ? controlPort + 1 : 0;
                 bulkServer = new BulkTlsServer(serverCertificate, localSessionKey, preferredBulk, bindAddress, avoidBulkPort)
                 {
-                    SessionKeyResolver = ResolveBulkSessionKey
+                    SessionKeyResolver = ResolveBulkSessionKey,
+                    OnIncomingPushAsync = HandleIncomingBulkPushAsync
                 };
                 bulkServer.Log += msg => Log?.Invoke(msg);
                 bulkServer.Start();
@@ -358,6 +364,8 @@ public sealed class MeshCoordinator : IAsyncDisposable
         }
         if (incomingOffers.TryRemove(transferId, out var inc))
         {
+            foreach (var waiter in inc.PushWaiters.Values)
+                waiter.TrySetCanceled(inc.Cts.Token);
             try { inc.Cts.Cancel(); } catch { }
             try { inc.Cts.Dispose(); } catch { }
         }
@@ -594,6 +602,36 @@ public sealed class MeshCoordinator : IAsyncDisposable
                 return true;
             }
 
+            case "mesh.screen.update":
+            {
+                var metrics = ParseScreenMetrics(message.Body.TryGetProperty("screenMetrics", out var sm) ? message.Body : WireJson.Read<JsonElement>("{\"screenMetrics\":" + message.Body.GetRawText() + "}"));
+                if (meshPeers.TryGetValue(sourceNodeId, out var screenPeer))
+                {
+                    screenPeer.Screen = metrics;
+                    Layout.UpsertNode(new MeshNodeLayout(
+                        NodeId: screenPeer.NodeId,
+                        Name: screenPeer.Name,
+                        DeviceKind: screenPeer.DeviceKind,
+                        Role: screenPeer.Role,
+                        Width: metrics.Width,
+                        Height: metrics.Height,
+                        Scale: metrics.Scale,
+                        LayoutX: 0,
+                        LayoutY: 0,
+                        Online: true,
+                        IsLocal: false,
+                        SupportsKvm: screenPeer.SupportsKvm,
+                        SupportsFileDrag: screenPeer.SupportsFileDrag,
+                        BulkPort: screenPeer.BulkPort,
+                        HostAddress: screenPeer.RemoteAddress,
+                        Fingerprint: screenPeer.Fingerprint), preserveSavedPosition: true);
+                    SyncEdgeDragWindows();
+                }
+                if (!string.IsNullOrEmpty(message.Id))
+                    await replyConn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(("updated", true)), replyTo: message.Id), ct);
+                return true;
+            }
+
             default:
                 return false;
         }
@@ -776,19 +814,42 @@ public sealed class MeshCoordinator : IAsyncDisposable
         if (offer is null || offer.Items.Length == 0 || !meshPeers.TryGetValue(sourceNodeId, out var peer))
             return;
 
+        bool pushMode = (body.TryGetProperty("pushMode", out var pmEl) && pmEl.ValueKind == JsonValueKind.True) ||
+                        string.Equals(offer.Mode, "push", StringComparison.OrdinalIgnoreCase);
+        bool autoSave = body.TryGetProperty("autoSave", out var asEl) && asEl.ValueKind == JsonValueKind.True;
+
         string stageDir = Path.Combine(stagingRoot, BulkPathGuard.SanitizeItemName(offer.TransferId));
         Directory.CreateDirectory(stageDir);
         var cts = new CancellationTokenSource();
-        var state = new IncomingTransferState { Offer = offer, SourcePeer = peer, StagingDir = stageDir, Cts = cts };
+        var state = new IncomingTransferState
+        {
+            Offer = offer,
+            SourcePeer = peer,
+            StagingDir = stageDir,
+            Cts = cts,
+            PushMode = pushMode,
+            AutoSave = autoSave
+        };
         incomingOffers[offer.TransferId] = state;
 
         string label = offer.Items.Length == 1 ? offer.Items[0].Name : $"{offer.Items[0].Name} (+{offer.Items.Length - 1})";
         transfers[offer.TransferId] = new MeshActiveTransferSnapshot(
-            offer.TransferId, "incoming", offer.Mode, label, 0, offer.TotalBytes,
-            offer.Mode == "speculative" ? "prestreaming" : "promised");
+            offer.TransferId, "incoming", pushMode ? "push" : offer.Mode, label, 0, offer.TotalBytes,
+            (pushMode || offer.Mode == "speculative") ? "prestreaming" : "promised");
 
-        // Smart Hybrid timing: <= 25 MiB regular files immediately pre-stream in background!
-        if (string.Equals(offer.Mode, "speculative", StringComparison.OrdinalIgnoreCase))
+        if (pushMode)
+        {
+            for (int i = 0; i < offer.Items.Length; i++)
+            {
+                int idx = i;
+                var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                state.PushWaiters[idx] = tcs;
+                state.MaterializedItems[idx] = tcs.Task;
+            }
+            if (autoSave)
+                return;
+        }
+        else if (string.Equals(offer.Mode, "speculative", StringComparison.OrdinalIgnoreCase))
         {
             for (int i = 0; i < offer.Items.Length; i++)
             {
@@ -810,6 +871,119 @@ public sealed class MeshCoordinator : IAsyncDisposable
                 lock (stateGate) pendingIncomingDragOfferId = offer.TransferId;
             }
         }
+    }
+
+    private async Task HandleIncomingBulkPushAsync(
+        string transferId,
+        int itemIndex,
+        bool isDirectory,
+        Stream sslStream,
+        CancellationToken ct)
+    {
+        if (!incomingOffers.TryGetValue(transferId, out var state) ||
+            itemIndex < 0 || itemIndex >= state.Offer.Items.Length)
+        {
+            throw new InvalidDataException($"Unknown incoming push offer or item index: {transferId}[{itemIndex}]");
+        }
+
+        var item = state.Offer.Items[itemIndex];
+        string safeName = BulkPathGuard.SanitizeItemName(item.Name);
+        string destPath = Path.Combine(state.StagingDir, safeName);
+
+        if (transfers.TryGetValue(transferId, out var cur))
+            transfers[transferId] = cur with { State = "transferring" };
+
+        try
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, state.Cts.Token);
+            string sha = (isDirectory || item.IsDirectory)
+                ? await BulkStreamProtocol.ReadDirectoryStreamAsync(sslStream, destPath, bytes =>
+                {
+                    if (transfers.TryGetValue(transferId, out var snap))
+                        transfers[transferId] = snap with { BytesTransferred = bytes, State = "transferring" };
+                }, linked.Token)
+                : await BulkStreamProtocol.ReadFileAsync(sslStream, destPath, bytes =>
+                {
+                    if (transfers.TryGetValue(transferId, out var snap))
+                        transfers[transferId] = snap with { BytesTransferred = bytes, State = "transferring" };
+                }, linked.Token);
+
+            state.PushWaiters.GetOrAdd(itemIndex, _ => new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously))
+                .TrySetResult(destPath);
+
+            int completed = Interlocked.Increment(ref state.CompletedPushCount);
+            if (state.AutoSave && completed >= state.Offer.Items.Length)
+            {
+                string dropRoot = !string.IsNullOrWhiteSpace(AutoSaveDropDirectoryOverride)
+                    ? AutoSaveDropDirectoryOverride!
+                    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "BackThreadDrop");
+                var savedNames = SaveStagedItemsToFolder(state.StagingDir, state.Offer.Items, dropRoot);
+                incomingOffers.TryRemove(transferId, out _);
+                ScheduleStagingCleanup(state.StagingDir, TimeSpan.FromSeconds(15));
+                if (transfers.TryGetValue(transferId, out var done))
+                    transfers[transferId] = done with { BytesTransferred = Math.Max(done.BytesTransferred, state.Offer.TotalBytes), State = "completed", Sha256Hex = sha };
+                Log?.Invoke($"Received from peer into {dropRoot}: {string.Join(", ", savedNames)} (sha256: {sha[..12]}…)");
+            }
+            else if (transfers.TryGetValue(transferId, out var ready))
+            {
+                transfers[transferId] = ready with { BytesTransferred = Math.Max(ready.BytesTransferred, item.Size), State = state.AutoSave ? "transferring" : "completed", Sha256Hex = sha };
+            }
+        }
+        catch (Exception ex)
+        {
+            if (state.PushWaiters.TryGetValue(itemIndex, out var waiter))
+                waiter.TrySetException(ex);
+            if (transfers.TryGetValue(transferId, out var fail))
+                transfers[transferId] = fail with { State = "failed", Error = ex.Message };
+            throw;
+        }
+    }
+
+    private static List<string> SaveStagedItemsToFolder(string stagingDir, BulkDragItemManifest[] items, string destinationRoot)
+    {
+        Directory.CreateDirectory(destinationRoot);
+        var saved = new List<string>(items.Length);
+        foreach (var item in items)
+        {
+            string safeName = BulkPathGuard.SanitizeItemName(item.Name);
+            string src = Path.Combine(stagingDir, safeName);
+            if (!File.Exists(src) && !Directory.Exists(src)) continue;
+
+            string dst = Path.Combine(destinationRoot, safeName);
+            if (File.Exists(dst) || Directory.Exists(dst))
+            {
+                string stem = Path.GetFileNameWithoutExtension(safeName);
+                string ext = Path.GetExtension(safeName);
+                int suffix = 1;
+                while (suffix < 500)
+                {
+                    string candidate = Path.Combine(destinationRoot, $"{stem} ({suffix}){ext}");
+                    if (!File.Exists(candidate) && !Directory.Exists(candidate))
+                    {
+                        dst = candidate;
+                        break;
+                    }
+                    suffix++;
+                }
+            }
+
+            if (File.Exists(src))
+                File.Copy(src, dst, overwrite: true);
+            else if (Directory.Exists(src))
+                CopyDirectoryRecursive(src, dst);
+
+            saved.Add(Path.GetFileName(dst));
+        }
+        return saved;
+    }
+
+    private static void CopyDirectoryRecursive(string srcDir, string dstDir)
+    {
+        Directory.CreateDirectory(dstDir);
+        foreach (string file in Directory.GetFiles(srcDir))
+            File.Copy(file, Path.Combine(dstDir, Path.GetFileName(file)), overwrite: true);
+        foreach (string sub in Directory.GetDirectories(srcDir))
+            CopyDirectoryRecursive(sub, Path.Combine(dstDir, Path.GetFileName(sub)));
     }
 
     private void LaunchIncomingVirtualDropSession(IncomingTransferState state)
@@ -1080,11 +1254,12 @@ public sealed class MeshCoordinator : IAsyncDisposable
     {
         var nodes = Layout.Snapshot().Select(n => WireJson.Object(
             ("nodeId", n.NodeId), ("layoutX", n.LayoutX), ("layoutY", n.LayoutY))).ToArray();
-        var body = WireJson.Object(("nodes", nodes));
         foreach (var peer in meshPeers.Values)
         {
             try
             {
+                int[] edges = [.. Layout.GetActiveNeighborEdges(peer.NodeId).Select(e => (int)e)];
+                var body = WireJson.Object(("nodes", nodes), ("activeEdges", edges));
                 await peer.Connection.SendAsync(LogicalChannel.Control, Message.Create("mesh.layout.sync", body), ct);
             }
             catch { }

@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 
 @class BTAudioReceiver;
+@class BTFileDropManager;
 @class BTWifiClient;
 
 @interface BTAgent : NSObject
@@ -8,6 +9,7 @@
 @property(atomic, copy) void (^bufferedChunkReceived)(NSString *streamId, uint64_t offset, NSData *bytes);
 @property(atomic, copy) NSDictionary * (^mediaSyncProvider)(NSDictionary *hostSync);
 @property(nonatomic, readonly) BTAudioReceiver *audio;
+@property(nonatomic, readonly) BTFileDropManager *fileDropManager;
 @property(nonatomic, readonly) BTWifiClient *wifiClient;
 @property(nonatomic, copy, readonly) NSString *activeRoute;
 @property(atomic, copy) NSString *deviceName;
@@ -31,4 +33,9 @@
 - (void)claimPairingURI:(NSURL *)url completion:(void (^)(BOOL ok, NSString *message))completion;
 - (void)registerBufferedStreamId:(NSString *)streamId;
 - (void)unregisterBufferedStreamId:(NSString *)streamId;
+- (NSDictionary *)meshKvmStatusSnapshot;
+- (void)notifyScreenMetricsChanged;
+- (void)sendFilesToActivePeer:(NSArray<NSURL *> *)urls
+                     autoSave:(BOOL)autoSave
+                   completion:(void (^)(BOOL ok, NSString *message))completion;
 @end

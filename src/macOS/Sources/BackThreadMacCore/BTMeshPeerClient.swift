@@ -505,7 +505,7 @@ public final class BTMeshPeerClient: @unchecked Sendable {
         case "ping":
             sendControl(type: "pong", body: [:], replyTo: msg.id)
 
-        case "mesh.layout.sync", "kvm.release", "filedrag.offer", "filedrag.cancel":
+        case "mesh.layout.sync", "mesh.screen.update", "kvm.release", "filedrag.offer", "filedrag.cancel":
             delegate?.peerClientDidReceiveMeshMessage(masterPcId: master.pcId, type: msg.type, body: msg.body, replyId: msg.id)
 
         default:
