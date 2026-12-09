@@ -6,27 +6,34 @@ import UniformTypeIdentifiers
 /// speculative file is already staged locally on disk so Chrome, Discord, and VS Code accept the drop
 /// natively while Finder continues using `NSFilePromiseProvider`.
 public final class BTHybridFilePromiseProvider: NSFilePromiseProvider, @unchecked Sendable {
-    private let stagedURLProvider: @Sendable () -> URL?
+    private var stagedURLProvider: (@Sendable () -> URL?)?
 
-    public init(
+    public override init() {
+        self.stagedURLProvider = nil
+        super.init()
+    }
+
+    public convenience init(
         fileType: String,
         delegate: any NSFilePromiseProviderDelegate,
         stagedURLProvider: @escaping @Sendable () -> URL?
     ) {
+        self.init()
+        self.fileType = fileType
+        self.delegate = delegate
         self.stagedURLProvider = stagedURLProvider
-        super.init(fileType: fileType, delegate: delegate)
     }
 
     public override func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] {
         var types = super.writableTypes(for: pasteboard)
-        if stagedURLProvider() != nil, !types.contains(.fileURL) {
+        if stagedURLProvider?() != nil, !types.contains(.fileURL) {
             types.append(.fileURL)
         }
         return types
     }
 
     public override func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
-        if type == .fileURL, let url = stagedURLProvider() {
+        if type == .fileURL, let url = stagedURLProvider?() {
             return url.absoluteString
         }
         return super.pasteboardPropertyList(forType: type)

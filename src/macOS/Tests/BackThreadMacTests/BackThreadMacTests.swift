@@ -342,8 +342,10 @@ final class BackThreadMacTests: XCTestCase {
         try payload.write(to: srcFile)
 
         let pushedDst = tmp.appendingPathComponent("staged/iphone-photo.png")
+        let pushDone = DispatchSemaphore(value: 0)
         let server = BTBulkTlsServer(identity: identity, controlPort: 0)
         server.onIncomingPush = { _, _, isDir, readPacket in
+            defer { pushDone.signal() }
             XCTAssertFalse(isDir)
             _ = try BTBulkStreamProtocol.receiveFile(to: pushedDst, readPacket: readPacket)
         }
@@ -363,6 +365,7 @@ final class BackThreadMacTests: XCTestCase {
             sourceURL: srcFile
         )
         XCTAssertEqual(pushSha.count, 64)
+        XCTAssertEqual(pushDone.wait(timeout: .now() + 5), .success)
         XCTAssertEqual(try Data(contentsOf: pushedDst), payload)
     }
 
