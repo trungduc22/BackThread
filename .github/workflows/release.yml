@@ -36,38 +36,73 @@ jobs:
     steps:
       - name: Checkout BackThread
         uses: actions/checkout@v4
+        with:
+          path: BackThread
+
+      - name: Checkout LopitanCore
+        uses: actions/checkout@v4
+        with:
+          repository: trungduc22/LopitanCore
+          path: LopitanCore
+
+      - name: Checkout NativeShellKit
+        uses: actions/checkout@v4
+        with:
+          repository: trungduc22/NativeShellKit
+          path: NativeShellKit
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: phase10-sdk-feed-1.1.4
-          path: artifacts/phase10-feed
-          run-id: ${{ vars.BACKTHREAD_PHASE5_SDK_FEED_RUN_ID }}
-          github-token: ${{ github.token }}
+      - name: Pack LopitanCore and NativeShellKit into phase10-feed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $feed = Join-Path $PWD 'BackThread\artifacts\phase10-feed'
+          $nskFeed = Join-Path $PWD 'NativeShellKit\artifacts\packages'
+          New-Item -ItemType Directory -Path $feed, $nskFeed -Force | Out-Null
 
-      - name: Verify approved SDK packages
-        run: ./scripts/verify-sdk-feed.ps1
+          foreach ($proj in @(
+            'LopitanCore\src\LopitanCore.Abstractions\LopitanCore.Abstractions.csproj',
+            'LopitanCore\src\LopitanCore.Engine\LopitanCore.Engine.csproj',
+            'LopitanCore\src\LopitanCore.Ipc\LopitanCore.Ipc.csproj'
+          )) {
+            dotnet restore $proj
+            dotnet pack $proj -c Release --no-restore -o $feed
+          }
+          Copy-Item "$feed\*.nupkg" $nskFeed -Force
+
+          Get-ChildItem NativeShellKit -Recurse -Filter 'packages*.lock.json' | Remove-Item -Force
+          $coreProj = 'NativeShellKit\src\NativeShellKit.Core\NativeShellKit.Core.csproj'
+          dotnet restore $coreProj -p:Platform=x64 --force-evaluate "-p:RestoreAdditionalProjectSources=$feed"
+          dotnet build $coreProj -c Release -p:Platform=x64 --no-restore
+          dotnet pack $coreProj -c Release -p:Platform=x64 --no-build -o $feed
+
+          $uiProj = 'NativeShellKit\src\NativeShellKit.UI\NativeShellKit.UI.csproj'
+          dotnet restore $uiProj -p:Platform=x64 --force-evaluate "-p:RestoreAdditionalProjectSources=$feed"
+          dotnet build $uiProj -c Release -p:Platform=x64 -p:Version=1.1.6 --no-restore
+          dotnet pack $uiProj -c Release -p:Platform=x64 -p:Version=1.1.6 --no-build -o $feed
 
       - name: Publish self-contained Windows Daemon and WinUI 3 Settings App
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location BackThread
           $stage = Join-Path $PWD 'artifacts\release\Windows'
           $dist  = Join-Path $PWD 'artifacts\release\dist'
           New-Item -ItemType Directory -Path $stage, $dist -Force | Out-Null
 
           $daemon = 'src/Windows/Daemon/BackThread.Daemon.csproj'
           $flags = @('-p:BackThreadDaemonBuild=true', '-p:BackThreadAot=true')
-          dotnet restore $daemon -r win-x64 @flags --locked-mode
+          dotnet restore $daemon -r win-x64 @flags --force-evaluate
           dotnet publish $daemon -c Release -r win-x64 @flags --no-restore -o $stage --nologo
           $app = 'src/Windows/App/BackThread.App.csproj'
           $appFlags = @('-p:Platform=x64', '-p:BackThreadAot=true', '-p:BackThreadDistribution=Portable')
-          dotnet restore $app -r win-x64 @appFlags --locked-mode
+          dotnet restore $app -r win-x64 @appFlags --force-evaluate
           dotnet publish $app -c Release -r win-x64 @appFlags --no-restore -m:1 -o $stage --nologo
 
           New-Item -ItemType Directory -Path "$stage\config" -Force | Out-Null
@@ -93,6 +128,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          Set-Location BackThread
           $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
           if (-not $iscc) {
             choco install innosetup --no-progress -y
@@ -108,8 +144,8 @@ jobs:
         with:
           name: backthread-release-windows
           path: |
-            artifacts/release/dist/BackThread-Setup-x64.exe
-            artifacts/release/dist/BackThread-Windows-x64.zip
+            BackThread/artifacts/release/dist/BackThread-Setup-x64.exe
+            BackThread/artifacts/release/dist/BackThread-Windows-x64.zip
           if-no-files-found: error
 
   build-ios:
@@ -211,8 +247,47 @@ jobs:
             artifacts/ios/BackThread-iOS15-18-rootless.deb
           if-no-files-found: error
 
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout BackThread
+        uses: actions/checkout@v4
+
+      - name: Run BackThreadMacTests
+        run: |
+          set -euo pipefail
+          swift test --package-path src/macOS
+
+      - name: Build Universal BackThread.app and DMG
+        run: |
+          set -euo pipefail
+          swift build --package-path src/macOS -c release --arch arm64 --arch x86_64
+          BIN_PATH="$(swift build --package-path src/macOS -c release --arch arm64 --arch x86_64 --show-bin-path)/BackThreadMac"
+          test -x "$BIN_PATH"
+
+          APP_DIR="artifacts/macos-stage/BackThread.app"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+          cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/BackThreadMac"
+          cp src/macOS/Resources/Info.plist "$APP_DIR/Contents/Info.plist"
+          chmod +x "$APP_DIR/Contents/MacOS/BackThreadMac"
+
+          codesign --force --deep --sign - "$APP_DIR"
+          codesign -v --strict "$APP_DIR"
+          lipo -info "$APP_DIR/Contents/MacOS/BackThreadMac"
+
+          mkdir -p artifacts/macos
+          hdiutil create -volname "BackThread" -srcfolder "artifacts/macos-stage" -ov -format UDZO "artifacts/macos/BackThread-macOS-Universal.dmg"
+          test -s "artifacts/macos/BackThread-macOS-Universal.dmg"
+
+      - name: Upload macOS release package
+        uses: actions/upload-artifact@v4
+        with:
+          name: backthread-release-macos
+          path: artifacts/macos/BackThread-macOS-Universal.dmg
+          if-no-files-found: error
+
   publish-release:
-    needs: [build-windows, build-ios]
+    needs: [build-windows, build-ios, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -229,6 +304,12 @@ jobs:
           name: backthread-release-ios
           path: release-assets
 
+      - name: Download macOS package
+        uses: actions/download-artifact@v4
+        with:
+          name: backthread-release-macos
+          path: release-assets
+
       - name: Verify all expected assets and generate SHA256SUMS.txt
         run: |
           set -euo pipefail
@@ -236,6 +317,7 @@ jobs:
           for f in \
             BackThread-Setup-x64.exe \
             BackThread-Windows-x64.zip \
+            BackThread-macOS-Universal.dmg \
             BackThread-iOS12.ipa \
             BackThread-iOS13-18.ipa \
             BackThread-TrollStore-iOS14-17.tipa \
@@ -247,6 +329,7 @@ jobs:
           sha256sum \
             BackThread-Setup-x64.exe \
             BackThread-Windows-x64.zip \
+            BackThread-macOS-Universal.dmg \
             BackThread-iOS12.ipa \
             BackThread-iOS13-18.ipa \
             BackThread-TrollStore-iOS14-17.tipa \

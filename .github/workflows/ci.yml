@@ -2,7 +2,7 @@ name: BackThread CI
 
 on:
   push:
-    branches: [ master, main, 'eco/**' ]
+    branches: [ master, main, 'eco/**', 'feat/**' ]
   pull_request:
     branches: [ master, main ]
   workflow_dispatch:
@@ -178,3 +178,42 @@ jobs:
             artifacts/ios/BackThread-TrollStore-iOS14-17.tipa
             artifacts/ios/BackThread-iOS13-14-rootful.deb
             artifacts/ios/BackThread-iOS15-18-rootless.deb
+
+  macos-host:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout BackThread
+        uses: actions/checkout@v4
+
+      - name: Run BackThreadMacTests
+        run: |
+          set -euo pipefail
+          swift test --package-path src/macOS
+
+      - name: Build Universal BackThread.app (arm64 + x86_64) & DMG
+        run: |
+          set -euo pipefail
+          swift build --package-path src/macOS -c release --arch arm64 --arch x86_64
+          BIN_PATH="$(swift build --package-path src/macOS -c release --arch arm64 --arch x86_64 --show-bin-path)/BackThreadMac"
+          test -x "$BIN_PATH"
+
+          APP_DIR="artifacts/macos-stage/BackThread.app"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+          cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/BackThreadMac"
+          cp src/macOS/Resources/Info.plist "$APP_DIR/Contents/Info.plist"
+          chmod +x "$APP_DIR/Contents/MacOS/BackThreadMac"
+
+          codesign --force --deep --sign - "$APP_DIR"
+          codesign -v --strict "$APP_DIR"
+          lipo -info "$APP_DIR/Contents/MacOS/BackThreadMac"
+
+          mkdir -p artifacts/macos
+          hdiutil create -volname "BackThread" -srcfolder "artifacts/macos-stage" -ov -format UDZO "artifacts/macos/BackThread-macOS-Universal.dmg"
+          test -s "artifacts/macos/BackThread-macOS-Universal.dmg"
+
+      - name: Upload BackThread macOS Universal package
+        uses: actions/upload-artifact@v4
+        with:
+          name: BackThread-macOS-Universal
+          path: artifacts/macos/BackThread-macOS-Universal.dmg
+          if-no-files-found: error

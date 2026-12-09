@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>BackThread</string>
+    <key>CFBundleExecutable</key>
+    <string>BackThreadMac</string>
+    <key>CFBundleIdentifier</key>
+    <string>app.backthread.mac</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>BackThread</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.4.0</string>
+    <key>CFBundleVersion</key>
+    <string>4</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.2</string>
+    <key>LSUIElement</key>
+    <false/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>BackThread captures Mac system audio to stream 48 kHz stereo PCM to your paired iPhone.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>BackThread uses Bonjour and local Wi-Fi TLS to discover and pair with your iPhone.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_backthread._tcp</string>
+    </array>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>BackThread reads Now Playing metadata and sends media playback controls to Music, Spotify, Safari, and Chrome.</string>
+</dict>
+</plist>
