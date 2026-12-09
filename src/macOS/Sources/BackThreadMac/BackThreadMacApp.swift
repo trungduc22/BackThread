@@ -32,6 +32,81 @@ struct MacTransferItem: Identifiable, Sendable {
     var sha256: String?
 }
 
+private final class BTBulkKeyRing: @unchecked Sendable {
+    private let lock = NSLock()
+    private var keys: [String: Data] = [:]
+
+    func setKey(_ key: Data, for deviceId: String) {
+        guard key.count == 32, !deviceId.isEmpty else { return }
+        lock.lock()
+        keys[deviceId.lowercased()] = key
+        lock.unlock()
+    }
+
+    func key(for deviceId: String?) -> Data? {
+        guard let deviceId, !deviceId.isEmpty else { return nil }
+        lock.lock()
+        let k = keys[deviceId.lowercased()]
+        lock.unlock()
+        return k
+    }
+}
+
+private final class BTSpeculativeStageCache: @unchecked Sendable {
+    private final class Entry {
+        let group = DispatchGroup()
+        var url: URL?
+        var cancelled = false
+    }
+
+    private let lock = NSLock()
+    private var entries: [String: [Int: Entry]] = [:]
+
+    func begin(transferId: String, itemIndex: Int) {
+        let e = Entry()
+        e.group.enter()
+        lock.lock()
+        entries[transferId, default: [:]][itemIndex] = e
+        lock.unlock()
+    }
+
+    func complete(transferId: String, itemIndex: Int, url: URL?) {
+        lock.lock()
+        let e = entries[transferId]?[itemIndex]
+        if let e {
+            e.url = e.cancelled ? nil : url
+        }
+        lock.unlock()
+        e?.group.leave()
+    }
+
+    func waitForCachedURL(transferId: String, itemIndex: Int, timeoutSeconds: TimeInterval = 30) -> URL? {
+        lock.lock()
+        let e = entries[transferId]?[itemIndex]
+        lock.unlock()
+        guard let e else { return nil }
+        _ = e.group.wait(timeout: .now() + timeoutSeconds)
+        lock.lock()
+        let result = e.cancelled ? nil : e.url
+        lock.unlock()
+        return result
+    }
+
+    func cancel(transferId: String) {
+        lock.lock()
+        if let map = entries[transferId] {
+            for e in map.values { e.cancelled = true }
+        }
+        lock.unlock()
+    }
+
+    func remove(transferId: String) {
+        lock.lock()
+        entries.removeValue(forKey: transferId)
+        lock.unlock()
+    }
+}
+
 @Observable
 @MainActor
 final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
@@ -92,7 +167,9 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
     private var kvmHeartbeatTimer: Timer?
 
     private var meshPeerDirectory: [String: (info: BTMeshPeerInfo, sessionKey: Data)] = [:]
-    private var stagedSpeculativeFiles: [String: [Int: URL]] = [:]
+    private let bulkKeyRing = BTBulkKeyRing()
+    private let speculativeStageCache = BTSpeculativeStageCache()
+    private var pendingIncomingDrag: (transferId: String, launch: () -> Void)?
 
     private let pairingManager = BTPairingManager()
     private var identity: BTHostIdentity?
@@ -114,12 +191,14 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             reachableHosts = BTLanIdentityStore.reachableLanIPv4Addresses()
 
             let bulk = BTBulkTlsServer(identity: id, controlPort: 23453)
+            let keyRing = bulkKeyRing
+            bulk.sessionKeyResolver = { deviceId in keyRing.key(for: deviceId) }
             bulk.onLog = { [weak self] line in
                 Task { @MainActor in self?.appendLog(line) }
             }
             try bulk.start()
             bulkServer = bulk
-            bulkPort = bulk.port
+            bulkPort = bulk.boundPort
 
             let srv = BTTlsHostServer(identity: id, pairingManager: pairingManager, port: 23453, maxPeerSessions: maxPeerSessions)
             srv.bulkPort = bulk.port
@@ -226,6 +305,9 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
                     self.setBanner("Ghép đôi Master thất bại: \(err.localizedDescription)", isError: true)
                     self.appendLog("Pair Master error: \(err.localizedDescription)")
                 case .success(let profile):
+                    if let keyData = BTAuth.dataFromHex(profile.sessionKeyHex) {
+                        self.bulkKeyRing.setKey(keyData, for: profile.pcId)
+                    }
                     self.savedMasters.removeAll { $0.pcId.caseInsensitiveCompare(profile.pcId) == .orderedSame }
                     self.savedMasters.insert(profile, at: 0)
                     self.persistSavedMasters()
@@ -297,6 +379,11 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
     func requestAccessibility() {
         BTNotificationBridge.requestAccessibilityPrompt()
         accessibilityGranted = BTNotificationBridge.isAccessibilityGranted
+        if accessibilityGranted, let kvm = kvmBackend, !kvm.isEventTapRunning {
+            kvm.stop()
+            kvm.start()
+            appendLog("Restarted macOS CGEventTap after Accessibility permission granted.")
+        }
     }
 
     private func setupKvmAndFileDrag(localNodeId: String) {
@@ -345,20 +432,29 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
     }
 
     private func handleLocalEdgeCrossed(_ decision: BTEdgeCrossingDecision) {
-        guard isKvmEnabled, let entry = meshPeerDirectory[decision.targetNodeId], entry.info.supportsKvm else { return }
+        guard isKvmEnabled, let entry = meshPeerDirectory[decision.targetNodeId.lowercased()], entry.info.supportsKvm else { return }
         activeKvmTargetNodeId = decision.targetNodeId
         let swap = swapCtrlCmdForWindows && entry.info.deviceKind == "windows"
-        kvmBackend?.enterRemoteCapture(swapCtrlCmd: swap)
+        let leftHeld = kvmBackend?.enterRemoteCapture(swapCtrlCmd: swap) ?? false
 
+        let nowUs = UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000)
         let enterPayload = BTInputPayload(
             kind: .edgeEnter,
             flags: decision.entryEdge.rawValue,
             dx: (decision.entryEdge == .top || decision.entryEdge == .bottom) ? Int32(decision.normalizedCoordinate) : 0,
             dy: (decision.entryEdge == .left || decision.entryEdge == .right) ? Int32(decision.normalizedCoordinate) : 0,
-            eventTimeUs: UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000)
+            eventTimeUs: nowUs
         )
         if let encoded = try? BTInputWireCodec.encode(enterPayload) {
             sendInputFrame(to: decision.targetNodeId, payload: encoded)
+        }
+        if leftHeld, let lmb = try? BTInputWireCodec.encode(BTInputPayload(
+            kind: .mouseButton,
+            flags: BTInputFlags.pressed.rawValue,
+            hidUsage: BTMouseButtonId.left,
+            eventTimeUs: nowUs
+        )) {
+            sendInputFrame(to: decision.targetNodeId, payload: lmb)
         }
 
         kvmHeartbeatTimer?.invalidate()
@@ -389,8 +485,8 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             eventTimeUs: UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000)
         )
         guard let data = try? BTInputWireCodec.encode(exitPayload) else { return }
-        for (peerId, entry) in meshPeerDirectory where entry.info.supportsKvm {
-            sendInputFrame(to: peerId, payload: data)
+        for (_, entry) in meshPeerDirectory where entry.info.supportsKvm {
+            sendInputFrame(to: entry.info.peerId, payload: data)
         }
     }
 
@@ -426,16 +522,28 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
     private func handleIncomingFileDragOffer(peerId: String, body: [String: Any]) {
         guard isFileDragEnabled,
               let offer = BTBulkDragOfferManifest.fromDictionary(body),
-              let entry = meshPeerDirectory[peerId],
-              let localId = identity else { return }
+              let entry = meshPeerDirectory[peerId.lowercased()],
+              let localId = identity,
+              let safeTransferId = try? BTBulkPathGuard.sanitizeItemName(offer.transferId) else { return }
 
-        let host = offer.bulkHost.isEmpty ? entry.info.remoteAddress : offer.bulkHost
+        var candidateHosts: [String] = []
+        let remoteNorm = BTTlsHostServer.normalizeRemoteAddress(entry.info.remoteAddress)
+        if !remoteNorm.isEmpty && remoteNorm.lowercased() != "unknown" {
+            candidateHosts.append(remoteNorm)
+        }
+        let offerHost = BTTlsHostServer.normalizeRemoteAddress(offer.bulkHost)
+        if !offer.bulkHost.isEmpty && !candidateHosts.contains(offerHost) {
+            candidateHosts.append(offerHost)
+        }
+        if candidateHosts.isEmpty { candidateHosts = ["127.0.0.1"] }
+
         let port = UInt16(offer.bulkPort > 0 ? offer.bulkPort : entry.info.bulkPort)
         let fp = offer.fingerprint.isEmpty ? (entry.info.fingerprint ?? "") : offer.fingerprint
         let key = entry.sessionKey
         guard port > 0, !fp.isEmpty else { return }
 
-        let label = offer.items.count == 1 ? offer.items[0].name : "\(offer.items[0].name) (+\(offer.items.count - 1))"
+        let safeNames = offer.items.map { (try? BTBulkPathGuard.sanitizeItemName($0.name)) ?? "item-\($0.index)" }
+        let label = safeNames.count == 1 ? safeNames[0] : "\(safeNames[0]) (+\(safeNames.count - 1))"
         activeTransfers.insert(MacTransferItem(
             id: offer.transferId, direction: "incoming", mode: offer.mode,
             itemName: label, totalBytes: offer.totalBytes,
@@ -444,26 +552,42 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
 
         let stageRoot = BTLanIdentityStore.defaultSupportDirectory()
             .appendingPathComponent("filedrag-staging", isDirectory: true)
-            .appendingPathComponent(offer.transferId, isDirectory: true)
+            .appendingPathComponent(safeTransferId, isDirectory: true)
         try? FileManager.default.createDirectory(at: stageRoot, withIntermediateDirectories: true)
+
+        let pullHosts = candidateHosts
+        let stageCache = speculativeStageCache
+        let pullFromAnyHost: @Sendable (Int, Bool, URL) throws -> String = { itemIndex, isDir, destURL in
+            var lastErr: Error?
+            for h in pullHosts {
+                do {
+                    return try BTBulkTlsClient.pullItemSync(
+                        host: h, bulkPort: port, expectedFingerprintHex: fp,
+                        sessionKey: key, deviceId: localId.pcId, deviceName: localId.pcName,
+                        transferId: offer.transferId, itemIndex: itemIndex,
+                        isDirectory: isDir, destinationURL: destURL
+                    )
+                } catch {
+                    lastErr = error
+                }
+            }
+            throw lastErr ?? BTBulkError.remoteError("No reachable Bulk TLS host")
+        }
 
         // Smart Hybrid: <= 25 MiB regular files speculatively pre-stream immediately into staging cache!
         if offer.mode == "speculative" {
-            for item in offer.items {
-                let stageURL = stageRoot.appendingPathComponent(item.name)
+            for (pos, item) in offer.items.enumerated() {
+                let stageURL = stageRoot.appendingPathComponent(safeNames[pos])
+                stageCache.begin(transferId: offer.transferId, itemIndex: item.index)
                 DispatchQueue.global(qos: .utility).async { [weak self] in
                     do {
-                        let sha = try BTBulkTlsClient.pullItemSync(
-                            host: host, bulkPort: port, expectedFingerprintHex: fp,
-                            sessionKey: key, deviceId: localId.pcId, deviceName: localId.pcName,
-                            transferId: offer.transferId, itemIndex: item.index,
-                            isDirectory: item.isDirectory, destinationURL: stageURL
-                        )
+                        let sha = try pullFromAnyHost(item.index, item.isDirectory, stageURL)
+                        stageCache.complete(transferId: offer.transferId, itemIndex: item.index, url: stageURL)
                         Task { @MainActor [weak self] in
-                            self?.stagedSpeculativeFiles[offer.transferId, default: [:]][item.index] = stageURL
                             self?.updateTransferState(offer.transferId, state: "ready", sha256: sha)
                         }
                     } catch {
+                        stageCache.complete(transferId: offer.transferId, itemIndex: item.index, url: nil)
                         Task { @MainActor [weak self] in
                             self?.updateTransferState(offer.transferId, state: "failed", sha256: nil)
                         }
@@ -472,45 +596,47 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             }
         }
 
-        // Start native macOS NSFilePromiseProvider drag session!
-        fileDragBackend.startNativeFilePromiseDrag(
-            offer: offer,
-            materializeItem: { [weak self] idx, destURL in
-                let item = offer.items[idx]
-                // Check if already speculatively pre-streamed to staging cache
-                var cachedURL: URL?
-                let sem = DispatchSemaphore(value: 0)
-                Task { @MainActor in
-                    cachedURL = self?.stagedSpeculativeFiles[offer.transferId]?[idx]
-                    sem.signal()
-                }
-                sem.wait()
-
-                if let cached = cachedURL, FileManager.default.fileExists(atPath: cached.path) {
-                    if FileManager.default.fileExists(atPath: destURL.path) {
-                        try FileManager.default.removeItem(at: destURL)
+        let launchNativeDrag: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.fileDragBackend.startNativeFilePromiseDrag(
+                offer: offer,
+                materializeItem: { [weak self] idx, destURL in
+                    guard idx >= 0, idx < offer.items.count else {
+                        throw BTBulkError.malformedStream("invalid item index")
                     }
-                    try FileManager.default.copyItem(at: cached, to: destURL)
-                    return
-                }
+                    let item = offer.items[idx]
+                    // Wait for in-flight speculative pre-stream without touching @MainActor (zero deadlock, zero duplicate pull!)
+                    if let cached = stageCache.waitForCachedURL(transferId: offer.transferId, itemIndex: item.index),
+                       FileManager.default.fileExists(atPath: cached.path) {
+                        if FileManager.default.fileExists(atPath: destURL.path) {
+                            try FileManager.default.removeItem(at: destURL)
+                        }
+                        try FileManager.default.copyItem(at: cached, to: destURL)
+                        return
+                    }
 
-                let sha = try BTBulkTlsClient.pullItemSync(
-                    host: host, bulkPort: port, expectedFingerprintHex: fp,
-                    sessionKey: key, deviceId: localId.pcId, deviceName: localId.pcName,
-                    transferId: offer.transferId, itemIndex: idx,
-                    isDirectory: item.isDirectory, destinationURL: destURL
-                )
-                Task { @MainActor [weak self] in
-                    self?.updateTransferState(offer.transferId, state: "completed", sha256: sha)
+                    let sha = try pullFromAnyHost(item.index, item.isDirectory, destURL)
+                    Task { @MainActor [weak self] in
+                        self?.updateTransferState(offer.transferId, state: "completed", sha256: sha)
+                    }
+                },
+                onCompleted: { [weak self] ok in
+                    stageCache.remove(transferId: offer.transferId)
+                    try? FileManager.default.removeItem(at: stageRoot)
+                    Task { @MainActor [weak self] in
+                        self?.updateTransferState(offer.transferId, state: ok ? "completed" : "cancelled", sha256: nil)
+                    }
                 }
-            },
-            onCompleted: { [weak self] ok in
-                Task { @MainActor [weak self] in
-                    self?.updateTransferState(offer.transferId, state: ok ? "completed" : "cancelled", sha256: nil)
-                    self?.stagedSpeculativeFiles.removeValue(forKey: offer.transferId)
-                }
-            }
-        )
+            )
+        }
+
+        // Launch native NSFilePromiseProvider drag immediately if cursor is already controlled remotely,
+        // otherwise launch the instant EdgeEnter positions the cursor on the shared screen edge.
+        if kvmBackend?.isBeingControlledRemotely == true {
+            launchNativeDrag()
+        } else {
+            pendingIncomingDrag = (offer.transferId, launchNativeDrag)
+        }
     }
 
     private func updateTransferState(_ id: String, state: String, sha256: String?) {
@@ -548,6 +674,11 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
         if let data = try? Data(contentsOf: savedMastersURL()),
            let decoded = try? JSONDecoder().decode([BTMeshMasterProfile].self, from: data) {
             savedMasters = decoded
+            for m in decoded {
+                if let keyData = BTAuth.dataFromHex(m.sessionKeyHex) {
+                    bulkKeyRing.setKey(keyData, for: m.pcId)
+                }
+            }
         }
     }
 
@@ -821,7 +952,7 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
     nonisolated func hostDidConnectMeshPeer(_ peer: BTMeshPeerInfo) {
         Task { @MainActor in
             guard let key = identity?.sessionKey else { return }
-            registerMeshPeer(peer, sessionKey: key, role: "Peer")
+            registerMeshPeer(peer, sessionKey: key, role: "Peer", broadcastLayout: true)
         }
     }
 
@@ -875,8 +1006,9 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
         Task { @MainActor in appendLog(line) }
     }
 
-    private func registerMeshPeer(_ peer: BTMeshPeerInfo, sessionKey: Data, role: String) {
-        meshPeerDirectory[peer.peerId] = (peer, sessionKey)
+    private func registerMeshPeer(_ peer: BTMeshPeerInfo, sessionKey: Data, role: String, broadcastLayout: Bool = false) {
+        meshPeerDirectory[peer.peerId.lowercased()] = (peer, sessionKey)
+        bulkKeyRing.setKey(sessionKey, for: peer.peerId)
         meshLayout.upsert(BTMeshNodeLayout(
             nodeId: peer.peerId,
             name: peer.deviceName,
@@ -897,12 +1029,18 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
         ), preserveSavedPosition: true)
         refreshMeshNodesUI()
         syncEdgeDragCatchers()
+        if broadcastLayout {
+            let payloadNodes: [[String: Any]] = meshLayout.snapshot().map {
+                ["nodeId": $0.nodeId, "layoutX": $0.layoutX, "layoutY": $0.layoutY]
+            }
+            server?.sendControl(to: peer.peerId, type: "mesh.layout.sync", body: ["nodes": payloadNodes])
+        }
     }
 
     private func unregisterMeshPeer(peerId: String) {
-        meshPeerDirectory.removeValue(forKey: peerId)
+        meshPeerDirectory.removeValue(forKey: peerId.lowercased())
         meshLayout.markOffline(peerId)
-        if activeKvmTargetNodeId == peerId {
+        if activeKvmTargetNodeId?.caseInsensitiveCompare(peerId) == .orderedSame {
             releaseKvmControl()
         }
         kvmBackend?.forceReleaseAllInjected()
@@ -914,7 +1052,7 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
         guard isKvmEnabled, let decoded = try? BTInputWireCodec.decode(payload) else { return }
         if decoded.kind == .edgeExit {
             let exitEdge = BTScreenEdge(rawValue: decoded.flags) ?? .left
-            let norm = Int(decoded.dy != 0 ? decoded.dy : decoded.dx)
+            let norm = Int((exitEdge == .left || exitEdge == .right) ? decoded.dy : decoded.dx)
             let metrics = BTMacKvmBackend.currentScreenMetrics()
             let pt = BTMeshLayoutEngine.mapEntryPoint(entryEdge: exitEdge.opposite, normalizedCoord: norm, width: metrics.width, height: metrics.height)
             activeKvmTargetNodeId = nil
@@ -924,6 +1062,10 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             return
         }
         kvmBackend?.injectInputPayload(decoded)
+        if decoded.kind == .edgeEnter, let pending = pendingIncomingDrag {
+            pendingIncomingDrag = nil
+            pending.launch()
+        }
     }
 
     private func handleIncomingMeshMessage(peerId: String, type: String, body: [String: Any], replyId: String?) {
@@ -953,6 +1095,10 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
         case "filedrag.cancel":
             if let tid = body["transferId"] as? String {
                 bulkServer?.cancelOffer(tid)
+                speculativeStageCache.cancel(transferId: tid)
+                if pendingIncomingDrag?.transferId.caseInsensitiveCompare(tid) == .orderedSame {
+                    pendingIncomingDrag = nil
+                }
                 updateTransferState(tid, state: "cancelled", sha256: nil)
             }
 

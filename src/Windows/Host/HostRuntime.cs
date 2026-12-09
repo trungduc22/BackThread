@@ -594,6 +594,11 @@ public sealed partial class HostRuntime : IDisposable
         }
         try
         {
+            if (lanCert is null && !string.Equals(config.Transport, "localhost", StringComparison.OrdinalIgnoreCase))
+            {
+                string certPath = config.Lan.CertificatePath ?? Path.Combine(appDataRoot, "lan-tls.pfx");
+                lanCert = LanCertificateStore.LoadOrCreate(certPath, Environment.MachineName);
+            }
             IPAddress bindIp = IPAddress.TryParse(config.Lan.BindAddress, out var parsedBind) ? parsedBind : IPAddress.Any;
             int? avoidPort = OmniPush.IsEnabled ? config.OmniPush.BuiltInPort : null;
             Mesh.Start(lanCert, lanServer?.Port ?? config.Lan.Port, avoidPort, bindIp);

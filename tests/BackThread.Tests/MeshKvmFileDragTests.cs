@@ -366,5 +366,116 @@ internal static class MeshKvmFileDragTests
             Check.Equal("0123456789abcdef", parsed.FingerprintPrefix);
             return Task.CompletedTask;
         });
+
+        await test("filedrag.win32-com-abi-qi-istream-iasyncoperation-and-registerdragdrop", () =>
+        {
+            if (!OperatingSystem.IsWindows())
+                return Task.CompletedTask;
+
+            Check.Equal(40, WindowsKvmBackend.NativeInputStructSize);
+            byte[] sample = Encoding.UTF8.GetBytes("Native Win32 COM IStream + IAsyncOperation + Vietnamese ăâđêôơư!");
+            WindowsFileDragBackend.VerifyComInteropSelfCheck(sample);
+            return Task.CompletedTask;
+        });
+
+        await test("filedrag.peer-to-master-distinct-session-key-and-missing-path-alignment", async () =>
+        {
+            string dir = Path.Combine(root, "bulk-peer-to-master");
+            Directory.CreateDirectory(dir);
+            string missingPath = Path.Combine(dir, "does-not-exist.bin");
+            string realPath = Path.Combine(dir, "real-payload.bin");
+            byte[] payload = RandomNumberGenerator.GetBytes(96 * 1024 + 19);
+            await File.WriteAllBytesAsync(realPath, payload, ct);
+            string expectedSha = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
+
+            byte[] peerOwnKey = RandomNumberGenerator.GetBytes(32);
+            byte[] masterKey = RandomNumberGenerator.GetBytes(32);
+            using var peerCert = LanCertificateStore.CreateEphemeral("PeerPC");
+            string peerFp = LanCertificateStore.GetFingerprint(peerCert);
+
+            await using var peerBulk = new BulkTlsServer(peerCert, peerOwnKey, preferredPort: 0, bindAddress: IPAddress.Loopback)
+            {
+                SessionKeyResolver = remoteId => string.Equals(remoteId, "master-pc-01", StringComparison.OrdinalIgnoreCase) ? masterKey : null
+            };
+            peerBulk.Start();
+
+            // RegisterOffer with a missing path BEFORE realPath MUST keep index 0 aligned with realPath!
+            var offer = peerBulk.RegisterOffer("offer-peer-1", "peer-pc", "master-pc-01", "127.0.0.1", peerFp, [missingPath, realPath]);
+            Check.Equal(1, offer.Items.Length);
+            Check.Equal("real-payload.bin", offer.Items[0].Name);
+
+            // Master pulls from Peer using Master's paired session key (NOT peerOwnKey) -> MUST SUCCEED
+            string dstOk = Path.Combine(dir, "pulled-by-master.bin");
+            string sha = await BulkTlsClient.PullItemAsync(
+                "127.0.0.1", peerBulk.Port, peerFp, masterKey, "master-pc-01", "MasterMac",
+                offer.TransferId, 0, isDirectory: false, dstOk, null, ct);
+            Check.Equal(expectedSha, sha);
+            Check.True((await File.ReadAllBytesAsync(dstOk, ct)).SequenceEqual(payload));
+
+            // Wrong key for master-pc-01 MUST be rejected
+            await Check.Throws<Exception>(() => BulkTlsClient.PullItemAsync(
+                "127.0.0.1", peerBulk.Port, peerFp, peerOwnKey, "master-pc-01", "MasterMac",
+                offer.TransferId, 0, isDirectory: false, Path.Combine(dir, "should-fail.bin"), null, ct));
+        });
+
+        await test("mesh.no-ghost-local-node-no-cancel-pingpong-and-peer-layout-safety", async () =>
+        {
+            string dir = Path.Combine(root, "mesh-regressions");
+            Directory.CreateDirectory(dir);
+            using var cert = LanCertificateStore.CreateEphemeral("WinNode");
+            string expectedPcId = LanCertificateStore.GetPcId(LanCertificateStore.GetFingerprint(cert));
+
+            await using var coord = new MeshCoordinator(dir, key, maxPeerSessions: 8, enableOsHooks: false);
+            coord.Start(cert, controlPort: 0, avoidBulkPort: null, bindAddress: IPAddress.Loopback);
+
+            // 1. Exactly ONE local node with PcId (zero duplicate ghost "win-<machine>" node!)
+            var nodes = coord.Layout.Snapshot();
+            Check.Equal(1, nodes.Count(n => n.IsLocal));
+            Check.Equal(expectedPcId, nodes.Single(n => n.IsLocal).NodeId);
+            Check.Equal(expectedPcId, coord.LocalNodeId);
+
+            // 2. Peer connecting to Master MUST NOT broadcast its default layout over Master's layout,
+            //    and incoming filedrag.cancel MUST NOT echo filedrag.cancel back (no infinite ping-pong loop!)
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            using var clientTcp = new TcpClient { NoDelay = true };
+            var connectTask = clientTcp.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port, ct);
+            using var serverTcp = await listener.AcceptTcpClientAsync(ct);
+            await connectTask;
+
+            await using var masterSide = new Connection(serverTcp.GetStream());
+            await using var peerSide = new Connection(clientTcp.GetStream());
+            var masterReceivedTypes = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            Task masterReader = masterSide.RunAsync((_, m, _) =>
+            {
+                if (m is not null) masterReceivedTypes.Enqueue(m.Type);
+                return ValueTask.CompletedTask;
+            }, loopCts.Token);
+
+            try
+            {
+                var masterHello = Message.Create("hello", WireJson.Object(
+                    ("deviceKind", "macos"),
+                    ("role", "Master"),
+                    ("capabilities", new[] { "mesh-peer-v1", "kvm-v1", "file-drag-v1" }),
+                    ("screenMetrics", new ScreenMetricsSnapshot(2560, 1440, 2.0))));
+                coord.RegisterPeerFromHello("master-mac", "Hackintosh", "127.0.0.1", peerSide, masterHello.Body, key, new string('a', 64), broadcastLayout: false);
+
+                var cancelMsg = Message.Create("filedrag.cancel", WireJson.Object(("transferId", "tx-loop-guard")));
+                bool handled = await coord.TryHandleMeshMessageAsync("master-mac", new Frame(LogicalChannel.Control, 1, 0, cancelMsg.Encode()), cancelMsg, peerSide, ct);
+                Check.True(handled);
+
+                await Task.Delay(250, ct);
+                var types = masterReceivedTypes.ToArray();
+                Check.True(!types.Contains("mesh.layout.sync"), "Peer must not overwrite Master layout on hello.");
+                Check.True(!types.Contains("filedrag.cancel"), "Incoming filedrag.cancel must not echo back (infinite loop).");
+            }
+            finally
+            {
+                await loopCts.CancelAsync();
+                try { await masterReader; } catch { }
+            }
+        });
     }
 }

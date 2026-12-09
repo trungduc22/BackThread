@@ -192,8 +192,14 @@ public enum BTBulkStreamProtocol {
     }
 
     public static func inspectLocalURLs(_ urls: [URL]) throws -> (items: [BTBulkDragItemManifest], totalBytes: Int64, mode: String) {
+        let res = try inspectLocalURLsWithResolved(urls)
+        return (res.items, res.totalBytes, res.mode)
+    }
+
+    public static func inspectLocalURLsWithResolved(_ urls: [URL]) throws -> (items: [BTBulkDragItemManifest], resolvedURLs: [URL], totalBytes: Int64, mode: String) {
         let fm = FileManager.default
         var items: [BTBulkDragItemManifest] = []
+        var resolved: [URL] = []
         var total: Int64 = 0
         var idx = 0
         for url in urls {
@@ -205,9 +211,10 @@ public enum BTBulkStreamProtocol {
             let name = try BTBulkPathGuard.sanitizeItemName(url.lastPathComponent)
             total += size
             items.append(BTBulkDragItemManifest(index: idx, name: name, isDirectory: isDir.boolValue, size: size, modifiedUnixMs: Int64(mtime)))
+            resolved.append(url)
             idx += 1
         }
-        return (items, total, classifyTransferMode(items))
+        return (items, resolved, total, classifyTransferMode(items))
     }
 
     public static func encodePacket(kind: UInt8, payload: Data) throws -> Data {
@@ -467,6 +474,9 @@ public final class BTBulkTlsServer: @unchecked Sendable {
 
     public let identity: BTHostIdentity
     public let port: UInt16
+    /// Optional per-device session key resolver so a macOS Peer can authenticate Bulk TLS pull requests
+    /// from its paired Master (using the Master's 32-byte key) as well as local Master clients.
+    public var sessionKeyResolver: (@Sendable (String?) -> Data?)?
     public var onLog: (@Sendable (String) -> Void)?
 
     private let queue = DispatchQueue(label: "app.backthread.mac.bulk.server", qos: .utility)
@@ -474,9 +484,16 @@ public final class BTBulkTlsServer: @unchecked Sendable {
     private var listener: NWListener?
     private var offers: [String: OfferedTransfer] = [:]
 
+    public var boundPort: UInt16 {
+        lock.lock()
+        let p = listener?.port?.rawValue ?? port
+        lock.unlock()
+        return p
+    }
+
     public init(identity: BTHostIdentity, controlPort: UInt16 = 23453) {
         self.identity = identity
-        self.port = controlPort &+ 1
+        self.port = controlPort == 0 ? 0 : (controlPort &+ 1)
     }
 
     public func start() throws {
@@ -495,10 +512,40 @@ public final class BTBulkTlsServer: @unchecked Sendable {
         let params = NWParameters(tls: tls, tcp: tcp)
         params.allowLocalEndpointReuse = true
 
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-            throw NSError(domain: "BackThread.BulkTLS", code: 2)
+        let l: NWListener
+        if port == 0 {
+            l = try NWListener(using: params, on: .any)
+        } else {
+            guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+                throw NSError(domain: "BackThread.BulkTLS", code: 2)
+            }
+            l = try NWListener(using: params, on: nwPort)
         }
-        let l = try NWListener(using: params, on: nwPort)
+        let readySem = DispatchSemaphore(value: 0)
+        final class StartGate: @unchecked Sendable {
+            let lock = NSLock()
+            var done = false
+            var err: Error?
+            func finish(_ e: Error?) -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                if done { return false }
+                done = true
+                err = e
+                return true
+            }
+        }
+        let gate = StartGate()
+        l.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                if gate.finish(nil) { readySem.signal() }
+            case .failed(let err):
+                if gate.finish(err) { readySem.signal() }
+            default:
+                break
+            }
+        }
         l.newConnectionHandler = { [weak self] conn in
             self?.handleConnection(conn)
         }
@@ -506,7 +553,12 @@ public final class BTBulkTlsServer: @unchecked Sendable {
         listener = l
         lock.unlock()
         l.start(queue: queue)
-        onLog?("Bulk TLS server listening on :\(port)")
+        _ = readySem.wait(timeout: .now() + 3.0)
+        if let startErr = gate.err {
+            stop()
+            throw startErr
+        }
+        onLog?("Bulk TLS server listening on :\(boundPort)")
     }
 
     public func stop() {
@@ -525,10 +577,10 @@ public final class BTBulkTlsServer: @unchecked Sendable {
         bulkHost: String,
         urls: [URL]
     ) throws -> BTBulkDragOfferManifest {
-        let inspected = try BTBulkStreamProtocol.inspectLocalURLs(urls)
+        let inspected = try BTBulkStreamProtocol.inspectLocalURLsWithResolved(urls)
         let offer = OfferedTransfer(
             transferId: transferId,
-            urls: urls,
+            urls: inspected.resolvedURLs,
             items: inspected.items,
             expiresAt: Date().addingTimeInterval(15 * 60)
         )
@@ -542,7 +594,7 @@ public final class BTBulkTlsServer: @unchecked Sendable {
             sourceNodeId: sourceNodeId,
             targetNodeId: targetNodeId,
             bulkHost: bulkHost,
-            bulkPort: Int(port),
+            bulkPort: Int(boundPort),
             fingerprint: identity.fingerprintHex,
             mode: inspected.mode,
             totalBytes: inspected.totalBytes,
@@ -573,7 +625,7 @@ public final class BTBulkTlsServer: @unchecked Sendable {
     private func serveBlocking(_ conn: NWConnection) {
         defer { conn.cancel() }
         do {
-            // 1. Mutual BTH1 HMAC-SHA256 auth
+            // 1. Mutual BTH1 HMAC-SHA256 auth (resolve per-device key for Peer <-> Master symmetry)
             let authFrame = try BTBulkConnectionIO.readWireFrameSync(conn)
             let challenge = try BTWireCodec.decodeMessage(authFrame.payload)
             guard authFrame.channel == .control, challenge.type == "auth.challenge",
@@ -581,8 +633,12 @@ public final class BTBulkTlsServer: @unchecked Sendable {
                   BTAuth.isHex(serverNonce, byteCount: 32) else {
                 return
             }
+            let remoteDeviceId = challenge.body["deviceId"] as? String
+            let resolvedKey = sessionKeyResolver?(remoteDeviceId)
+            let authKey = (resolvedKey != nil && resolvedKey!.count == 32) ? resolvedKey! : identity.sessionKey
+
             let clientNonce = BTAuth.randomHex32Bytes()
-            let hostProof = BTAuth.proof(key: identity.sessionKey, role: "host", serverNonce: serverNonce, clientNonce: clientNonce)
+            let hostProof = BTAuth.proof(key: authKey, role: "host", serverNonce: serverNonce, clientNonce: clientNonce)
             try BTBulkConnectionIO.writeWireMessageSync(conn, type: "auth.response", body: [
                 "clientNonce": clientNonce,
                 "proof": hostProof
@@ -590,7 +646,7 @@ public final class BTBulkTlsServer: @unchecked Sendable {
             let okFrame = try BTBulkConnectionIO.readWireFrameSync(conn)
             let okMsg = try BTWireCodec.decodeMessage(okFrame.payload)
             guard okMsg.type == "auth.ok", let agentProof = okMsg.body["proof"] as? String else { return }
-            let expected = BTAuth.proof(key: identity.sessionKey, role: "agent", serverNonce: serverNonce, clientNonce: clientNonce)
+            let expected = BTAuth.proof(key: authKey, role: "agent", serverNonce: serverNonce, clientNonce: clientNonce)
             guard BTAuth.constantTimeEqual(agentProof, expected) else { return }
 
             // 2. Bulk pull request
@@ -621,14 +677,22 @@ public final class BTBulkTlsServer: @unchecked Sendable {
                 "size": item.size
             ], replyTo: req.id)
 
-            if item.isDirectory {
-                _ = try BTBulkStreamProtocol.streamDirectory(at: url) { pkt in
-                    try BTBulkConnectionIO.writeRawSync(conn, pkt)
+            do {
+                if item.isDirectory {
+                    _ = try BTBulkStreamProtocol.streamDirectory(at: url) { pkt in
+                        try BTBulkConnectionIO.writeRawSync(conn, pkt)
+                    }
+                } else {
+                    _ = try BTBulkStreamProtocol.streamFile(at: url) { pkt in
+                        try BTBulkConnectionIO.writeRawSync(conn, pkt)
+                    }
                 }
-            } else {
-                _ = try BTBulkStreamProtocol.streamFile(at: url) { pkt in
-                    try BTBulkConnectionIO.writeRawSync(conn, pkt)
+                BTBulkConnectionIO.closeGracefullySync(conn)
+            } catch {
+                if let errPkt = try? BTBulkStreamProtocol.encodePacket(kind: BTBulkStreamProtocol.kindError, payload: Data(error.localizedDescription.utf8)) {
+                    try? BTBulkConnectionIO.writeRawSync(conn, errPkt)
                 }
+                throw error
             }
         } catch {
             onLog?("Bulk TLS serve error: \(error.localizedDescription)")
@@ -729,6 +793,8 @@ public enum BTBulkTlsClient {
 }
 
 private enum BTBulkConnectionIO {
+    private static let ioTimeoutSeconds: TimeInterval = 30.0
+
     static func writeRawSync(_ conn: NWConnection, _ data: Data) throws {
         let sem = DispatchSemaphore(value: 0)
         var sendErr: Error?
@@ -736,8 +802,18 @@ private enum BTBulkConnectionIO {
             sendErr = err
             sem.signal()
         })
-        sem.wait()
+        if sem.wait(timeout: .now() + ioTimeoutSeconds) == .timedOut {
+            throw BTBulkError.remoteError("Bulk TLS write timeout")
+        }
         if let sendErr { throw sendErr }
+    }
+
+    static func closeGracefullySync(_ conn: NWConnection) {
+        let sem = DispatchSemaphore(value: 0)
+        conn.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+            sem.signal()
+        })
+        _ = sem.wait(timeout: .now() + 2.0)
     }
 
     static func writeWireMessageSync(_ conn: NWConnection, type: String, body: [String: Any], id: String? = nil, replyTo: String? = nil) throws {
@@ -768,7 +844,9 @@ private enum BTBulkConnectionIO {
                 recvErr = err
                 sem.signal()
             }
-            sem.wait()
+            if sem.wait(timeout: .now() + ioTimeoutSeconds) == .timedOut {
+                throw BTBulkError.remoteError("Bulk TLS read timeout")
+            }
             if let recvErr { throw recvErr }
             if let chunk, !chunk.isEmpty { acc.append(chunk) }
             if acc.count < length && completed { throw BTBulkError.unexpectedEOF }

@@ -244,4 +244,88 @@ final class BackThreadMacTests: XCTestCase {
         XCTAssertFalse(deduper.shouldAccept(n2, now: t0.addingTimeInterval(2.5)))
         XCTAssertTrue(deduper.shouldAccept(n2, now: t0.addingTimeInterval(5.1)))
     }
+
+    func testRemoteAddressNormalizationItemNameGuardAndResolvedUrlAlignment() throws {
+        // 1. Network.framework interface scope & IPv4-mapped IPv6 cleanup
+        XCTAssertEqual(BTTlsHostServer.normalizeRemoteAddress("192.168.1.55%en0"), "192.168.1.55")
+        XCTAssertEqual(BTTlsHostServer.normalizeRemoteAddress("::ffff:192.168.1.55%en0"), "192.168.1.55")
+        XCTAssertEqual(BTTlsHostServer.normalizeRemoteAddress("::ffff:100.64.0.12"), "100.64.0.12")
+        XCTAssertEqual(BTTlsHostServer.normalizeRemoteAddress("127.0.0.1"), "127.0.0.1")
+
+        // 2. Sanitize item names / transferIds against traversal
+        for bad in ["../pwn", "a/b", "a\\b", "CON", "NUL.txt", "bad:stream", "", ".."] {
+            XCTAssertThrowsError(try BTBulkPathGuard.sanitizeItemName(bad), "Should reject \(bad)")
+        }
+        XCTAssertEqual(try BTBulkPathGuard.sanitizeItemName("Tiếng Việt.pdf"), "Tiếng Việt.pdf")
+
+        // 3. inspectLocalURLsWithResolved skips missing files without shifting subsequent indices
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("bt-align-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let missing = tmp.appendingPathComponent("missing.bin")
+        let real = tmp.appendingPathComponent("real.bin")
+        try Data("payload-ok".utf8).write(to: real)
+
+        let inspected = try BTBulkStreamProtocol.inspectLocalURLsWithResolved([missing, real])
+        XCTAssertEqual(inspected.items.count, 1)
+        XCTAssertEqual(inspected.resolvedURLs.count, 1)
+        XCTAssertEqual(inspected.items[0].index, 0)
+        XCTAssertEqual(inspected.items[0].name, "real.bin")
+        XCTAssertEqual(inspected.resolvedURLs[0].lastPathComponent, "real.bin")
+
+        // 4. Live loopback BTBulkTlsServer <-> BTBulkTlsClient Peer-to-Master distinct sessionKey test
+        let identity = try BTLanIdentityStore.loadOrCreateIdentity(directory: tmp.appendingPathComponent("id", isDirectory: true), hostName: "TestMacPeer")
+        let masterKey = Data((0..<32).map { UInt8(($0 &* 7) & 0xFF) })
+        XCTAssertNotEqual(identity.sessionKey, masterKey)
+
+        let bulkServer = BTBulkTlsServer(identity: identity, controlPort: 0)
+        bulkServer.sessionKeyResolver = { remoteId in
+            remoteId?.caseInsensitiveCompare("win-master-01") == .orderedSame ? masterKey : nil
+        }
+        try bulkServer.start()
+        defer { bulkServer.stop() }
+        XCTAssertGreaterThan(bulkServer.boundPort, 0)
+
+        let offer = try bulkServer.registerOffer(
+            transferId: "mac-peer-offer-1",
+            sourceNodeId: identity.pcId,
+            targetNodeId: "win-master-01",
+            bulkHost: "127.0.0.1",
+            urls: [missing, real]
+        )
+        XCTAssertEqual(offer.items.count, 1)
+
+        let pulledURL = tmp.appendingPathComponent("pulled/real.bin")
+        let pulledSha = try BTBulkTlsClient.pullItemSync(
+            host: "127.0.0.1",
+            bulkPort: bulkServer.boundPort,
+            expectedFingerprintHex: identity.fingerprintHex,
+            sessionKey: masterKey,
+            deviceId: "win-master-01",
+            deviceName: "WinMaster",
+            transferId: offer.transferId,
+            itemIndex: 0,
+            isDirectory: false,
+            destinationURL: pulledURL
+        )
+        XCTAssertEqual(pulledSha.count, 64)
+        XCTAssertEqual(try Data(contentsOf: pulledURL), Data("payload-ok".utf8))
+
+        // Wrong key for win-master-01 must fail HMAC auth
+        let badURL = tmp.appendingPathComponent("pulled/should-fail.bin")
+        XCTAssertThrowsError(try BTBulkTlsClient.pullItemSync(
+            host: "127.0.0.1",
+            bulkPort: bulkServer.boundPort,
+            expectedFingerprintHex: identity.fingerprintHex,
+            sessionKey: identity.sessionKey,
+            deviceId: "win-master-01",
+            deviceName: "WinMaster",
+            transferId: offer.transferId,
+            itemIndex: 0,
+            isDirectory: false,
+            destinationURL: badURL
+        ))
+    }
 }

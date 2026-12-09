@@ -56,9 +56,39 @@ public sealed partial class WindowsFileDragBackend : IDisposable
     private const uint LWA_ALPHA = 0x00000002;
     private const uint WM_QUIT = 0x0012;
     private const uint WM_APP_REBUILD_EDGES = 0x8042;
+    private const uint WM_APP_ASYNC_DONE = 0x8043;
     private const int EdgeThicknessPx = 2;
 
+    private static readonly Guid IID_IDropTarget = new("00000122-0000-0000-C000-000000000046");
+    private static readonly Guid IID_IDropSource = new("00000121-0000-0000-C000-000000000046");
+    private static readonly Guid IID_IDataObject = new("0000010E-0000-0000-C000-000000000046");
+    private static readonly Guid IID_IEnumFORMATETC = new("00000103-0000-0000-C000-000000000046");
+    private static readonly Guid IID_IDataObjectAsyncCapability = new("3D8B0590-F691-11D2-8EA9-006097DF5BD4");
+    private static readonly Guid IID_ISequentialStream = new("0C733A30-2A1C-11CE-ADE5-00AA0044773D");
+    private static readonly Guid IID_IStream = new("0000000C-0000-0000-C000-000000000046");
+
     private static readonly StrategyBasedComWrappers Com = new();
+
+    /// <summary>
+    /// Returns a properly QueryInterface'd COM interface pointer (NOT raw IUnknown*) for Win32 OLE APIs.
+    /// Caller owns the returned COM reference and must call Marshal.Release when done.
+    /// </summary>
+    internal static nint GetComInterfacePointer(object managed, Guid iid)
+    {
+        nint unk = Com.GetOrCreateComInterfaceForObject(managed, CreateComInterfaceFlags.None);
+        try
+        {
+            Guid localIid = iid;
+            int hr = Marshal.QueryInterface(unk, ref localIid, out nint specific);
+            if (hr < 0 || specific == nint.Zero)
+                Marshal.ThrowExceptionForHR(hr < 0 ? hr : E_NOINTERFACE);
+            return specific;
+        }
+        finally
+        {
+            Marshal.Release(unk);
+        }
+    }
 
     private readonly string className = "BackThreadEdgeDrop_" + Environment.ProcessId + "_" + Guid.NewGuid().ToString("N")[..6];
     private readonly Lock edgeGate = new();
@@ -129,22 +159,59 @@ public sealed partial class WindowsFileDragBackend : IDisposable
 
         var dragThread = new Thread(() =>
         {
+            uint dragTid = GetCurrentThreadId();
             int hrInit = OleInitialize(nint.Zero);
             if (hrInit < 0)
             {
                 Log?.Invoke($"OleInitialize failed for virtual drag session (0x{hrInit:X8})");
                 return;
             }
+            int asyncHr = S_OK;
+            uint asyncEffects = DROPEFFECT_NONE;
+            using var cancelReg = ct.Register(() => PostThreadMessageW(dragTid, WM_QUIT, 0, 0));
             try
             {
-                var dataObject = new VirtualFileDataObject(offer, openItemStreamAsync, materializeDirectoryAsync, ct);
+                var dataObject = new VirtualFileDataObject(
+                    offer,
+                    openItemStreamAsync,
+                    materializeDirectoryAsync,
+                    ct,
+                    onAsyncEnded: (resultHr, effects) =>
+                    {
+                        asyncHr = resultHr;
+                        asyncEffects = effects;
+                        PostThreadMessageW(dragTid, WM_APP_ASYNC_DONE, 0, 0);
+                    });
                 var dropSource = new VirtualDropSource(ct);
-                nint dataPtr = Com.GetOrCreateComInterfaceForObject(dataObject, CreateComInterfaceFlags.None);
-                nint sourcePtr = Com.GetOrCreateComInterfaceForObject(dropSource, CreateComInterfaceFlags.None);
+                nint dataPtr = GetComInterfacePointer(dataObject, IID_IDataObject);
+                nint sourcePtr = GetComInterfacePointer(dropSource, IID_IDropSource);
                 try
                 {
+                    // Ensure MK_LBUTTON is pressed when starting a cross-OS drag so DoDragDrop tracks
+                    // the remote mouse movement instead of immediately exiting on millisecond 0.
+                    if (!WindowsKvmBackend.IsLeftMouseButtonDown())
+                        WindowsKvmBackend.InjectTaggedLeftMouseDown();
+
                     int hr = DoDragDrop(dataPtr, sourcePtr, DROPEFFECT_COPY, out uint effect);
-                    onCompleted?.Invoke(hr == DRAGDROP_S_DROP && (effect & DROPEFFECT_COPY) != 0 ? "dropped" : "cancelled");
+
+                    if (dataObject.IsInAsyncOperation)
+                    {
+                        // Keep the STA message pump alive while Explorer's background copy thread calls
+                        // into our marshalled IDataObject / IStream COM proxies until EndOperation fires!
+                        using var safetyTimer = new Timer(_ => PostThreadMessageW(dragTid, WM_QUIT, 0, 0), null, TimeSpan.FromMinutes(10), Timeout.InfiniteTimeSpan);
+                        while (dataObject.IsInAsyncOperation && !ct.IsCancellationRequested && GetMessageW(out var msg, nint.Zero, 0, 0) > 0)
+                        {
+                            if (msg.message == WM_APP_ASYNC_DONE)
+                                break;
+                            TranslateMessage(in msg);
+                            DispatchMessageW(in msg);
+                        }
+                        onCompleted?.Invoke(asyncHr >= 0 && (asyncEffects & DROPEFFECT_COPY) != 0 ? "dropped" : "cancelled");
+                    }
+                    else
+                    {
+                        onCompleted?.Invoke(hr == DRAGDROP_S_DROP && (effect & DROPEFFECT_COPY) != 0 ? "dropped" : "cancelled");
+                    }
                 }
                 finally
                 {
@@ -263,7 +330,7 @@ public sealed partial class WindowsFileDragBackend : IDisposable
             SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA);
 
             var target = new EdgeDropTarget(edge, (e, paths, px, py) => EdgeFilesDragged?.Invoke(e, paths, px, py));
-            nint targetPtr = Com.GetOrCreateComInterfaceForObject(target, CreateComInterfaceFlags.None);
+            nint targetPtr = GetComInterfacePointer(target, IID_IDropTarget);
             try
             {
                 int hr = RegisterDragDrop(hwnd, targetPtr);
@@ -354,11 +421,16 @@ public sealed partial class WindowsFileDragBackend : IDisposable
         [PreserveSig] int EndOperation(int hResult, nint pbcReserved, uint dwEffects);
     }
 
-    [GeneratedComInterface, Guid("0000000C-0000-0000-C000-000000000046")]
-    internal partial interface IOleStream
+    [GeneratedComInterface, Guid("0C733A30-2A1C-11CE-ADE5-00AA0044773D")]
+    internal partial interface IOleSequentialStream
     {
         [PreserveSig] unsafe int Read(byte* pv, uint cb, uint* pcbRead);
         [PreserveSig] unsafe int Write(byte* pv, uint cb, uint* pcbWritten);
+    }
+
+    [GeneratedComInterface, Guid("0000000C-0000-0000-C000-000000000046")]
+    internal partial interface IOleStream : IOleSequentialStream
+    {
         [PreserveSig] unsafe int Seek(long dlibMove, uint dwOrigin, ulong* plibNewPosition);
         [PreserveSig] int SetSize(ulong libNewSize);
         [PreserveSig] unsafe int CopyTo(nint pstm, ulong cb, ulong* pcbRead, ulong* pcbWritten);
@@ -492,28 +564,38 @@ public sealed partial class WindowsFileDragBackend : IDisposable
         private readonly Func<int, CancellationToken, Task<Stream>> openStreamAsync;
         private readonly Func<int, CancellationToken, Task<string>>? materializeDirectoryAsync;
         private readonly CancellationToken ct;
+        private readonly Action<int, uint>? onAsyncEnded;
         private readonly bool hasDirectories;
-        private int asyncMode = 1; // VARIANT_TRUE (-1 or non-zero)
+        private int asyncMode = 1; // Win32 BOOL TRUE
         private int inAsyncOp;
+
+        internal bool IsInAsyncOperation => Volatile.Read(ref inAsyncOp) != 0;
 
         public VirtualFileDataObject(
             BulkDragOfferManifest offer,
             Func<int, CancellationToken, Task<Stream>> openStreamAsync,
             Func<int, CancellationToken, Task<string>>? materializeDirectoryAsync,
-            CancellationToken ct)
+            CancellationToken ct,
+            Action<int, uint>? onAsyncEnded = null)
         {
             this.offer = offer;
             this.openStreamAsync = openStreamAsync;
             this.materializeDirectoryAsync = materializeDirectoryAsync;
             this.ct = ct;
+            this.onAsyncEnded = onAsyncEnded;
             this.hasDirectories = offer.Items.Any(i => i.IsDirectory);
         }
 
-        public int SetAsyncMode(int fDoOpAsync) { asyncMode = fDoOpAsync != 0 ? -1 : 0; return S_OK; }
-        public int GetAsyncMode(out int pfIsOpAsync) { pfIsOpAsync = asyncMode != 0 ? -1 : 0; return S_OK; }
-        public int StartOperation(nint pbcReserved) { Interlocked.Exchange(ref inAsyncOp, -1); return S_OK; }
+        public int SetAsyncMode(int fDoOpAsync) { asyncMode = fDoOpAsync != 0 ? 1 : 0; return S_OK; }
+        public int GetAsyncMode(out int pfIsOpAsync) { pfIsOpAsync = asyncMode != 0 ? 1 : 0; return S_OK; }
+        public int StartOperation(nint pbcReserved) { Interlocked.Exchange(ref inAsyncOp, 1); return S_OK; }
         public int InOperation(out int pfInAsyncOp) { pfInAsyncOp = Volatile.Read(ref inAsyncOp); return S_OK; }
-        public int EndOperation(int hResult, nint pbcReserved, uint dwEffects) { Interlocked.Exchange(ref inAsyncOp, 0); return S_OK; }
+        public int EndOperation(int hResult, nint pbcReserved, uint dwEffects)
+        {
+            Interlocked.Exchange(ref inAsyncOp, 0);
+            onAsyncEnded?.Invoke(hResult, dwEffects);
+            return S_OK;
+        }
 
         public int QueryGetData(in FORMATETC pformatetc)
         {
@@ -524,7 +606,7 @@ public sealed partial class WindowsFileDragBackend : IDisposable
             if (!hasDirectories && pformatetc.cfFormat == cfDescriptorW && (pformatetc.tymed & TYMED_HGLOBAL) != 0)
                 return S_OK;
             if (!hasDirectories && pformatetc.cfFormat == cfFileContents && (pformatetc.tymed & TYMED_ISTREAM) != 0 &&
-                pformatetc.lindex >= 0 && pformatetc.lindex < offer.Items.Length)
+                (pformatetc.lindex == -1 || (pformatetc.lindex >= 0 && pformatetc.lindex < offer.Items.Length)))
                 return S_OK;
             return DV_E_FORMATETC;
         }
@@ -583,7 +665,7 @@ public sealed partial class WindowsFileDragBackend : IDisposable
                             dwFileAttributes = item.IsDirectory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL,
                             nFileSizeHigh = (uint)((ulong)Math.Max(0, item.Size) >> 32),
                             nFileSizeLow = (uint)((ulong)Math.Max(0, item.Size) & 0xFFFFFFFFu),
-                            ftLastWriteTime = (ulong)DateTimeOffset.FromUnixTimeMilliseconds(item.ModifiedUnixMs).ToFileTime()
+                            ftLastWriteTime = ToWin32FileTime(item.ModifiedUnixMs)
                         };
                         string name = item.Name.Length > 259 ? item.Name[..259] : item.Name;
                         for (int c = 0; c < name.Length; c++)
@@ -607,7 +689,7 @@ public sealed partial class WindowsFileDragBackend : IDisposable
                 if (idx < 0 || idx >= offer.Items.Length) return DV_E_LINDEX;
                 var item = offer.Items[idx];
                 var managed = new DeferredBulkOleStream(item.Name, item.Size, () => openStreamAsync(idx, ct));
-                nint streamPtr = Com.GetOrCreateComInterfaceForObject(managed, CreateComInterfaceFlags.None);
+                nint streamPtr = GetComInterfacePointer(managed, IID_IStream);
                 pmedium = new STGMEDIUM { tymed = TYMED_ISTREAM, unionmember = streamPtr, pUnkForRelease = nint.Zero };
                 return S_OK;
             }
@@ -639,7 +721,7 @@ public sealed partial class WindowsFileDragBackend : IDisposable
                     new() { cfFormat = cfFileContents, dwAspect = DVASPECT_CONTENT, lindex = -1, tymed = TYMED_ISTREAM }
                 };
             var enumerator = new StaticFormatEtcEnumerator(formats, 0);
-            ppenumFormatEtc = Com.GetOrCreateComInterfaceForObject(enumerator, CreateComInterfaceFlags.None);
+            ppenumFormatEtc = GetComInterfacePointer(enumerator, IID_IEnumFORMATETC);
             return S_OK;
         }
 
@@ -653,6 +735,8 @@ public sealed partial class WindowsFileDragBackend : IDisposable
     {
         public unsafe int Next(uint celt, FORMATETC* rgelt, uint* pceltFetched)
         {
+            if (rgelt == null || (celt > 1 && pceltFetched == null))
+                return E_INVALIDARG;
             uint fetched = 0;
             while (fetched < celt && index < items.Length)
                 rgelt[fetched++] = items[index++];
@@ -671,7 +755,7 @@ public sealed partial class WindowsFileDragBackend : IDisposable
         public int Clone(out nint ppenum)
         {
             var copy = new StaticFormatEtcEnumerator(items, index);
-            ppenum = Com.GetOrCreateComInterfaceForObject(copy, CreateComInterfaceFlags.None);
+            ppenum = GetComInterfacePointer(copy, IID_IEnumFORMATETC);
             return S_OK;
         }
     }
@@ -681,6 +765,11 @@ public sealed partial class WindowsFileDragBackend : IDisposable
     {
         private readonly Lock gate = new();
         private Stream? inner;
+
+        ~DeferredBulkOleStream()
+        {
+            try { inner?.Dispose(); } catch { }
+        }
 
         private Stream EnsureOpen()
         {
@@ -742,7 +831,48 @@ public sealed partial class WindowsFileDragBackend : IDisposable
         }
 
         public int SetSize(ulong libNewSize) => STG_E_INVALIDFUNCTION;
-        public unsafe int CopyTo(nint pstm, ulong cb, ulong* pcbRead, ulong* pcbWritten) => E_NOTIMPL;
+
+        public unsafe int CopyTo(nint pstm, ulong cb, ulong* pcbRead, ulong* pcbWritten)
+        {
+            if (pstm == nint.Zero) return E_INVALIDARG;
+            try
+            {
+                if (Com.GetOrCreateObjectForComInstance(pstm, CreateObjectFlags.None) is not IOleSequentialStream dst)
+                    return E_NOINTERFACE;
+                var stream = EnsureOpen();
+                byte[] buf = new byte[64 * 1024];
+                ulong totalRead = 0;
+                ulong totalWritten = 0;
+                ulong remaining = cb;
+                while (remaining > 0)
+                {
+                    int toRead = (int)Math.Min((ulong)buf.Length, remaining);
+                    int n = stream.Read(buf, 0, toRead);
+                    if (n <= 0) break;
+                    totalRead += (ulong)n;
+                    remaining -= (ulong)n;
+                    fixed (byte* ptr = buf)
+                    {
+                        uint written = 0;
+                        int hr = dst.Write(ptr, (uint)n, &written);
+                        totalWritten += written;
+                        if (hr < 0)
+                        {
+                            if (pcbRead != null) *pcbRead = totalRead;
+                            if (pcbWritten != null) *pcbWritten = totalWritten;
+                            return hr;
+                        }
+                    }
+                }
+                if (pcbRead != null) *pcbRead = totalRead;
+                if (pcbWritten != null) *pcbWritten = totalWritten;
+                return S_OK;
+            }
+            catch
+            {
+                return unchecked((int)0x80004005); // E_FAIL
+            }
+        }
         public int Commit(uint grfCommitFlags) => S_OK;
         public int Revert() => E_NOTIMPL;
         public int LockRegion(ulong libOffset, ulong cb, uint dwLockType) => STG_E_INVALIDFUNCTION;
@@ -762,7 +892,210 @@ public sealed partial class WindowsFileDragBackend : IDisposable
         public int Clone(out nint ppstm) { ppstm = nint.Zero; return E_NOTIMPL; }
     }
 
+    private static WIN32_FILETIME ToWin32FileTime(long unixMs)
+    {
+        long clamped = Math.Clamp(unixMs, -11_644_473_600_000L, 253_402_300_799_000L);
+        ulong ft = (ulong)DateTimeOffset.FromUnixTimeMilliseconds(clamped).ToFileTime();
+        return new WIN32_FILETIME
+        {
+            dwLowDateTime = (uint)(ft & 0xFFFFFFFFu),
+            dwHighDateTime = (uint)(ft >> 32)
+        };
+    }
+
+    /// <summary>
+    /// Runs an in-process Win32 COM ABI &amp; OLE registration self-check (used by BackThread.Tests on Windows)
+    /// verifying exact x64 struct layouts, QueryInterface pointers, IDataObject / IEnumFORMATETC / IStream /
+    /// ISequentialStream / IDataObjectAsyncCapability, and RegisterDragDrop on a real Win32 STA HWND.
+    /// </summary>
+    internal static unsafe void VerifyComInteropSelfCheck(byte[] sampleBytes)
+    {
+        if (sizeof(FORMATETC) != 32) throw new InvalidOperationException($"FORMATETC size {sizeof(FORMATETC)} != 32");
+        if (sizeof(STGMEDIUM) != 24) throw new InvalidOperationException($"STGMEDIUM size {sizeof(STGMEDIUM)} != 24");
+        if (sizeof(STATSTG) != 80) throw new InvalidOperationException($"STATSTG size {sizeof(STATSTG)} != 80");
+        if (sizeof(FILEDESCRIPTORW) != 592) throw new InvalidOperationException($"FILEDESCRIPTORW size {sizeof(FILEDESCRIPTORW)} != 592");
+
+        Exception? staError = null;
+        var t = new Thread(() =>
+        {
+            int hrInit = OleInitialize(nint.Zero);
+            if (hrInit < 0)
+            {
+                staError = new InvalidOperationException($"OleInitialize failed: 0x{hrInit:X8}");
+                return;
+            }
+            try
+            {
+                // 1. Verify VirtualFileDataObject COM QI, QueryGetData(lindex=-1), EnumFormatEtc, FILEDESCRIPTORW, IStream & IAsyncOperation
+                var offer = new BulkDragOfferManifest(
+                    "selfcheck1", "src", "dst", "127.0.0.1", 23454, new string('a', 64), "speculative", sampleBytes.Length,
+                    [new BulkDragItemManifest(0, "việt-test.bin", false, sampleBytes.Length, 0)]);
+
+                bool asyncEndedFired = false;
+                var dataObj = new VirtualFileDataObject(
+                    offer,
+                    (_, _) => Task.FromResult<Stream>(new MemoryStream(sampleBytes, writable: false)),
+                    null,
+                    CancellationToken.None,
+                    onAsyncEnded: (_, _) => asyncEndedFired = true);
+
+                nint dataPtr = GetComInterfacePointer(dataObj, IID_IDataObject);
+                try
+                {
+                    // Verify IDataObjectAsyncCapability QI & lifecycle
+                    Guid asyncIid = IID_IDataObjectAsyncCapability;
+                    int hrAsyncQi = Marshal.QueryInterface(dataPtr, ref asyncIid, out nint asyncPtr);
+                    if (hrAsyncQi < 0 || asyncPtr == nint.Zero)
+                        throw new InvalidOperationException($"QI(IDataObjectAsyncCapability) failed: 0x{hrAsyncQi:X8}");
+                    try
+                    {
+                        var asyncCap = (IDataObjectAsyncCapability)Com.GetOrCreateObjectForComInstance(asyncPtr, CreateObjectFlags.None);
+                        if (asyncCap.GetAsyncMode(out int isAsync) != S_OK || isAsync != 1)
+                            throw new InvalidOperationException("GetAsyncMode did not return TRUE (1).");
+                        if (asyncCap.StartOperation(nint.Zero) != S_OK || asyncCap.InOperation(out int inOp) != S_OK || inOp != 1)
+                            throw new InvalidOperationException("StartOperation/InOperation failed.");
+                        if (asyncCap.EndOperation(S_OK, nint.Zero, DROPEFFECT_COPY) != S_OK || !asyncEndedFired)
+                            throw new InvalidOperationException("EndOperation did not fire completion callback.");
+                        if (asyncCap.InOperation(out int afterOp) != S_OK || afterOp != 0)
+                            throw new InvalidOperationException("InOperation remained non-zero after EndOperation.");
+                    }
+                    finally { Marshal.Release(asyncPtr); }
+
+                    var comData = (IOleDataObject)Com.GetOrCreateObjectForComInstance(dataPtr, CreateObjectFlags.None);
+                    ushort cfDesc = (ushort)RegisterClipboardFormatW("FileGroupDescriptorW");
+                    ushort cfContents = (ushort)RegisterClipboardFormatW("FileContents");
+
+                    // QueryGetData(CFSTR_FILECONTENTS, lindex=-1) MUST succeed for Explorer capability probing
+                    var probeContents = new FORMATETC { cfFormat = cfContents, dwAspect = DVASPECT_CONTENT, lindex = -1, tymed = TYMED_ISTREAM };
+                    if (comData.QueryGetData(in probeContents) != S_OK)
+                        throw new InvalidOperationException("QueryGetData(CFSTR_FILECONTENTS, lindex=-1) failed.");
+
+                    // EnumFormatEtc returns a real IEnumFORMATETC* pointer
+                    if (comData.EnumFormatEtc(DATADIR_GET, out nint enumPtr) != S_OK || enumPtr == nint.Zero)
+                        throw new InvalidOperationException("EnumFormatEtc failed.");
+                    try
+                    {
+                        var enumerator = (IOleEnumFormatEtc)Com.GetOrCreateObjectForComInstance(enumPtr, CreateObjectFlags.None);
+                        FORMATETC* fetched = stackalloc FORMATETC[2];
+                        uint count = 0;
+                        if (enumerator.Next(2, fetched, &count) != S_OK || count != 2)
+                            throw new InvalidOperationException($"IEnumFORMATETC.Next returned count={count}");
+                        if (enumerator.Reset() != S_OK || enumerator.Clone(out nint clonePtr) != S_OK || clonePtr == nint.Zero)
+                            throw new InvalidOperationException("IEnumFORMATETC.Reset/Clone failed.");
+                        Marshal.Release(clonePtr);
+                    }
+                    finally { Marshal.Release(enumPtr); }
+
+                    // GetData(CFSTR_FILEDESCRIPTORW)
+                    var descFmt = new FORMATETC { cfFormat = cfDesc, dwAspect = DVASPECT_CONTENT, lindex = -1, tymed = TYMED_HGLOBAL };
+                    if (comData.GetData(in descFmt, out var descMed) != S_OK || descMed.unionmember == nint.Zero)
+                        throw new InvalidOperationException("GetData(CFSTR_FILEDESCRIPTORW) failed.");
+                    try
+                    {
+                        byte* p = (byte*)GlobalLock(descMed.unionmember);
+                        try
+                        {
+                            uint cItems = *(uint*)p;
+                            if (cItems != 1) throw new InvalidOperationException($"Expected cItems=1, got {cItems}");
+                            var fd = *(FILEDESCRIPTORW*)(p + 4);
+                            string gotName = new string(fd.cFileName);
+                            if (gotName != "việt-test.bin") throw new InvalidOperationException($"Unexpected descriptor filename '{gotName}'");
+                            if (fd.nFileSizeLow != (uint)sampleBytes.Length) throw new InvalidOperationException("Unexpected descriptor size.");
+                        }
+                        finally { GlobalUnlock(descMed.unionmember); }
+                    }
+                    finally { ReleaseStgMedium(ref descMed); }
+
+                    // GetData(CFSTR_FILECONTENTS, lindex=0) returns real IStream* supporting BOTH IStream & ISequentialStream
+                    var contentFmt = new FORMATETC { cfFormat = cfContents, dwAspect = DVASPECT_CONTENT, lindex = 0, tymed = TYMED_ISTREAM };
+                    if (comData.GetData(in contentFmt, out var contentMed) != S_OK || contentMed.unionmember == nint.Zero)
+                        throw new InvalidOperationException("GetData(CFSTR_FILECONTENTS) failed.");
+                    try
+                    {
+                        Guid seqIid = IID_ISequentialStream;
+                        int hrSeq = Marshal.QueryInterface(contentMed.unionmember, ref seqIid, out nint seqPtr);
+                        if (hrSeq < 0 || seqPtr == nint.Zero)
+                            throw new InvalidOperationException($"QI(ISequentialStream) failed: 0x{hrSeq:X8}");
+                        Marshal.Release(seqPtr);
+
+                        var stm = (IOleStream)Com.GetOrCreateObjectForComInstance(contentMed.unionmember, CreateObjectFlags.None);
+                        STATSTG st = default;
+                        if (stm.Stat(&st, 1) != S_OK || st.cbSize != (ulong)sampleBytes.Length)
+                            throw new InvalidOperationException("IStream.Stat size mismatch.");
+                        byte[] readBuf = new byte[sampleBytes.Length];
+                        uint nRead = 0;
+                        fixed (byte* rptr = readBuf)
+                        {
+                            if (stm.Read(rptr, (uint)readBuf.Length, &nRead) != S_OK || nRead != (uint)sampleBytes.Length)
+                                throw new InvalidOperationException($"IStream.Read failed (nRead={nRead}).");
+                        }
+                        if (!readBuf.SequenceEqual(sampleBytes))
+                            throw new InvalidOperationException("IStream.Read bytes mismatch.");
+                    }
+                    finally { ReleaseStgMedium(ref contentMed); }
+                }
+                finally { Marshal.Release(dataPtr); }
+
+                // 2. Verify RegisterDragDrop + RevokeDragDrop on a real Win32 HWND with QI'd IDropTarget*
+                string cls = "BackThreadSelfCheck_" + Guid.NewGuid().ToString("N")[..8];
+                nint hInst = GetModuleHandleW(null);
+                delegate* unmanaged[Stdcall]<nint, uint, nint, nint, nint> wndProc = &EdgeWndProc;
+                var wc = new WNDCLASSEXW { cbSize = (uint)sizeof(WNDCLASSEXW), lpfnWndProc = (nint)wndProc, hInstance = hInst };
+                fixed (char* cp = cls)
+                {
+                    wc.lpszClassName = (nint)cp;
+                    if (RegisterClassExW(in wc) == 0)
+                        throw new InvalidOperationException("RegisterClassExW failed in self-check.");
+                }
+                try
+                {
+                    nint hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls, "SelfCheck", WS_POPUP,
+                        0, 0, 2, 2, nint.Zero, nint.Zero, hInst, nint.Zero);
+                    if (hwnd == nint.Zero)
+                        throw new InvalidOperationException("CreateWindowExW failed in self-check.");
+                    try
+                    {
+                        var dropTarget = new EdgeDropTarget(ScreenEdge.Right, (_, _, _, _) => { });
+                        nint targetPtr = GetComInterfacePointer(dropTarget, IID_IDropTarget);
+                        try
+                        {
+                            int hrReg = RegisterDragDrop(hwnd, targetPtr);
+                            if (hrReg < 0)
+                                throw new InvalidOperationException($"RegisterDragDrop failed: 0x{hrReg:X8}");
+                            int hrRev = RevokeDragDrop(hwnd);
+                            if (hrRev < 0)
+                                throw new InvalidOperationException($"RevokeDragDrop failed: 0x{hrRev:X8}");
+                        }
+                        finally { Marshal.Release(targetPtr); }
+                    }
+                    finally { DestroyWindow(hwnd); }
+                }
+                finally { UnregisterClassW(cls, hInst); }
+            }
+            catch (Exception ex)
+            {
+                staError = ex;
+            }
+            finally
+            {
+                OleUninitialize();
+            }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join();
+        if (staError is not null)
+            throw new InvalidOperationException("Win32 COM self-check failed: " + staError.Message, staError);
+    }
+
     // ==================== Win32 / OLE Structs & LibraryImports ====================
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct WIN32_FILETIME
+    {
+        public uint dwLowDateTime;
+        public uint dwHighDateTime;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct FORMATETC
@@ -788,9 +1121,9 @@ public sealed partial class WindowsFileDragBackend : IDisposable
         public nint pwcsName;
         public uint type;
         public ulong cbSize;
-        public ulong mtime;
-        public ulong ctime;
-        public ulong atime;
+        public WIN32_FILETIME mtime;
+        public WIN32_FILETIME ctime;
+        public WIN32_FILETIME atime;
         public uint grfMode;
         public uint grfLocksSupported;
         public Guid clsid;
@@ -808,9 +1141,9 @@ public sealed partial class WindowsFileDragBackend : IDisposable
         public int pointl_x;
         public int pointl_y;
         public uint dwFileAttributes;
-        public ulong ftCreationTime;
-        public ulong ftLastAccessTime;
-        public ulong ftLastWriteTime;
+        public WIN32_FILETIME ftCreationTime;
+        public WIN32_FILETIME ftLastAccessTime;
+        public WIN32_FILETIME ftLastWriteTime;
         public uint nFileSizeHigh;
         public uint nFileSizeLow;
         public fixed char cFileName[260];

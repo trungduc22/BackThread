@@ -338,8 +338,11 @@ public sealed class LanTlsServer : IAsyncDisposable
             throw new InvalidDataException("Invalid Master clientNonce");
 
         string expected = Authentication.Proof(sessionKey, "host", serverNonce, clientNonce);
+        byte[] proofBytes;
+        try { proofBytes = Convert.FromHexString(proof); }
+        catch (FormatException) { throw new UnauthorizedAccessException("Master HMAC proof verification failed"); }
         if (!System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
-                Convert.FromHexString(proof), Convert.FromHexString(expected)))
+                proofBytes, Convert.FromHexString(expected)))
             throw new UnauthorizedAccessException("Master HMAC proof verification failed");
 
         await Wire.WriteAsync(stream, new(LogicalChannel.Control, 0, 0, Message.Create("auth.ok", WireJson.Object(

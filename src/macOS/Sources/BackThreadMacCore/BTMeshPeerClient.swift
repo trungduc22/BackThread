@@ -174,6 +174,9 @@ public final class BTMeshPeerClient: @unchecked Sendable {
     private var activeMaster: BTMeshMasterProfile?
     private var sequences = [UInt16: UInt32]()
     private var stopped = true
+    private var connectionAttemptGeneration: UInt64 = 0
+    private var hostAttemptIndex = 0
+    private var reconnectWorkItem: DispatchWorkItem?
 
     public init(deviceId: String, deviceName: String, fingerprintHex: String) {
         self.localDeviceId = deviceId
@@ -187,17 +190,40 @@ public final class BTMeshPeerClient: @unchecked Sendable {
         activeMaster = master
         stopped = false
         sequences.removeAll()
+        connectionAttemptGeneration &+= 1
+        let gen = connectionAttemptGeneration
+        hostAttemptIndex = 0
         lock.unlock()
 
-        guard let firstHost = master.hosts.first,
-              let nwPort = NWEndpoint.Port(rawValue: master.port) else {
+        attemptNextHost(master: master, generation: gen)
+    }
+
+    private func attemptNextHost(master: BTMeshMasterProfile, generation: UInt64) {
+        lock.lock()
+        guard !stopped, connectionAttemptGeneration == generation else {
+            lock.unlock()
+            return
+        }
+        let hosts = master.hosts.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !hosts.isEmpty, let nwPort = NWEndpoint.Port(rawValue: master.port) else {
+            lock.unlock()
             delegate?.peerClientDidLog("No reachable host for Master \(master.pcName)")
             return
         }
+        let idx = hostAttemptIndex % hosts.count
+        hostAttemptIndex &+= 1
+        let host = hosts[idx]
+        sequences.removeAll()
+        lock.unlock()
 
         let params = BTPinnedTlsFactory.makePinnedTlsParameters(expectedFingerprintHex: master.fingerprintHex, queue: queue)
-        let c = NWConnection(host: NWEndpoint.Host(firstHost), port: nwPort, using: params)
+        let c = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
         lock.lock()
+        guard !stopped, connectionAttemptGeneration == generation else {
+            lock.unlock()
+            c.cancel()
+            return
+        }
         conn = c
         lock.unlock()
 
@@ -205,11 +231,11 @@ public final class BTMeshPeerClient: @unchecked Sendable {
             guard let self else { return }
             switch state {
             case .ready:
-                self.beginMutualAuth(conn: c, master: master, host: firstHost)
+                self.beginMutualAuth(conn: c, master: master, host: host, generation: generation)
             case .failed(let err):
-                self.handleClose(masterId: master.pcId, reason: err.localizedDescription)
+                self.handleConnectionDropped(conn: c, master: master, generation: generation, reason: err.localizedDescription)
             case .cancelled:
-                self.handleClose(masterId: master.pcId, reason: "Disconnected")
+                self.handleConnectionDropped(conn: c, master: master, generation: generation, reason: "Disconnected")
             default:
                 break
             }
@@ -220,11 +246,15 @@ public final class BTMeshPeerClient: @unchecked Sendable {
     public func disconnect() {
         lock.lock()
         stopped = true
+        connectionAttemptGeneration &+= 1
+        let work = reconnectWorkItem
+        reconnectWorkItem = nil
         let c = conn
         conn = nil
         let m = activeMaster
         activeMaster = nil
         lock.unlock()
+        work?.cancel()
         c?.cancel()
         if let m {
             delegate?.peerClientDidDisconnectMaster(masterPcId: m.pcId, reason: "Stopped")
@@ -241,6 +271,7 @@ public final class BTMeshPeerClient: @unchecked Sendable {
     }
 
     /// Claims a one-time pairing URI from a Windows or macOS BackThread Master over pinned TLS.
+    /// Tries all candidate hosts in the URI sequentially with a per-host timeout.
     public static func claimPairing(
         uriString: String,
         deviceId: String,
@@ -251,24 +282,68 @@ public final class BTMeshPeerClient: @unchecked Sendable {
             completion(.failure(NSError(domain: "BackThread.Pair", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid backthread://pair# URI"])))
             return
         }
-        guard let host = parsed.hosts.first, let nwPort = NWEndpoint.Port(rawValue: parsed.port) else {
+        guard !parsed.hosts.isEmpty, let nwPort = NWEndpoint.Port(rawValue: parsed.port) else {
             completion(.failure(NSError(domain: "BackThread.Pair", code: 2, userInfo: [NSLocalizedDescriptionKey: "No host in pairing URI"])))
             return
         }
 
         let q = DispatchQueue(label: "app.backthread.mac.pairclaim", qos: .userInitiated)
-        let params = BTPinnedTlsFactory.makePinnedTlsParameters(expectedFingerprintHex: parsed.fingerprintHex, queue: q)
+        attemptClaimHost(parsed: parsed, nwPort: nwPort, hostIndex: 0, deviceId: deviceId, deviceName: deviceName, queue: q, lastError: nil, completion: completion)
+    }
+
+    private static func attemptClaimHost(
+        parsed: BTParsedPairingURI,
+        nwPort: NWEndpoint.Port,
+        hostIndex: Int,
+        deviceId: String,
+        deviceName: String,
+        queue: DispatchQueue,
+        lastError: Error?,
+        completion: @escaping @Sendable (Result<BTMeshMasterProfile, Error>) -> Void
+    ) {
+        guard hostIndex < parsed.hosts.count else {
+            let err = lastError ?? NSError(domain: "BackThread.Pair", code: 5, userInfo: [NSLocalizedDescriptionKey: "No reachable host for Master pairing"])
+            completion(.failure(err))
+            return
+        }
+
+        let host = parsed.hosts[hostIndex]
+        let params = BTPinnedTlsFactory.makePinnedTlsParameters(expectedFingerprintHex: parsed.fingerprintHex, queue: queue)
         let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
-        let doneLock = NSLock()
-        var finished = false
-        let finish: (Result<BTMeshMasterProfile, Error>) -> Void = { res in
-            doneLock.lock()
-            let shouldRun = !finished
-            finished = true
-            doneLock.unlock()
-            if shouldRun {
+        final class ClaimGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var done = false
+            func tryClaim() -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                if done { return false }
+                done = true
+                return true
+            }
+        }
+        let gate = ClaimGate()
+        let timeoutWork = DispatchWorkItem {
+            if gate.tryClaim() {
                 conn.cancel()
+                let err = NSError(domain: "BackThread.Pair", code: 6, userInfo: [NSLocalizedDescriptionKey: "Pairing timeout on \(host):\(parsed.port)"])
+                attemptClaimHost(parsed: parsed, nwPort: nwPort, hostIndex: hostIndex + 1, deviceId: deviceId, deviceName: deviceName, queue: queue, lastError: err, completion: completion)
+            }
+        }
+        queue.asyncAfter(deadline: .now() + 6.0, execute: timeoutWork)
+
+        let finish: @Sendable (Result<BTMeshMasterProfile, Error>, Bool) -> Void = { res, allowRetry in
+            guard gate.tryClaim() else { return }
+            timeoutWork.cancel()
+            conn.cancel()
+            switch res {
+            case .success:
                 completion(res)
+            case .failure(let err):
+                if allowRetry && hostIndex + 1 < parsed.hosts.count {
+                    attemptClaimHost(parsed: parsed, nwPort: nwPort, hostIndex: hostIndex + 1, deviceId: deviceId, deviceName: deviceName, queue: queue, lastError: err, completion: completion)
+                } else {
+                    completion(.failure(err))
+                }
             }
         }
 
@@ -283,23 +358,23 @@ public final class BTMeshPeerClient: @unchecked Sendable {
                 ]
                 guard let payload = try? BTWireCodec.encodeMessage(type: "pair.claim", body: reqBody, id: UUID().uuidString.lowercased()),
                       let frame = try? BTWireCodec.encodeFrame(BTWireFrame(channel: .control, sequence: 1, payload: payload)) else {
-                    finish(.failure(BTWireError.invalidEnvelope))
+                    finish(.failure(BTWireError.invalidEnvelope), false)
                     return
                 }
                 conn.send(content: frame, completion: .contentProcessed { err in
-                    if let err { finish(.failure(err)); return }
+                    if let err { finish(.failure(err), true); return }
                     Self.readSingleFrame(conn) { res in
                         switch res {
                         case .failure(let e):
-                            finish(.failure(e))
+                            finish(.failure(e), true)
                         case .success(let f):
                             guard let msg = try? BTWireCodec.decodeMessage(f.payload) else {
-                                finish(.failure(BTWireError.invalidEnvelope))
+                                finish(.failure(BTWireError.invalidEnvelope), false)
                                 return
                             }
                             if msg.type != "pair.ok" {
                                 let errText = (msg.body["error"] as? String) ?? "Master rejected pairing"
-                                finish(.failure(NSError(domain: "BackThread.Pair", code: 3, userInfo: [NSLocalizedDescriptionKey: errText])))
+                                finish(.failure(NSError(domain: "BackThread.Pair", code: 3, userInfo: [NSLocalizedDescriptionKey: errText])), false)
                                 return
                             }
                             let pcId = (msg.body["pcId"] as? String) ?? String(parsed.fingerprintHex.prefix(16))
@@ -310,28 +385,28 @@ public final class BTMeshPeerClient: @unchecked Sendable {
                             var hosts = (msg.body["hosts"] as? [String]) ?? parsed.hosts
                             if !hosts.contains(host) { hosts.insert(host, at: 0) }
                             guard BTAuth.isHex(keyHex, byteCount: 32) else {
-                                finish(.failure(NSError(domain: "BackThread.Pair", code: 4, userInfo: [NSLocalizedDescriptionKey: "Invalid session key from Master"])))
+                                finish(.failure(NSError(domain: "BackThread.Pair", code: 4, userInfo: [NSLocalizedDescriptionKey: "Invalid session key from Master"])), false)
                                 return
                             }
                             finish(.success(BTMeshMasterProfile(
                                 pcId: pcId, pcName: pcName, fingerprintHex: fp,
                                 sessionKeyHex: keyHex, port: masterPort, hosts: hosts
-                            )))
+                            )), false)
                         }
                     }
                 })
             case .failed(let err):
-                finish(.failure(err))
+                finish(.failure(err), true)
             default:
                 break
             }
         }
-        conn.start(queue: q)
+        conn.start(queue: queue)
     }
 
-    private func beginMutualAuth(conn: NWConnection, master: BTMeshMasterProfile, host: String) {
+    private func beginMutualAuth(conn: NWConnection, master: BTMeshMasterProfile, host: String, generation: UInt64) {
         guard let keyData = BTAuth.dataFromHex(master.sessionKeyHex), keyData.count == 32 else {
-            handleClose(masterId: master.pcId, reason: "Invalid session key")
+            handleConnectionDropped(conn: conn, master: master, generation: generation, reason: "Invalid session key")
             return
         }
         let serverNonce = BTAuth.randomHex32Bytes()
@@ -347,7 +422,7 @@ public final class BTMeshPeerClient: @unchecked Sendable {
             guard let self else { return }
             switch res {
             case .failure(let err):
-                self.handleClose(masterId: master.pcId, reason: err.localizedDescription)
+                self.handleConnectionDropped(conn: conn, master: master, generation: generation, reason: err.localizedDescription)
             case .success(let frame):
                 guard frame.channel == .control,
                       let resp = try? BTWireCodec.decodeMessage(frame.payload),
@@ -355,31 +430,31 @@ public final class BTMeshPeerClient: @unchecked Sendable {
                       let clientNonce = resp.body["clientNonce"] as? String,
                       let proof = resp.body["proof"] as? String,
                       BTAuth.isHex(clientNonce, byteCount: 32) else {
-                    self.handleClose(masterId: master.pcId, reason: "Expected auth.response from Master")
+                    self.handleConnectionDropped(conn: conn, master: master, generation: generation, reason: "Expected auth.response from Master")
                     return
                 }
                 let expected = BTAuth.proof(key: keyData, role: "host", serverNonce: serverNonce, clientNonce: clientNonce)
                 guard BTAuth.constantTimeEqual(proof, expected) else {
-                    self.handleClose(masterId: master.pcId, reason: "Master HMAC proof mismatch")
+                    self.handleConnectionDropped(conn: conn, master: master, generation: generation, reason: "Master HMAC proof mismatch")
                     return
                 }
                 let agentProof = BTAuth.proof(key: keyData, role: "agent", serverNonce: serverNonce, clientNonce: clientNonce)
                 self.sendControl(type: "auth.ok", body: ["proof": agentProof, "protocol": 1])
                 self.delegate?.peerClientDidLog("Authenticated with Master \(master.pcName) (\(host):\(master.port))")
-                self.readLoop(conn: conn, master: master, host: host)
+                self.readLoop(conn: conn, master: master, host: host, generation: generation)
             }
         }
     }
 
-    private func readLoop(conn: NWConnection, master: BTMeshMasterProfile, host: String) {
+    private func readLoop(conn: NWConnection, master: BTMeshMasterProfile, host: String, generation: UInt64) {
         Self.readSingleFrame(conn) { [weak self] res in
             guard let self else { return }
             switch res {
             case .failure(let err):
-                self.handleClose(masterId: master.pcId, reason: err.localizedDescription)
+                self.handleConnectionDropped(conn: conn, master: master, generation: generation, reason: err.localizedDescription)
             case .success(let frame):
                 self.handleFrame(frame, master: master, host: host)
-                self.readLoop(conn: conn, master: master, host: host)
+                self.readLoop(conn: conn, master: master, host: host, generation: generation)
             }
         }
     }
@@ -457,16 +532,23 @@ public final class BTMeshPeerClient: @unchecked Sendable {
         c.send(content: bytes, completion: .contentProcessed { _ in })
     }
 
-    private func handleClose(masterId: String, reason: String) {
+    private func handleConnectionDropped(conn dropped: NWConnection, master: BTMeshMasterProfile, generation: UInt64, reason: String) {
         lock.lock()
-        let wasActive = !stopped && conn != nil
+        guard !stopped, connectionAttemptGeneration == generation, conn === dropped else {
+            lock.unlock()
+            return
+        }
         conn?.cancel()
         conn = nil
-        stopped = true
-        lock.unlock()
-        if wasActive {
-            delegate?.peerClientDidDisconnectMaster(masterPcId: masterId, reason: reason)
+        let work = DispatchWorkItem { [weak self] in
+            self?.attemptNextHost(master: master, generation: generation)
         }
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = work
+        lock.unlock()
+
+        delegate?.peerClientDidDisconnectMaster(masterPcId: master.pcId, reason: reason)
+        queue.asyncAfter(deadline: .now() + 2.5, execute: work)
     }
 
     fileprivate static func readSingleFrame(_ conn: NWConnection, completion: @escaping (Result<BTWireFrame, Error>) -> Void) {

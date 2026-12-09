@@ -2,6 +2,22 @@
 
 All notable changes to BackThread are documented in this file.
 
+## [`0.5.1`] — Stage 1 Hardening: Win32 COM/KVM, Peer→Master Bulk TLS Auth & macOS Promise Fixes
+
+- **Windows Win32 OLE COM & KVM (`WindowsFileDragBackend`, `WindowsKvmBackend`)**:
+  - Fixed COM interface pointer handoff (`GetComInterfacePointer` with explicit `Marshal.QueryInterface` for `IID_IDropTarget`, `IID_IDataObject`, `IID_IDropSource`, `IID_IStream`, `IID_ISequentialStream`, and `IID_IEnumFORMATETC` instead of raw `IUnknown*`).
+  - Fixed `IAsyncOperation` (`IDataObjectAsyncCapability`) STA lifetime so the drag thread keeps pumping Win32 messages until `EndOperation` completes (preventing `RPC_E_DISCONNECTED`), allowed `QueryGetData(CFSTR_FILECONTENTS, lindex=-1)`, clamped `FILETIME`, implemented `IStream::CopyTo`, and preserved left-mouse-button state across screen edges.
+  - Fixed `WindowsKvmBackend.EnterRemoteCapture` `ClipCursor` box (generous centered box instead of 1×1 rect that zeroed `MSLLHOOKSTRUCT.pt` relative deltas), cleanly cancelled local Explorer drag on cross-edge handoff, and fixed `SendInput` virtual-key handling for Win/Apps/PrintScreen/Pause keys.
+- **Peer ↔ Master Bulk TLS & Mesh Coordination (`BulkTlsTransport`, `BTBulkTlsTransport`, `MeshCoordinator`, `BackThreadMacApp`)**:
+  - Fixed Peer → Master Bulk TLS mutual HMAC-SHA256 authentication on both Windows and macOS via per-device `SessionKeyResolver` so Peer Bulk servers authenticate pulls from their paired Master using the Master's paired session key.
+  - Fixed `RegisterOffer` path/item index alignment when missing paths are skipped, eliminated redundant full-file re-hash on Windows `ReadFileAsync`, added graceful TLS finalization + I/O timeouts on macOS `BTBulkTlsServer`/`BTBulkTlsClient`, and added proven-route host fallback (`remoteAddress` + `bulkHost`).
+  - Fixed duplicate ghost local node in `MeshCoordinator` when transitioning to TLS `pcId`, fixed infinite `filedrag.cancel` echo loop, prevented connecting Peers from clobbering Master's 2D screen layout, and always loaded local TLS cert for Windows Peer Bulk server.
+- **macOS KVM, Peer Client & `NSFilePromiseProvider` (`BTMacKvmBackend`, `BTMacFileDragBackend`, `BTMeshPeerClient`, `BTTlsHostServer`, `BackThreadMacApp`)**:
+  - Fixed premature deallocation of weak `NSFilePromiseProvider.delegate` and premature speculative staging cache cleanup before `writePromiseTo` runs; replaced `@MainActor` semaphore lookup with lock-protected `BTSpeculativeStageCache` (`DispatchGroup`) to eliminate deadlocks and duplicate downloads.
+  - Enforced `BTBulkPathGuard.sanitizeItemName` on incoming `transferId` and item names, inferred concrete `UTType` by file extension, normalized `NWEndpoint` IPv4-mapped/scoped addresses (`%en0`, `::ffff:`), added multi-host failover + timeout/reconnect in `BTMeshPeerClient`, posted `.flagsChanged` for modifier keys and `mouseEventButtonNumber` for X1/X2, preserved small scroll deltas, and restarted `CGEventTap` immediately when Accessibility is granted.
+- **Regression Tests**:
+  - Added real Win32 COM ABI/QI/`IStream`/`IAsyncOperation`/`RegisterDragDrop` self-check, Peer→Master distinct-key Bulk TLS tests, ghost-node/cancel-loop/layout tests on Windows, and live loopback Peer→Master `BTBulkTlsServer` + path/address/alignment tests on macOS.
+
 ## [`0.5.0`] — Stage 1: Flexible Mesh Hub, Spatial KVM (Win ↔ Mac) & Cross-OS Seamless File Drag
 
 - **Flexible Mesh Hub (`Windows ↔ macOS`, up to 8 peers)**:

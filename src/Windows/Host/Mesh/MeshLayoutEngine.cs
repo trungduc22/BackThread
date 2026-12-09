@@ -74,6 +74,29 @@ public sealed class MeshLayoutEngine
         }
     }
 
+    public void RemoveNode(string nodeId)
+    {
+        if (string.IsNullOrWhiteSpace(nodeId)) return;
+        lock (gate)
+            nodes.Remove(nodeId);
+    }
+
+    public void RenameNode(string oldNodeId, string newNodeId)
+    {
+        if (string.IsNullOrWhiteSpace(oldNodeId) || string.IsNullOrWhiteSpace(newNodeId) ||
+            string.Equals(oldNodeId, newNodeId, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        lock (gate)
+        {
+            if (!nodes.TryGetValue(oldNodeId, out var oldNode))
+                return;
+            nodes.Remove(oldNodeId);
+            if (!nodes.ContainsKey(newNodeId))
+                nodes[newNodeId] = oldNode with { NodeId = newNodeId };
+        }
+    }
+
     public void ApplyPositions(IEnumerable<MeshNodePositionUpdate> updates)
     {
         lock (gate)
@@ -90,13 +113,21 @@ public sealed class MeshLayoutEngine
         }
     }
 
-    public void LoadSavedLayout(IEnumerable<MeshNodeLayout> saved)
+    public void LoadSavedLayout(IEnumerable<MeshNodeLayout> saved, string? currentLocalNodeId = null)
     {
         lock (gate)
         {
             foreach (var n in saved)
             {
                 if (string.IsNullOrWhiteSpace(n.NodeId)) continue;
+                if (n.IsLocal && !string.IsNullOrWhiteSpace(currentLocalNodeId) &&
+                    !string.Equals(n.NodeId, currentLocalNodeId, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Migrate saved local position to the active local node ID rather than keeping a ghost local node.
+                    if (!nodes.ContainsKey(currentLocalNodeId))
+                        nodes[currentLocalNodeId] = n with { NodeId = currentLocalNodeId, Online = true, IsLocal = true };
+                    continue;
+                }
                 nodes[n.NodeId] = n with { Online = n.IsLocal };
             }
         }

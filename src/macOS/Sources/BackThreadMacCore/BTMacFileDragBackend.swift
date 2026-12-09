@@ -12,8 +12,7 @@ public final class BTMacFileDragBackend: NSObject {
     public var onLog: ((String) -> Void)?
 
     private var edgeWindows: [BTScreenEdge: NSWindow] = [:]
-    private var activeDragHostWindow: NSWindow?
-    private var activePromiseController: BTFilePromiseSession?
+    private var activeSessions: [UUID: (window: NSWindow, controller: BTFilePromiseSession)] = [:]
 
     public func updateEdgeCatchers(edges: [BTScreenEdge]) {
         stopEdgeCatchers()
@@ -81,24 +80,31 @@ public final class BTMacFileDragBackend: NSObject {
         hostWindow.contentView = hostView
         hostWindow.orderFrontRegardless()
 
+        let sessionId = UUID()
         let session = BTFilePromiseSession(offer: offer, materializeItem: materializeItem) { [weak self] ok in
             Task { @MainActor in
-                self?.activeDragHostWindow?.orderOut(nil)
-                self?.activeDragHostWindow = nil
-                self?.activePromiseController = nil
+                if let entry = self?.activeSessions.removeValue(forKey: sessionId) {
+                    entry.window.orderOut(nil)
+                    entry.window.close()
+                }
                 onCompleted(ok)
             }
         }
-        activeDragHostWindow = hostWindow
-        activePromiseController = session
+        activeSessions[sessionId] = (hostWindow, session)
 
         var draggingItems: [NSDraggingItem] = []
         for item in offer.items {
-            let uti = item.isDirectory ? UTType.folder.identifier : UTType.data.identifier
-            let provider = NSFilePromiseProvider(fileType: uti, delegate: session)
+            let utType: UTType
+            if item.isDirectory {
+                utType = .folder
+            } else {
+                let ext = URL(fileURLWithPath: item.name).pathExtension
+                utType = (!ext.isEmpty ? UTType(filenameExtension: ext) : nil) ?? .data
+            }
+            let provider = NSFilePromiseProvider(fileType: utType.identifier, delegate: session)
             provider.userInfo = item.index
             let dragItem = NSDraggingItem(pasteboardWriter: provider)
-            let icon = NSWorkspace.shared.icon(for: item.isDirectory ? .folder : .data)
+            let icon = NSWorkspace.shared.icon(for: utType)
             icon.size = NSSize(width: 48, height: 48)
             dragItem.setDraggingFrame(NSRect(x: 0, y: 0, width: 48, height: 48), contents: icon)
             draggingItems.append(dragItem)
@@ -117,6 +123,12 @@ public final class BTMacFileDragBackend: NSObject {
         ) {
             hostView.beginDraggingSession(with: draggingItems, event: syntheticEvent, source: session)
             onLog?("Started native macOS NSFilePromiseProvider drag session (\(offer.items.count) item(s), mode=\(offer.mode))")
+        } else {
+            if let entry = activeSessions.removeValue(forKey: sessionId) {
+                entry.window.orderOut(nil)
+                entry.window.close()
+            }
+            onCompleted(false)
         }
     }
 }
@@ -174,6 +186,11 @@ private final class BTFilePromiseSession: NSObject, NSDraggingSource, NSFileProm
     private let offer: BTBulkDragOfferManifest
     private let materializeItem: @Sendable (Int, URL) throws -> Void
     private let onFinished: @Sendable (Bool) -> Void
+    private let stateLock = NSLock()
+    private var dragEnded = false
+    private var dropAccepted = false
+    private var completedPromises = 0
+    private var finalized = false
     private let workQueue: OperationQueue = {
         let q = OperationQueue()
         q.name = "app.backthread.mac.filepromise"
@@ -197,13 +214,31 @@ private final class BTFilePromiseSession: NSObject, NSDraggingSource, NSFileProm
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        onFinished(operation != [])
+        let accepted = (operation != [])
+        stateLock.lock()
+        dragEnded = true
+        dropAccepted = accepted
+        let shouldFinalizeNow = !accepted || completedPromises >= offer.items.count
+        let alreadyFinalized = finalized
+        if shouldFinalizeNow { finalized = true }
+        stateLock.unlock()
+
+        if shouldFinalizeNow && !alreadyFinalized {
+            onFinished(accepted)
+        } else if accepted && !alreadyFinalized {
+            // Keep BTFilePromiseSession retained (NSFilePromiseProvider.delegate is weak!) while
+            // Finder / target app asynchronously calls writePromiseTo on workQueue.
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 600) { [weak self] in
+                guard let self else { return }
+                self.finishIfNeeded(success: false)
+            }
+        }
     }
 
     func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
         let idx = (filePromiseProvider.userInfo as? Int) ?? 0
         guard idx >= 0, idx < offer.items.count else { return "BackThreadFile" }
-        return offer.items[idx].name
+        return (try? BTBulkPathGuard.sanitizeItemName(offer.items[idx].name)) ?? "BackThreadFile"
     }
 
     func operationQueue(for filePromiseProvider: NSFilePromiseProvider) -> OperationQueue {
@@ -212,11 +247,33 @@ private final class BTFilePromiseSession: NSObject, NSDraggingSource, NSFileProm
 
     func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, writePromiseTo url: URL, completionHandler: @escaping (Error?) -> Void) {
         let idx = (filePromiseProvider.userInfo as? Int) ?? 0
+        var writeError: Error?
         do {
             try materializeItem(idx, url)
-            completionHandler(nil)
         } catch {
-            completionHandler(error)
+            writeError = error
         }
+        completionHandler(writeError)
+
+        stateLock.lock()
+        completedPromises += 1
+        let readyToFinish = dragEnded && completedPromises >= offer.items.count
+        stateLock.unlock()
+
+        if readyToFinish {
+            finishIfNeeded(success: writeError == nil)
+        }
+    }
+
+    private func finishIfNeeded(success: Bool) {
+        stateLock.lock()
+        guard !finalized else {
+            stateLock.unlock()
+            return
+        }
+        finalized = true
+        let ok = dropAccepted && success
+        stateLock.unlock()
+        onFinished(ok)
     }
 }

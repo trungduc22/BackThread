@@ -232,7 +232,8 @@ internal sealed class PeerSessions(int capacity, TimeSpan ttl, TimeProvider? clo
 
     private void PickFallback() => Volatile.Write(ref selected, sessions.Values
         .Where(peer => peer.Ready && !peer.Token.IsCancellationRequested)
-        .OrderBy(peer => peer.Route == TransportRouteKind.Usb ? 0 : 1)
+        .OrderBy(peer => peer.SupportsMeshPeer && !peer.SupportsMixer && peer.DeviceKind is "windows" or "macos" ? 1 : 0)
+        .ThenBy(peer => peer.Route == TransportRouteKind.Usb ? 0 : 1)
         .ThenBy(peer => peer.Id, StringComparer.OrdinalIgnoreCase).FirstOrDefault());
 
     private static CoordinationScope Scope(string capability, string id) => new(capability, id, capability);

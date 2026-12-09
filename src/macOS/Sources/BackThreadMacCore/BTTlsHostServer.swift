@@ -210,10 +210,21 @@ public final class BTTlsHostServer: @unchecked Sendable {
     }
 
     private func resolvePrimaryAudioPeerLocked() -> PeerSession? {
-        if let pid = primaryAudioPeerId, let p = peers[pid], p.isReady {
+        if let pid = primaryAudioPeerId, let p = peers[pid], p.isReady && !p.isDesktopMeshOnly {
             return p
         }
-        return peers.values.first(where: { $0.isReady && !$0.isDesktopMeshOnly }) ?? peers.values.first(where: { $0.isReady })
+        return peers.values.first(where: { $0.isReady && !$0.isDesktopMeshOnly })
+    }
+
+    public static func normalizeRemoteAddress(_ raw: String) -> String {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let pct = cleaned.firstIndex(of: "%") {
+            cleaned = String(cleaned[..<pct])
+        }
+        if cleaned.lowercased().hasPrefix("::ffff:") {
+            cleaned = String(cleaned.dropFirst(7))
+        }
+        return cleaned.isEmpty ? "127.0.0.1" : cleaned
     }
 
     private func handleIncomingConnection(_ conn: NWConnection) {
@@ -332,7 +343,7 @@ public final class BTTlsHostServer: @unchecked Sendable {
     private func promoteAuthenticatedPeer(conn: NWConnection, deviceId: String, deviceName: String, deviceKind: String) {
         var remoteIp = "127.0.0.1"
         if case .hostPort(let host, _) = conn.endpoint {
-            remoteIp = "\(host)"
+            remoteIp = Self.normalizeRemoteAddress("\(host)")
         }
 
         stateLock.lock()

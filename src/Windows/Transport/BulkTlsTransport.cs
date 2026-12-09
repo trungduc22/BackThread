@@ -145,7 +145,14 @@ public static class BulkStreamProtocol
 
     public static (BulkDragItemManifest[] Items, long TotalBytes, string Mode) InspectLocalPaths(IReadOnlyList<string> paths)
     {
+        var (items, _, total, mode) = InspectLocalPathsWithResolved(paths);
+        return (items, total, mode);
+    }
+
+    public static (BulkDragItemManifest[] Items, string[] ResolvedPaths, long TotalBytes, string Mode) InspectLocalPathsWithResolved(IReadOnlyList<string> paths)
+    {
         var items = new List<BulkDragItemManifest>(paths.Count);
+        var resolvedPaths = new List<string>(paths.Count);
         long total = 0;
         int idx = 0;
         foreach (string rawPath in paths)
@@ -159,16 +166,18 @@ public static class BulkStreamProtocol
                 total += size;
                 items.Add(new BulkDragItemManifest(idx++, BulkPathGuard.SanitizeItemName(fi.Name), false, size,
                     new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeMilliseconds()));
+                resolvedPaths.Add(full);
             }
             else if (Directory.Exists(full))
             {
                 var di = new DirectoryInfo(full);
                 items.Add(new BulkDragItemManifest(idx++, BulkPathGuard.SanitizeItemName(di.Name), true, 0,
                     new DateTimeOffset(di.LastWriteTimeUtc).ToUnixTimeMilliseconds()));
+                resolvedPaths.Add(full);
             }
         }
         var arr = items.ToArray();
-        return (arr, total, ClassifyTransferMode(arr));
+        return (arr, resolvedPaths.ToArray(), total, ClassifyTransferMode(arr));
     }
 
     public static async Task<string> WriteFileAsync(
@@ -218,7 +227,7 @@ public static class BulkStreamProtocol
         string tempPath = destinationFilePath + ".btpart-" + Guid.NewGuid().ToString("N")[..8];
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         long totalRead = 0;
-        bool committed = false;
+        byte[]? verifiedDigest = null;
         try
         {
             await using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
@@ -242,7 +251,7 @@ public static class BulkStreamProtocol
                         if (!CryptographicOperations.FixedTimeEquals(actual, payload))
                             throw new InvalidDataException("SHA-256 verification failed for transferred file.");
                         await fs.FlushAsync(ct);
-                        committed = true;
+                        verifiedDigest = actual;
                         break;
                     }
                     else if (kind == KindError)
@@ -256,12 +265,11 @@ public static class BulkStreamProtocol
                 }
             }
 
-            if (!committed)
+            if (verifiedDigest is null)
                 throw new EndOfStreamException("Bulk file stream ended before SHA-256 verification trailer.");
 
             File.Move(tempPath, destinationFilePath, overwrite: true);
-            byte[] finalDigest = await ComputeFileSha256Async(destinationFilePath, ct);
-            return Convert.ToHexString(finalDigest).ToLowerInvariant();
+            return Convert.ToHexString(verifiedDigest).ToLowerInvariant();
         }
         catch
         {
@@ -533,12 +541,6 @@ public static class BulkStreamProtocol
             await stream.ReadExactlyAsync(payload, ct);
         return (kind, payload);
     }
-
-    private static async Task<byte[]> ComputeFileSha256Async(string path, CancellationToken ct)
-    {
-        await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, ChunkSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        return await SHA256.HashDataAsync(fs, ct);
-    }
 }
 
 /// <summary>
@@ -562,6 +564,11 @@ public sealed class BulkTlsServer : IAsyncDisposable
 
     public int Port => listener is not null ? ((IPEndPoint)listener.LocalEndpoint).Port : 0;
     public Func<string, int, bool, Stream, CancellationToken, Task>? OnIncomingPushAsync { get; set; }
+    /// <summary>
+    /// Optional per-device session key resolver so a Peer node can authenticate Bulk TLS pull requests
+    /// from its paired Master (using the Master's 32-byte key) as well as local Master clients.
+    /// </summary>
+    public Func<string?, byte[]?>? SessionKeyResolver { get; set; }
     public event Action<string>? Log;
 
     public BulkTlsServer(
@@ -622,9 +629,8 @@ public sealed class BulkTlsServer : IAsyncDisposable
         IReadOnlyList<string> sourcePaths)
     {
         PruneExpiredOffers();
-        var (items, totalBytes, mode) = BulkStreamProtocol.InspectLocalPaths(sourcePaths);
-        string[] pathsCopy = sourcePaths.Where(p => !string.IsNullOrWhiteSpace(p)).Select(Path.GetFullPath).ToArray();
-        offers[transferId] = new OfferedTransfer(transferId, pathsCopy, items, DateTimeOffset.UtcNow.AddMinutes(15).ToUnixTimeMilliseconds());
+        var (items, resolvedPaths, totalBytes, mode) = BulkStreamProtocol.InspectLocalPathsWithResolved(sourcePaths);
+        offers[transferId] = new OfferedTransfer(transferId, resolvedPaths, items, DateTimeOffset.UtcNow.AddMinutes(15).ToUnixTimeMilliseconds());
         return new BulkDragOfferManifest(transferId, sourceNodeId, targetNodeId, bulkHost, Port, fingerprint, mode, totalBytes, items);
     }
 
@@ -698,7 +704,15 @@ public sealed class BulkTlsServer : IAsyncDisposable
             }, authTimeout.Token);
 
             var firstFrame = await Wire.ReadAsync(ssl, authTimeout.Token);
-            await Authentication.ClientFromChallengeAsync(ssl, firstFrame, sessionKey, authTimeout.Token);
+            string? remoteDeviceId = null;
+            if (firstFrame.Channel == LogicalChannel.Control)
+            {
+                var firstMsg = Message.Decode(firstFrame.Payload);
+                if (firstMsg.Body.TryGetProperty("deviceId", out var didEl) && didEl.ValueKind == System.Text.Json.JsonValueKind.String)
+                    remoteDeviceId = didEl.GetString();
+            }
+            byte[] authKey = SessionKeyResolver?.Invoke(remoteDeviceId) is { Length: 32 } resolved ? resolved : sessionKey;
+            await Authentication.ClientFromChallengeAsync(ssl, firstFrame, authKey, authTimeout.Token);
         }
 
         var reqFrame = await Wire.ReadAsync(ssl, ct);

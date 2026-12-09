@@ -13,7 +13,7 @@ public static class DaemonContract
     public const string AppId = "backthread";
     public const string DisplayName = "BackThread";
     public const string Publisher = "trungduc22";
-    public const string Version = "0.5.0";
+    public const string Version = "0.5.1";
 
     public const string DaemonMutexName = @"Local\BackThread_Daemon_v1";
     public const string DaemonActivationPipe = "BackThread_Daemon_Act_v1";

@@ -35,6 +35,8 @@ public sealed partial class WindowsKvmBackend : IDisposable
     private const uint WM_MOUSEHWHEEL = 0x020E;
 
     private const uint WM_QUIT = 0x0012;
+    private const int VK_LBUTTON = 0x01;
+    private const ushort VK_ESCAPE = 0x1B;
     private const uint VK_PACKET = 0xE7;
     private const uint LLKHF_EXTENDED = 0x01;
     private const uint LLKHF_INJECTED = 0x10;
@@ -107,9 +109,19 @@ public sealed partial class WindowsKvmBackend : IDisposable
 
     public bool IsCapturingRemote => capturingForRemote;
     public bool IsBeingControlledRemotely => watchdog.IsActive;
+    internal static int NativeInputStructSize => Unsafe.SizeOf<INPUT>();
     public string? ActiveTargetNodeId
     {
         get { lock (stateGate) return activeTargetNodeId; }
+    }
+
+    internal static bool IsLeftMouseButtonDown()
+        => OperatingSystem.IsWindows() && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+
+    internal static void InjectTaggedLeftMouseDown()
+    {
+        if (OperatingSystem.IsWindows())
+            SendMouseInput(0, 0, 0, MOUSEEVENTF_LEFTDOWN);
     }
 
     public WindowsKvmBackend(MeshLayoutEngine layout, string localNodeId)
@@ -174,9 +186,10 @@ public sealed partial class WindowsKvmBackend : IDisposable
             Volatile.Write(ref activeInstance, null);
     }
 
-    public void EnterRemoteCapture(string targetNodeId, bool swapCtrlCmd)
+    public bool EnterRemoteCapture(string targetNodeId, bool swapCtrlCmd, bool cancelLocalDrag = false)
     {
         var metrics = ReadLocalScreenMetrics();
+        bool leftHeld = IsLeftMouseButtonDown();
         lock (stateGate)
         {
             activeTargetNodeId = targetNodeId;
@@ -191,10 +204,28 @@ public sealed partial class WindowsKvmBackend : IDisposable
 
         if (OperatingSystem.IsWindows())
         {
+            if (cancelLocalDrag)
+            {
+                // Cancel Explorer's local drag modal loop cleanly (Copy semantics: source untouched)
+                // before moving the local cursor to the center park position.
+                InjectRawVirtualKey(VK_ESCAPE, extended: false, down: true);
+                InjectRawVirtualKey(VK_ESCAPE, extended: false, down: false);
+            }
+
             SetCursorPos(parkX, parkY);
-            var clip = new RECT { Left = parkX, Top = parkY, Right = parkX + 1, Bottom = parkY + 1 };
+            // Clip to a generous centered box rather than 1x1! A 1x1 ClipCursor clamps MSLLHOOKSTRUCT.pt
+            // BEFORE WH_MOUSE_LL runs, zeroing every relative delta (dx=0, dy=0). Returning 1 from WH_MOUSE_LL
+            // keeps the OS cursor anchored at (parkX, parkY) while preserving full relative movement deltas.
+            const int halfBox = 250;
+            int left = Math.Max(0, parkX - halfBox);
+            int top = Math.Max(0, parkY - halfBox);
+            int right = Math.Min(Math.Max(left + 2, metrics.Width), parkX + halfBox);
+            int bottom = Math.Min(Math.Max(top + 2, metrics.Height), parkY + halfBox);
+            var clip = new RECT { Left = left, Top = top, Right = right, Bottom = bottom };
             ClipCursor(in clip);
         }
+
+        return leftHeld;
     }
 
     public void ExitRemoteCapture((int X, int Y)? warpPoint)
@@ -247,8 +278,12 @@ public sealed partial class WindowsKvmBackend : IDisposable
                 break;
 
             case InputEventKind.EdgeEnter:
-                BeginRemoteTargetSession(remoteControllerNodeId ?? "", (ScreenEdge)ev.Flags, ev.Dy != 0 ? ev.Dy : ev.Dx);
+            {
+                var edge = (ScreenEdge)ev.Flags;
+                int norm = edge is ScreenEdge.Left or ScreenEdge.Right ? ev.Dy : ev.Dx;
+                BeginRemoteTargetSession(remoteControllerNodeId ?? "", edge, norm);
                 break;
+            }
 
             case InputEventKind.MouseRel:
                 watchdog.RecordActivity(now);
@@ -606,15 +641,34 @@ public sealed partial class WindowsKvmBackend : IDisposable
         SendMouseInput(0, 0, data, flags);
     }
 
-    private static unsafe void InjectHidKey(ushort hidUsage, bool down)
+    private static void InjectHidKey(ushort hidUsage, bool down)
     {
         if (!HidKeyMap.TryHidToWindowsVk(hidUsage, out ushort vk, out bool extended))
             return;
+
+        // Avoid KEYEVENTF_SCANCODE for Win/Apps/PrintScreen/Pause where MapVirtualKeyW scancodes vary across layouts.
+        bool useVirtualKeyOnly = vk is 0x5B or 0x5C or 0x5D or 0x2C or 0x13;
+        if (useVirtualKeyOnly)
+        {
+            InjectRawVirtualKey(vk, extended, down);
+            return;
+        }
 
         uint scan = MapVirtualKeyW(vk, 0);
         uint flags = (down ? 0u : KEYEVENTF_KEYUP) | (extended ? KEYEVENTF_EXTENDEDKEY : 0u);
         if (scan != 0) flags |= KEYEVENTF_SCANCODE;
 
+        InjectKeyboardInput(scan != 0 ? (ushort)0 : vk, (ushort)scan, flags);
+    }
+
+    private static void InjectRawVirtualKey(ushort vk, bool extended, bool down)
+    {
+        uint flags = (down ? 0u : KEYEVENTF_KEYUP) | (extended ? KEYEVENTF_EXTENDEDKEY : 0u);
+        InjectKeyboardInput(vk, 0, flags);
+    }
+
+    private static unsafe void InjectKeyboardInput(ushort vk, ushort scan, uint flags)
+    {
         var input = new INPUT
         {
             Type = INPUT_KEYBOARD,
@@ -622,8 +676,8 @@ public sealed partial class WindowsKvmBackend : IDisposable
             {
                 Keyboard = new KEYBDINPUT
                 {
-                    WVk = scan != 0 ? (ushort)0 : vk,
-                    WScan = (ushort)scan,
+                    WVk = vk,
+                    WScan = scan,
                     DwFlags = flags,
                     Time = 0,
                     DwExtraInfo = BackThreadInjectTag
@@ -774,6 +828,9 @@ public sealed partial class WindowsKvmBackend : IDisposable
     [LibraryImport("user32.dll", EntryPoint = "ClipCursor")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool ClipCursorNull(nint lpRect);
+
+    [LibraryImport("user32.dll")]
+    private static partial short GetAsyncKeyState(int vKey);
 
     [LibraryImport("user32.dll")]
     private static partial uint MapVirtualKeyW(uint uCode, uint uMapType);

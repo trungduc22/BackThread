@@ -69,6 +69,17 @@ public final class BTMacKvmBackend: @unchecked Sendable {
         watchdog.isActive
     }
 
+    public var isEventTapRunning: Bool {
+        lock.lock()
+        let active = eventTap != nil
+        lock.unlock()
+        return active
+    }
+
+    public static func isLeftMouseButtonPressed() -> Bool {
+        CGEventSource.buttonState(.combinedSessionState, button: .left)
+    }
+
     public func updateSettings(dwellMs: Int, deadZonePx: Int) {
         lock.lock()
         edgeDwellMs = min(1000, max(0, dwellMs))
@@ -118,7 +129,9 @@ public final class BTMacKvmBackend: @unchecked Sendable {
         tapThread = nil
     }
 
-    public func enterRemoteCapture(swapCtrlCmd: Bool) {
+    @discardableResult
+    public func enterRemoteCapture(swapCtrlCmd: Bool) -> Bool {
+        let leftHeld = Self.isLeftMouseButtonPressed()
         lock.lock()
         capturingForRemote = true
         swapCtrlCmdForTarget = swapCtrlCmd
@@ -129,6 +142,7 @@ public final class BTMacKvmBackend: @unchecked Sendable {
 
         CGAssociateMouseAndMouseCursorPosition(boolean_t(0))
         CGDisplayHideCursor(CGMainDisplayID())
+        return leftHeld
     }
 
     public func exitRemoteCapture(warpPoint: (x: Int, y: Int)?) {
@@ -170,14 +184,14 @@ public final class BTMacKvmBackend: @unchecked Sendable {
 
         case .edgeEnter:
             let edge = BTScreenEdge(rawValue: payload.flags) ?? .left
-            let norm = Int(payload.dy != 0 ? payload.dy : payload.dx)
+            let norm = Int((edge == .left || edge == .right) ? payload.dy : payload.dx)
             beginRemoteTargetSession(entryEdge: edge, normalizedCoord: norm)
 
         case .mouseRel:
             watchdog.recordActivity(nowMs: now)
             let bounds = CGDisplayBounds(CGMainDisplayID())
             lock.lock()
-            let cur = CGEvent(source: nil)?.location ?? currentInjectedCursor
+            let cur = currentInjectedCursor
             let nx = min(bounds.maxX - 1, max(bounds.minX, cur.x + CGFloat(payload.dx)))
             let ny = min(bounds.maxY - 1, max(bounds.minY, cur.y + CGFloat(payload.dy)))
             currentInjectedCursor = CGPoint(x: nx, y: ny)
@@ -205,8 +219,13 @@ public final class BTMacKvmBackend: @unchecked Sendable {
 
         case .mouseWheel:
             watchdog.recordActivity(nowMs: now)
-            let vLines = Int32(payload.dy / 12)
-            let hLines = Int32(payload.dx / 12)
+            let scaleDelta: (Int32) -> Int32 = { d in
+                guard d != 0 else { return 0 }
+                let s = d / 12
+                return s != 0 ? s : (d > 0 ? 1 : -1)
+            }
+            let vLines = scaleDelta(payload.dy)
+            let hLines = scaleDelta(payload.dx)
             if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: vLines, wheel2: hLines, wheel3: 0) {
                 ev.setIntegerValueField(.eventSourceUserData, value: Self.injectTag)
                 ev.post(tap: .cghidEventTap)
@@ -329,6 +348,9 @@ public final class BTMacKvmBackend: @unchecked Sendable {
             cgBtn = CGMouseButton(rawValue: UInt32(buttonId - 1)) ?? .center
         }
         if let ev = CGEvent(mouseEventSource: nil, mouseType: evType, mouseCursorPosition: pt, mouseButton: cgBtn) {
+            if buttonId >= BTMouseButtonId.middle {
+                ev.setIntegerValueField(.mouseEventButtonNumber, value: Int64(buttonId - 1))
+            }
             ev.setIntegerValueField(.eventSourceUserData, value: Self.injectTag)
             ev.post(tap: .cghidEventTap)
         }
@@ -336,7 +358,11 @@ public final class BTMacKvmBackend: @unchecked Sendable {
 
     private func injectHidKey(hidUsage: UInt16, modifiers: BTInputModifiers, down: Bool) {
         guard let macKey = BTHidKeyMap.hidToMacKeyCode(hidUsage) else { return }
+        let isModifier = (hidUsage >= BTHidKeyMap.hidLeftCtrl && hidUsage <= BTHidKeyMap.hidRightGui) || hidUsage == 0x39
         if let ev = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(macKey), keyDown: down) {
+            if isModifier {
+                ev.type = .flagsChanged
+            }
             ev.flags = cgFlags(from: modifiers)
             ev.setIntegerValueField(.eventSourceUserData, value: Self.injectTag)
             ev.post(tap: .cghidEventTap)

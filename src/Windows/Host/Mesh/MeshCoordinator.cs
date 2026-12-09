@@ -70,6 +70,8 @@ public sealed class MeshCoordinator : IAsyncDisposable
     private string? connectedMasterName;
 
     private string? activeKvmTargetNodeId;
+    private long lastLocalEdgeDragTickMs = -10_000;
+    private string? pendingIncomingDragOfferId;
     private bool disposed;
 
     public MeshLayoutEngine Layout { get; } = new();
@@ -102,7 +104,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
         config = LoadConfig(configPath);
         savedMasters = LoadMasters(mastersPath);
         if (config.SavedLayout is { Length: > 0 })
-            Layout.LoadSavedLayout(config.SavedLayout);
+            Layout.LoadSavedLayout(config.SavedLayout, this.localNodeId);
 
         var metrics = OperatingSystem.IsWindows()
             ? WindowsKvmBackend.ReadLocalScreenMetrics()
@@ -131,12 +133,17 @@ public sealed class MeshCoordinator : IAsyncDisposable
 
         if (serverCertificate is not null)
         {
+            string previousLocalId = localNodeId;
             localFingerprint = LanCertificateStore.GetFingerprint(serverCertificate);
             localNodeId = LanCertificateStore.GetPcId(localFingerprint);
+            Layout.RenameNode(previousLocalId, localNodeId);
             try
             {
                 int preferredBulk = controlPort > 0 ? controlPort + 1 : 0;
-                bulkServer = new BulkTlsServer(serverCertificate, localSessionKey, preferredBulk, bindAddress, avoidBulkPort);
+                bulkServer = new BulkTlsServer(serverCertificate, localSessionKey, preferredBulk, bindAddress, avoidBulkPort)
+                {
+                    SessionKeyResolver = ResolveBulkSessionKey
+                };
                 bulkServer.Log += msg => Log?.Invoke(msg);
                 bulkServer.Start();
             }
@@ -337,9 +344,14 @@ public sealed class MeshCoordinator : IAsyncDisposable
         }
     }
 
-    public void CancelTransfer(string transferId)
+    public void CancelTransfer(string transferId, bool broadcast = true)
     {
         bulkServer?.CancelOffer(transferId);
+        lock (stateGate)
+        {
+            if (string.Equals(pendingIncomingDragOfferId, transferId, StringComparison.OrdinalIgnoreCase))
+                pendingIncomingDragOfferId = null;
+        }
         if (incomingOffers.TryRemove(transferId, out var inc))
         {
             try { inc.Cts.Cancel(); } catch { }
@@ -348,10 +360,37 @@ public sealed class MeshCoordinator : IAsyncDisposable
         if (transfers.TryGetValue(transferId, out var snap))
             transfers[transferId] = snap with { State = "cancelled" };
 
+        if (!broadcast)
+            return;
+
         foreach (var peer in meshPeers.Values)
         {
             _ = SendControlBestEffortAsync(peer.Connection, "filedrag.cancel", WireJson.Object(("transferId", transferId)));
         }
+    }
+
+    private byte[]? ResolveBulkSessionKey(string? remoteDeviceId)
+    {
+        if (!string.IsNullOrWhiteSpace(remoteDeviceId))
+        {
+            if (meshPeers.TryGetValue(remoteDeviceId, out var peer) && peer.SessionKey.Length == 32)
+                return peer.SessionKey;
+
+            lock (stateGate)
+            {
+                var master = savedMasters.FirstOrDefault(m => string.Equals(m.PcId, remoteDeviceId, StringComparison.OrdinalIgnoreCase));
+                if (master is not null)
+                {
+                    try
+                    {
+                        byte[] key = Convert.FromHexString(master.SessionKeyHex);
+                        if (key.Length == 32) return key;
+                    }
+                    catch { }
+                }
+            }
+        }
+        return localSessionKey;
     }
 
     // ==================== Peer Registration (Master & Peer Client) ====================
@@ -363,7 +402,8 @@ public sealed class MeshCoordinator : IAsyncDisposable
         Connection connection,
         JsonElement helloOrOkBody,
         byte[]? sessionKeyOverride = null,
-        string? peerFingerprint = null)
+        string? peerFingerprint = null,
+        bool broadcastLayout = true)
     {
         var caps = new HashSet<string>(StringComparer.Ordinal);
         if (helloOrOkBody.TryGetProperty("capabilities", out var capsEl) && capsEl.ValueKind == JsonValueKind.Array)
@@ -425,7 +465,8 @@ public sealed class MeshCoordinator : IAsyncDisposable
 
         SyncEdgeDragWindows();
         Log?.Invoke($"Mesh node online: '{name}' ({deviceKind}, kvm={peer.SupportsKvm}, fileDrag={peer.SupportsFileDrag}, bulkPort={peerBulkPort})");
-        _ = BroadcastLayoutSyncAsync(CancellationToken.None);
+        if (broadcastLayout)
+            _ = BroadcastLayoutSyncAsync(CancellationToken.None);
     }
 
     public void UnregisterPeer(string nodeId)
@@ -458,8 +499,9 @@ public sealed class MeshCoordinator : IAsyncDisposable
             {
                 // Remote peer hit the return edge back toward us -> reclaim local cursor cleanly!
                 var localMetrics = GetLocalScreenMetrics();
-                ScreenEdge reentryEdge = MeshLayoutEngine.Opposite((ScreenEdge)ev.Flags);
-                int norm = ev.Dy != 0 ? ev.Dy : ev.Dx;
+                var exitEdge = (ScreenEdge)ev.Flags;
+                ScreenEdge reentryEdge = MeshLayoutEngine.Opposite(exitEdge);
+                int norm = exitEdge is ScreenEdge.Left or ScreenEdge.Right ? ev.Dy : ev.Dx;
                 var warpPt = MeshLayoutEngine.MapEntryPoint(reentryEdge, norm, localMetrics.Width, localMetrics.Height);
                 lock (stateGate) activeKvmTargetNodeId = null;
                 kvmHeartbeatTimer?.Dispose();
@@ -472,9 +514,24 @@ public sealed class MeshCoordinator : IAsyncDisposable
             if (OperatingSystem.IsWindows() && kvmBackend is not null)
             {
                 if (ev.Kind == InputEventKind.EdgeEnter)
-                    kvmBackend.BeginRemoteTargetSession(sourceNodeId, (ScreenEdge)ev.Flags, ev.Dy != 0 ? ev.Dy : ev.Dx);
+                {
+                    var entryEdge = (ScreenEdge)ev.Flags;
+                    int norm = entryEdge is ScreenEdge.Left or ScreenEdge.Right ? ev.Dy : ev.Dx;
+                    kvmBackend.BeginRemoteTargetSession(sourceNodeId, entryEdge, norm);
+
+                    string? pendingOfferId;
+                    lock (stateGate)
+                    {
+                        pendingOfferId = pendingIncomingDragOfferId;
+                        pendingIncomingDragOfferId = null;
+                    }
+                    if (pendingOfferId is not null && incomingOffers.TryGetValue(pendingOfferId, out var pendingState))
+                        LaunchIncomingVirtualDropSession(pendingState);
+                }
                 else
+                {
                     kvmBackend.InjectInputEvent(in ev, text);
+                }
             }
         }
         catch (Exception ex)
@@ -500,6 +557,11 @@ public sealed class MeshCoordinator : IAsyncDisposable
                             updates.Add(new MeshNodePositionUpdate(nid, lx, ly));
                     }
                     Layout.ApplyPositions(updates);
+                    lock (stateGate)
+                    {
+                        config.SavedLayout = Layout.Snapshot();
+                        SaveConfig();
+                    }
                     SyncEdgeDragWindows();
                 }
                 if (!string.IsNullOrEmpty(message.Id))
@@ -524,7 +586,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
             {
                 string? tid = message.Body.TryGetProperty("transferId", out var tEl) ? tEl.GetString() : null;
                 if (!string.IsNullOrWhiteSpace(tid))
-                    CancelTransfer(tid);
+                    CancelTransfer(tid, broadcast: false);
                 return true;
             }
 
@@ -611,9 +673,10 @@ public sealed class MeshCoordinator : IAsyncDisposable
         bool swap = config.SwapCtrlCmdForMac && string.Equals(peer.DeviceKind, "macos", StringComparison.OrdinalIgnoreCase);
         lock (stateGate) activeKvmTargetNodeId = peer.NodeId;
 
-        if (OperatingSystem.IsWindows())
-            kvmBackend?.EnterRemoteCapture(peer.NodeId, swap);
+        bool cancelLocalDrag = (Environment.TickCount64 - Interlocked.Read(ref lastLocalEdgeDragTickMs)) <= 3000;
+        bool leftHeld = OperatingSystem.IsWindows() && (kvmBackend?.EnterRemoteCapture(peer.NodeId, swap, cancelLocalDrag) ?? false);
 
+        ulong nowUs = MonotonicUs();
         byte[] enterFrame = InputWire.Encode(new InputEvent(
             InputEventKind.EdgeEnter,
             Flags: (ushort)decision.EntryEdge,
@@ -621,8 +684,18 @@ public sealed class MeshCoordinator : IAsyncDisposable
             Modifiers: InputModifiers.None,
             Dx: decision.EntryEdge is ScreenEdge.Top or ScreenEdge.Bottom ? decision.NormalizedCoordinate : 0,
             Dy: decision.EntryEdge is ScreenEdge.Left or ScreenEdge.Right ? decision.NormalizedCoordinate : 0,
-            EventTimeUs: MonotonicUs()));
+            EventTimeUs: nowUs));
         _ = SendInputFrameBestEffortAsync(peer.Connection, enterFrame);
+
+        if (leftHeld)
+        {
+            byte[] lmbDown = InputWire.Encode(new InputEvent(
+                InputEventKind.MouseButton,
+                Flags: (ushort)InputEventFlags.Pressed,
+                HidUsage: MouseButtonId.Left,
+                EventTimeUs: nowUs));
+            _ = SendInputFrameBestEffortAsync(peer.Connection, lmbDown);
+        }
 
         kvmHeartbeatTimer?.Dispose();
         kvmHeartbeatTimer = new Timer(_ => SendKvmHeartbeat(peer.NodeId), null, 150, 150);
@@ -679,6 +752,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
     {
         var decision = Layout.ResolveEdgeCrossing(localNodeId, edge, cursorX, cursorY, cornerDeadZonePx: 0, requireFileDrag: true);
         if (decision is null) return;
+        Interlocked.Exchange(ref lastLocalEdgeDragTickMs, Environment.TickCount64);
         _ = Task.Run(async () =>
         {
             try
@@ -719,25 +793,41 @@ public sealed class MeshCoordinator : IAsyncDisposable
             }
         }
 
-        // Launch true native OS OLE DoDragDrop session so Explorer, Desktop, Chrome, Discord, VS Code accept the drop natively!
+        // Launch true native OS OLE DoDragDrop session once cursor has entered from the remote OS
+        // (or immediately if already being controlled remotely / LMB held) so DoDragDrop tracks at the entry edge.
         if (enableOsHooks && OperatingSystem.IsWindows() && fileDragBackend is not null)
         {
-            fileDragBackend.StartNativeVirtualDropSession(
-                offer,
-                openItemStreamAsync: async (idx, token) =>
-                {
-                    string filePath = await state.MaterializedItems.GetOrAdd(idx, i => PullIncomingItemAsync(state, i, token));
-                    return new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
-                },
-                materializeDirectoryAsync: (idx, token) =>
-                    state.MaterializedItems.GetOrAdd(idx, i => PullIncomingItemAsync(state, i, token)),
-                onCompleted: outcome =>
-                {
-                    if (transfers.TryGetValue(offer.TransferId, out var snap))
-                        transfers[offer.TransferId] = snap with { State = outcome == "dropped" ? "completed" : outcome };
-                },
-                cts.Token);
+            if ((kvmBackend?.IsBeingControlledRemotely ?? false) || WindowsKvmBackend.IsLeftMouseButtonDown())
+            {
+                LaunchIncomingVirtualDropSession(state);
+            }
+            else
+            {
+                lock (stateGate) pendingIncomingDragOfferId = offer.TransferId;
+            }
         }
+    }
+
+    private void LaunchIncomingVirtualDropSession(IncomingTransferState state)
+    {
+        if (!enableOsHooks || !OperatingSystem.IsWindows() || fileDragBackend is null)
+            return;
+
+        fileDragBackend.StartNativeVirtualDropSession(
+            state.Offer,
+            openItemStreamAsync: async (idx, token) =>
+            {
+                string filePath = await state.MaterializedItems.GetOrAdd(idx, i => PullIncomingItemAsync(state, i, token));
+                return new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
+            },
+            materializeDirectoryAsync: (idx, token) =>
+                state.MaterializedItems.GetOrAdd(idx, i => PullIncomingItemAsync(state, i, token)),
+            onCompleted: outcome =>
+            {
+                if (transfers.TryGetValue(state.Offer.TransferId, out var snap))
+                    transfers[state.Offer.TransferId] = snap with { State = outcome == "dropped" ? "completed" : outcome };
+            },
+            state.Cts.Token);
     }
 
     private async Task<string> PullIncomingItemAsync(IncomingTransferState state, int itemIndex, CancellationToken ct)
@@ -745,25 +835,50 @@ public sealed class MeshCoordinator : IAsyncDisposable
         var item = state.Offer.Items[itemIndex];
         string safeName = BulkPathGuard.SanitizeItemName(item.Name);
         string destPath = Path.Combine(state.StagingDir, safeName);
-        string host = !string.IsNullOrWhiteSpace(state.Offer.BulkHost) ? state.Offer.BulkHost : state.SourcePeer.RemoteAddress;
         int port = state.Offer.BulkPort > 0 ? state.Offer.BulkPort : state.SourcePeer.BulkPort;
         string fp = !string.IsNullOrWhiteSpace(state.Offer.Fingerprint) ? state.Offer.Fingerprint : (state.SourcePeer.Fingerprint ?? "");
+
+        var candidateHosts = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(state.SourcePeer.RemoteAddress) &&
+            !state.SourcePeer.RemoteAddress.Equals("unknown", StringComparison.OrdinalIgnoreCase))
+            candidateHosts.Add(state.SourcePeer.RemoteAddress);
+        if (!string.IsNullOrWhiteSpace(state.Offer.BulkHost) &&
+            !candidateHosts.Contains(state.Offer.BulkHost, StringComparer.OrdinalIgnoreCase))
+            candidateHosts.Add(state.Offer.BulkHost);
+        if (candidateHosts.Count == 0)
+            candidateHosts.Add("127.0.0.1");
 
         if (transfers.TryGetValue(state.Offer.TransferId, out var cur))
             transfers[state.Offer.TransferId] = cur with { State = "transferring" };
 
         try
         {
-            string sha = await BulkTlsClient.PullItemAsync(
-                host, port, fp, state.SourcePeer.SessionKey,
-                localNodeId, localName,
-                state.Offer.TransferId, itemIndex, item.IsDirectory, destPath,
-                bytes =>
+            string? sha = null;
+            Exception? lastError = null;
+            foreach (string host in candidateHosts)
+            {
+                try
                 {
-                    if (transfers.TryGetValue(state.Offer.TransferId, out var snap))
-                        transfers[state.Offer.TransferId] = snap with { BytesTransferred = bytes, State = "transferring" };
-                },
-                ct);
+                    sha = await BulkTlsClient.PullItemAsync(
+                        host, port, fp, state.SourcePeer.SessionKey,
+                        localNodeId, localName,
+                        state.Offer.TransferId, itemIndex, item.IsDirectory, destPath,
+                        bytes =>
+                        {
+                            if (transfers.TryGetValue(state.Offer.TransferId, out var snap))
+                                transfers[state.Offer.TransferId] = snap with { BytesTransferred = bytes, State = "transferring" };
+                        },
+                        ct);
+                    break;
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    lastError = ex;
+                }
+            }
+
+            if (sha is null)
+                throw lastError ?? new IOException("No reachable Bulk TLS host for incoming file drag.");
 
             if (transfers.TryGetValue(state.Offer.TransferId, out var done))
                 transfers[state.Offer.TransferId] = done with { BytesTransferred = Math.Max(done.BytesTransferred, item.Size), State = "completed", Sha256Hex = sha };
@@ -873,7 +988,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
                             if (message.Type == "hello")
                             {
                                 var metrics = GetLocalScreenMetrics();
-                                RegisterPeerFromHello(master.PcId, master.PcName, host, conn, message.Body, masterKey, master.Fingerprint);
+                                RegisterPeerFromHello(master.PcId, master.PcName, host, conn, message.Body, masterKey, master.Fingerprint, broadcastLayout: false);
                                 await conn.SendAsync(LogicalChannel.Control, Message.Create("ok", WireJson.Object(
                                     ("agent", "BackThread.WindowsPeer"),
                                     ("deviceId", localNodeId),
