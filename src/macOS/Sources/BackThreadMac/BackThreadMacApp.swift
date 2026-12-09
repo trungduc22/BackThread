@@ -701,11 +701,15 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             }
         }
 
-        let resolveStaged: (@Sendable (Int) -> URL?)? = (pushMode || offer.mode == "speculative")
-            ? { (idx: Int) -> URL? in
-                stageCache.waitForCachedURL(transferId: offer.transferId, itemIndex: idx, timeoutSeconds: 0.15)
+        let resolveStaged: (@Sendable (Int) -> URL?)?
+        if pushMode || offer.mode == "speculative" {
+            let tid = offer.transferId
+            resolveStaged = { idx in
+                stageCache.waitForCachedURL(transferId: tid, itemIndex: idx, timeoutSeconds: 0.15)
             }
-            : nil
+        } else {
+            resolveStaged = nil
+        }
 
         let launchNativeDrag: () -> Void = { [weak self] in
             guard let self else { return }
