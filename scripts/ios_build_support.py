@@ -193,7 +193,11 @@ def debian(path, control, app, epoch=0):
 
 def debian_rootless(path, control, app, epoch=0):
     """Build a rootless (Dopamine / PaleRa1n iOS 15+) iphoneos-arm64 .deb installing under /var/jb/Applications."""
-    rootless_control = control.replace(b'Architecture: iphoneos-arm\n', b'Architecture: iphoneos-arm64\n')
+    rootless_control = (
+        control
+        .replace(b'Architecture: iphoneos-arm\n', b'Architecture: iphoneos-arm64\n')
+        .replace(b'Depends: firmware (>= 12.0)\n', b'Depends: firmware (>= 15.0)\n')
+    )
     postinst = b'#!/bin/sh\nset -eu\nif [ "${1:-}" = configure ] && [ -x /var/jb/usr/bin/uicache ]; then\n /var/jb/usr/bin/uicache -p /var/jb/Applications/BackThread.app || true\nfi\n'
     pre_remove = b'#!/bin/sh\nset -eu\nif [ "${1:-}" = remove ] && [ -x /var/jb/usr/bin/uicache ]; then\n /var/jb/usr/bin/uicache -u /var/jb/Applications/BackThread.app || true\nfi\n'
     data = [(f'./var/jb/Applications/BackThread.app/{p.relative_to(app).as_posix()}', p.read_bytes(), 0o755 if p.name == 'BackThread' else 0o644) for p in app.rglob('*') if p.is_file()]

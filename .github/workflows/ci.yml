@@ -128,6 +128,10 @@ jobs:
           grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios12-rooted/Payload/BackThread.app/BackThread
           grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios-rooted/Payload/BackThread.app/BackThread
 
+          echo "=== Verified iOS 12-14 Rooted Mach-O load commands & libraries ==="
+          otool -l artifacts/ios12-rooted/Payload/BackThread.app/BackThread | grep -A 4 -E 'LC_VERSION_MIN_IPHONEOS|LC_BUILD_VERSION|LC_CODE_SIGNATURE|LC_DYLD' || true
+          otool -L artifacts/ios12-rooted/Payload/BackThread.app/BackThread
+
           python3 - <<'PY'
           from pathlib import Path
           import sys
@@ -142,7 +146,7 @@ jobs:
           m12_r = s.macho(app12_rooted / "BackThread", profile="ios12-universal")
           assert m12["signed"] and m12_r["signed"], "Expected ad-hoc signed iOS 12 Mach-O binaries"
           s.write_ipa(Path("artifacts/ios/BackThread-iOS12.ipa"), app12_stock)
-          s.debian(Path("artifacts/ios/BackThread-iOS12-rootful.deb"), control, app12_rooted)
+          s.debian(Path("artifacts/ios/BackThread-iOS12-14-rootful.deb"), control, app12_rooted)
 
           app13_stock = Path("artifacts/ios-stock/Payload/BackThread.app")
           app13_rooted = Path("artifacts/ios-rooted/Payload/BackThread.app")
@@ -151,15 +155,13 @@ jobs:
           assert m13["signed"] and m13_r["signed"], "Expected ad-hoc signed iOS 13-18 Mach-O binaries"
           s.write_ipa(Path("artifacts/ios/BackThread-iOS13-18.ipa"), app13_stock)
           s.write_tipa(Path("artifacts/ios/BackThread-TrollStore-iOS14-17.tipa"), app13_stock, require_signed=True)
-          s.debian(Path("artifacts/ios/BackThread-iOS13-14-rootful.deb"), control, app13_rooted)
           s.debian_rootless(Path("artifacts/ios/BackThread-iOS15-18-rootless.deb"), control, app13_rooted)
 
           for f in (
               "BackThread-iOS12.ipa",
-              "BackThread-iOS12-rootful.deb",
+              "BackThread-iOS12-14-rootful.deb",
               "BackThread-iOS13-18.ipa",
               "BackThread-TrollStore-iOS14-17.tipa",
-              "BackThread-iOS13-14-rootful.deb",
               "BackThread-iOS15-18-rootless.deb",
           ):
               p = Path("artifacts/ios") / f
@@ -167,16 +169,15 @@ jobs:
               print(f"VERIFIED {f}: {p.stat().st_size} bytes (minOS={meta['minimumOS']}, dyld={meta['linkMetadataFormat']}, signed={meta['signed']})")
           PY
 
-      - name: Upload BackThread iOS 12 & iOS 13–18 packages (.ipa, .tipa, rootful & rootless .deb)
+      - name: Upload BackThread iOS 12–18 packages (.ipa, .tipa, rootful & rootless .deb)
         uses: actions/upload-artifact@v4
         with:
           name: BackThread-iOS-packages
           path: |
             artifacts/ios/BackThread-iOS12.ipa
-            artifacts/ios/BackThread-iOS12-rootful.deb
+            artifacts/ios/BackThread-iOS12-14-rootful.deb
             artifacts/ios/BackThread-iOS13-18.ipa
             artifacts/ios/BackThread-TrollStore-iOS14-17.tipa
-            artifacts/ios/BackThread-iOS13-14-rootful.deb
             artifacts/ios/BackThread-iOS15-18-rootless.deb
 
   macos-host:

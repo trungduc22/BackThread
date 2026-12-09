@@ -213,6 +213,10 @@ jobs:
           grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios12-rooted/Payload/BackThread.app/BackThread
           grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios-rooted/Payload/BackThread.app/BackThread
 
+          echo "=== Verified iOS 12-14 Rooted Mach-O load commands & libraries ==="
+          otool -l artifacts/ios12-rooted/Payload/BackThread.app/BackThread | grep -A 4 -E 'LC_VERSION_MIN_IPHONEOS|LC_BUILD_VERSION|LC_CODE_SIGNATURE|LC_DYLD' || true
+          otool -L artifacts/ios12-rooted/Payload/BackThread.app/BackThread
+
           python3 - <<'PY'
           from pathlib import Path
           import sys
@@ -225,7 +229,7 @@ jobs:
           assert s.macho(app12_stock / "BackThread", profile="ios12-universal")["signed"]
           assert s.macho(app12_rooted / "BackThread", profile="ios12-universal")["signed"]
           s.write_ipa(Path("artifacts/ios/BackThread-iOS12.ipa"), app12_stock)
-          s.debian(Path("artifacts/ios/BackThread-iOS12-rootful.deb"), control, app12_rooted)
+          s.debian(Path("artifacts/ios/BackThread-iOS12-14-rootful.deb"), control, app12_rooted)
 
           app13_stock = Path("artifacts/ios-stock/Payload/BackThread.app")
           app13_rooted = Path("artifacts/ios-rooted/Payload/BackThread.app")
@@ -233,7 +237,6 @@ jobs:
           assert s.macho(app13_rooted / "BackThread", profile="ios13")["signed"]
           s.write_ipa(Path("artifacts/ios/BackThread-iOS13-18.ipa"), app13_stock)
           s.write_tipa(Path("artifacts/ios/BackThread-TrollStore-iOS14-17.tipa"), app13_stock, require_signed=True)
-          s.debian(Path("artifacts/ios/BackThread-iOS13-14-rootful.deb"), control, app13_rooted)
           s.debian_rootless(Path("artifacts/ios/BackThread-iOS15-18-rootless.deb"), control, app13_rooted)
           PY
 
@@ -243,10 +246,9 @@ jobs:
           name: backthread-release-ios
           path: |
             artifacts/ios/BackThread-iOS12.ipa
-            artifacts/ios/BackThread-iOS12-rootful.deb
+            artifacts/ios/BackThread-iOS12-14-rootful.deb
             artifacts/ios/BackThread-iOS13-18.ipa
             artifacts/ios/BackThread-TrollStore-iOS14-17.tipa
-            artifacts/ios/BackThread-iOS13-14-rootful.deb
             artifacts/ios/BackThread-iOS15-18-rootless.deb
           if-no-files-found: error
 
@@ -324,8 +326,7 @@ jobs:
             BackThread-iOS12.ipa \
             BackThread-iOS13-18.ipa \
             BackThread-TrollStore-iOS14-17.tipa \
-            BackThread-iOS12-rootful.deb \
-            BackThread-iOS13-14-rootful.deb \
+            BackThread-iOS12-14-rootful.deb \
             BackThread-iOS15-18-rootless.deb; do
             test -s "$f" || { echo "Missing or empty asset: $f" >&2; exit 1; }
           done
@@ -336,8 +337,7 @@ jobs:
             BackThread-iOS12.ipa \
             BackThread-iOS13-18.ipa \
             BackThread-TrollStore-iOS14-17.tipa \
-            BackThread-iOS12-rootful.deb \
-            BackThread-iOS13-14-rootful.deb \
+            BackThread-iOS12-14-rootful.deb \
             BackThread-iOS15-18-rootless.deb > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
