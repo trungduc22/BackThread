@@ -606,10 +606,16 @@ internal static class MeshKvmFileDragTests
             await using var coord = new MeshCoordinator(tmpDir, key, maxPeerSessions: 8, localNodeId: "win-1366", enableOsHooks: false);
             coord.Layout.UpsertNode(new MeshNodeLayout("win-1366", "PC", "windows", "Master", 1366, 768, 1.0, 0, 0, true, true, true, true), preserveSavedPosition: false);
 
-            using var loop = new DuplexStreamPair();
-            await using var hostSide = new Connection(loop.HostEnd);
-            await using var peerSide = new Connection(loop.PeerEnd);
-            using var drain = peerSide.RunAsync((_, _, _) => ValueTask.CompletedTask, ct);
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            using var clientTcp = new TcpClient { NoDelay = true };
+            var connectTask = clientTcp.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port, ct);
+            using var serverTcp = await listener.AcceptTcpClientAsync(ct);
+            await connectTask;
+
+            await using var hostSide = new Connection(serverTcp.GetStream());
+            await using var peerSide = new Connection(clientTcp.GetStream());
+            var drain = peerSide.RunAsync((_, _, _) => ValueTask.CompletedTask, ct);
 
             var initHello = WireJson.Read<System.Text.Json.JsonElement>("""
                 {
@@ -619,7 +625,7 @@ internal static class MeshKvmFileDragTests
                   "capabilities": ["mesh-peer-v1", "file-drag-v1"]
                 }
                 """);
-            coord.RegisterPeerFromHello("ios-6", "iPhone", "192.168.1.6", hostSide, initHello, broadcastLayout: false);
+            coord.RegisterPeerFromHello("ios-6", "iPhone", "192.168.1.6", hostSide, initHello, key, null, broadcastLayout: false);
             Check.True(!coord.Layout.GetNode("ios-6")!.SupportsKvm);
             Check.True(coord.Layout.ResolveEdgeCrossing("win-1366", ScreenEdge.Right, 1365, 300, 24) is null);
 
