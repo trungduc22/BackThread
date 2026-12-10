@@ -159,6 +159,20 @@ jobs:
             throw "Missing compiled WinUI page: Pages/CompanionSurfacePage.xbf"
           }
 
+          $stage = 'artifacts/windows-portable'
+          New-Item -ItemType Directory -Path "$stage/config" -Force | Out-Null
+          Copy-Item 'artifacts/app-aot/*' $stage -Recurse -Force
+          Copy-Item 'artifacts/daemon-aot/BackThread.Daemon.exe' "$stage/BackThread.Daemon.exe" -Force
+          Copy-Item 'config/example.json' "$stage/config/example.json" -Force
+          Get-ChildItem $stage -Recurse -Filter '*.pdb' | Remove-Item -Force -ErrorAction SilentlyContinue
+
+      - name: Upload BackThread Windows Portable CI build
+        uses: actions/upload-artifact@v4
+        with:
+          name: BackThread-Windows-x64-CI
+          path: BackThread/artifacts/windows-portable
+          if-no-files-found: error
+
   macos-ios:
     runs-on: macos-latest
     steps:

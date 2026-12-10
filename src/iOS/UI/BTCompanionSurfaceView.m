@@ -67,7 +67,7 @@
 
 - (void)setupLayout {
     UIView *headerCard = [UIView new];
-    headerCard.backgroundColor = [BTTheme elevatedSurface];
+    headerCard.backgroundColor = [BTTheme elevatedColor];
     headerCard.layer.cornerRadius = 14.0;
     headerCard.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:headerCard];
@@ -205,7 +205,7 @@
 
 - (UIView *)buildGaugeCard:(NSDictionary *)w {
     UIView *card = [UIView new];
-    card.backgroundColor = [BTTheme elevatedSurface];
+    card.backgroundColor = [BTTheme elevatedColor];
     card.layer.cornerRadius = 11.0;
 
     NSString *label = [w[@"label"] isKindOfClass:NSString.class] ? w[@"label"] : @"Metric";
@@ -239,7 +239,7 @@
 
 - (UIView *)buildSlotGridCard:(NSDictionary *)w {
     UIView *card = [UIView new];
-    card.backgroundColor = [BTTheme elevatedSurface];
+    card.backgroundColor = [BTTheme elevatedColor];
     card.layer.cornerRadius = 12.0;
 
     NSString *wid = [w[@"id"] isKindOfClass:NSString.class] ? w[@"id"] : @"grid";
@@ -422,7 +422,7 @@
 
 - (UIView *)buildDialCard:(NSDictionary *)w {
     UIView *card = [UIView new];
-    card.backgroundColor = [BTTheme elevatedSurface];
+    card.backgroundColor = [BTTheme elevatedColor];
     card.layer.cornerRadius = 11.0;
 
     NSString *wid = [w[@"id"] isKindOfClass:NSString.class] ? w[@"id"] : @"dial";
@@ -465,7 +465,7 @@
 
 - (UIView *)buildFeedCard:(NSDictionary *)w {
     UIView *card = [UIView new];
-    card.backgroundColor = [BTTheme elevatedSurface];
+    card.backgroundColor = [BTTheme elevatedColor];
     card.layer.cornerRadius = 11.0;
 
     UIStackView *stack = [UIStackView new];
@@ -508,7 +508,7 @@
 
 - (UIView *)buildLocalClipboardCard {
     UIView *card = [UIView new];
-    card.backgroundColor = [BTTheme elevatedSurface];
+    card.backgroundColor = [BTTheme elevatedColor];
     card.layer.cornerRadius = 11.0;
 
     UIStackView *stack = [UIStackView new];

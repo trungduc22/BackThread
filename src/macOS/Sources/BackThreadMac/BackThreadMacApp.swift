@@ -1534,7 +1534,7 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             client?.sendControl(type: "clipboard.sync", body: wire)
         }
         clip.onRegisterBulkImageOffer = { [weak bulk] transferId, fileUrl in
-            let manifest = bulk?.registerOffer(transferId: transferId, sourceNodeId: id.pcId, targetNodeId: "*", bulkHost: hostIp, sourcePaths: [fileUrl])
+            let manifest = bulk?.registerOffer(transferId: transferId, sourceNodeId: id.pcId, targetNodeId: "*", bulkHost: hostIp, urls: [fileUrl])
             guard let manifest else { return nil }
             return (hostIp, manifest.bulkPort, id.fingerprintHex)
         }
@@ -1552,15 +1552,28 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
                 let useHost = BTTlsHostServer.normalizeRemoteAddress(host.isEmpty ? entry.info.remoteAddress : host)
                 let useFp = (fp?.isEmpty == false ? fp! : (entry.info.fingerprint ?? ""))
                 let dst = FileManager.default.temporaryDirectory.appendingPathComponent("clip-pull-\(transferId).png")
-                BTBulkTlsClient.pullItem(
-                    host: useHost, port: UInt16(port > 0 ? port : entry.info.bulkPort),
-                    expectedFingerprint: useFp, sessionKey: entry.sessionKey,
-                    transferId: transferId, itemIndex: 0, isDirectory: false, destinationUrl: dst
-                ) { res in
-                    if case .success = res, let data = try? Data(contentsOf: dst) {
+                let usePort = UInt16(port > 0 ? port : entry.info.bulkPort)
+                let sKey = entry.sessionKey
+                let devId = id.pcId
+                let devName = id.pcName
+                DispatchQueue.global(qos: .utility).async {
+                    do {
+                        _ = try BTBulkTlsClient.pullItemSync(
+                            host: useHost,
+                            bulkPort: usePort,
+                            expectedFingerprintHex: useFp,
+                            sessionKey: sKey,
+                            deviceId: devId,
+                            deviceName: devName,
+                            transferId: transferId,
+                            itemIndex: 0,
+                            isDirectory: false,
+                            destinationURL: dst
+                        )
+                        let data = try Data(contentsOf: dst)
                         try? FileManager.default.removeItem(at: dst)
                         done(data)
-                    } else {
+                    } catch {
                         done(nil)
                     }
                 }

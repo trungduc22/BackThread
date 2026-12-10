@@ -862,7 +862,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
         {
             _ = await BulkTlsClient.PullItemAsync(
                 host, port, fp, peer.SessionKey,
-                transferId, itemIndex: 0, isDirectory: false, tmpFile, null, ct).ConfigureAwait(false);
+                localNodeId, localName, transferId, 0, false, tmpFile, null, ct).ConfigureAwait(false);
             if (File.Exists(tmpFile))
                 return await File.ReadAllBytesAsync(tmpFile, ct).ConfigureAwait(false);
             return null;

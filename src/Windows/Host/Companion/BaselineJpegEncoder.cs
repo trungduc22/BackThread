@@ -210,7 +210,7 @@ public static class BaselineJpegEncoder
 
     private static int EncodeDu(
         ref BitWriter bw,
-        Span<int> naturalDct,
+        scoped ReadOnlySpan<int> naturalDct,
         int prevDc,
         (ushort Code, int Len)[] dcLut,
         (ushort Code, int Len)[] acLut)
