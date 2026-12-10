@@ -7,6 +7,7 @@
 #import "../Sensors/BTSensorPod.h"
 #import "../../Shared/Protocol/bt_wire.h"
 #import "../../Shared/Protocol/bt_input_wire.h"
+#import "../../Shared/Protocol/bt_spatial_dsp.h"
 #if BT_BUILD_ROOTED
 #import "../HID/BTHidBridgeClient.h"
 #import "../HID/BackThreadHIDProtocol.h"
@@ -764,6 +765,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
             if (peer->fd >= 0) close(peer->fd);
             [peer.writeLock unlock];
             [_audio stopPeer:peer->slot];
+            [_audio setSpatialRole:BT_SPATIAL_STEREO peer:peer->slot];
             [_audio setSyncAdditionalDelayMs:0 enabled:NO peer:peer->slot];
             [_tx lock];
             BOOL hadHello = peer->ready;
@@ -1032,7 +1034,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
         @"hybrid-media", @"buffered-media", @"top-bar-notifications",
         @"telemetry", @"audio-modes", @"sync",
         @"wifi-tls", @"adaptive-audio", @"offload-v2", @"rules",
-        @"multi-pc-v1", @"peer-mixer-v1", @"mesh-peer-v1", @"file-drag-v1"
+        @"multi-pc-v1", @"peer-mixer-v1", @"mesh-peer-v1", @"file-drag-v1", @"surround-v1"
     ] mutableCopy];
 #if BT_BUILD_ROOTED
     if ([[BTHidBridgeClient shared] ensureConnectedSync]) {
@@ -1042,7 +1044,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
 
     NSMutableDictionary *body = [@{
         @"agent": @"BackThread.Agent",
-        @"version": @"0.6.0",
+        @"version": @"0.7.0",
         @"simulated": @NO,
         @"deviceId": _deviceId ?: @"iphone",
         @"deviceName": self.deviceName ?: @"iPhone",
@@ -1362,6 +1364,37 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                 int delayMs = [b[@"additionalDelayMs"] isKindOfClass:NSNumber.class] ? [b[@"additionalDelayMs"] intValue] : 0;
                 [_audio setSyncAdditionalDelayMs:delayMs enabled:syncEn peer:peer->slot];
                 [self send:@"ok" body:@{@"enabled": @(syncEn), @"additionalDelayMs": @(delayMs)} reply:rid channel:h.channel peer:peer];
+            }
+            else if ([type isEqual:@"audio.surround.config"]) {
+                NSString *roleStr = [b[@"role"] isKindOfClass:NSString.class] ? b[@"role"] : @"stereo";
+                BTSpatialRole spatialRole = bt_spatial_role_from_name(roleStr.UTF8String);
+                [_audio setSpatialRole:spatialRole peer:peer->slot];
+                if (BTNumber(b[@"gain"]) || BTBoolean(b[@"muted"])) {
+                    float gainVal = BTNumber(b[@"gain"]) ? [b[@"gain"] floatValue] : peer->gain;
+                    if (!isfinite(gainVal) || gainVal < 0.0f) gainVal = 0.0f;
+                    if (gainVal > 1.5f) gainVal = 1.5f;
+                    BOOL mutedVal = BTBoolean(b[@"muted"]) ? [b[@"muted"] boolValue] : peer->muted;
+                    peer->gain = gainVal;
+                    peer->muted = mutedVal;
+                    [self applyMixerToPeer:peer];
+                }
+                BOOL hasSync = [b[@"syncEnabled"] isKindOfClass:NSNumber.class] || [b[@"additionalDelayMs"] isKindOfClass:NSNumber.class];
+                BOOL syncEn = [b[@"syncEnabled"] isKindOfClass:NSNumber.class] ? [b[@"syncEnabled"] boolValue] : YES;
+                int delayMs = [b[@"additionalDelayMs"] isKindOfClass:NSNumber.class] ? [b[@"additionalDelayMs"] intValue] : 0;
+                if (hasSync) {
+                    [_audio setSyncAdditionalDelayMs:delayMs enabled:syncEn peer:peer->slot];
+                }
+                [self send:@"ok" body:@{
+                    @"role": @(bt_spatial_role_name(spatialRole)),
+                    @"syncEnabled": @(syncEn),
+                    @"additionalDelayMs": @(delayMs)
+                } reply:rid channel:h.channel peer:peer];
+            }
+            else if ([type isEqual:@"audio.surround.test"]) {
+                uint32_t freqHz = BTNumber(b[@"freqHz"]) ? (uint32_t)MAX(80, MIN(4000, [b[@"freqHz"] intValue])) : 659u;
+                unsigned durationMs = BTNumber(b[@"durationMs"]) ? (unsigned)MAX(80, MIN(1200, [b[@"durationMs"] intValue])) : 350u;
+                [_audio playSpatialTingWithFreqHz:freqHz durationMs:durationMs peer:peer->slot];
+                [self send:@"ok" body:@{@"playing": @YES, @"freqHz": @(freqHz), @"durationMs": @(durationMs)} reply:rid channel:h.channel peer:peer];
             }
             else if ([type isEqual:@"audio.control.state"]) {
                 NSString *mode = [b[@"mode"] isKindOfClass:NSString.class] ? b[@"mode"] : @"Both";

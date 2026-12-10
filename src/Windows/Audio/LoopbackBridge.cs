@@ -89,7 +89,8 @@ public sealed class LoopbackBridge
         bool enableSilenceSleep = true,
         object? startPayload = null,
         Func<(float Gain, bool Muted)>? localMixer = null,
-        PcmProcessor? captureProcessor = null)
+        PcmProcessor? captureProcessor = null,
+        bool externalPcmFeed = false)
     {
         var profile = audioProfile ?? AdaptiveAudioProfile.ForRoute(TransportRouteKind.Usb);
         int packetMs = profile.PacketMs == 20 ? 20 : 10;
@@ -105,7 +106,7 @@ public sealed class LoopbackBridge
             ("ringCapacityMs", profile.RingCapacityMs)), ct);
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var captureTask = fixture ? Task.CompletedTask : CaptureLoopAsync(linked.Token, captureProcessor ?? Processor);
+        var captureTask = (fixture || externalPcmFeed) ? Task.CompletedTask : CaptureLoopAsync(linked.Token, captureProcessor ?? Processor);
         try
         {
             await Task.Factory.StartNew(

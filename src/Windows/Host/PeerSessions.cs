@@ -24,6 +24,8 @@ internal sealed class PeerSession : IDisposable
     private int meshPeerSupported;
     private int kvmSupported;
     private int fileDragSupported;
+    private int audioReceiverSupported;
+    private int surroundSupported;
     private string deviceKind = "ios";
     public required string Id { get; init; }
     public required string DeviceId { get; init; }
@@ -46,6 +48,8 @@ internal sealed class PeerSession : IDisposable
     public bool SupportsMeshPeer => Volatile.Read(ref meshPeerSupported) != 0;
     public bool SupportsKvm => Volatile.Read(ref kvmSupported) != 0;
     public bool SupportsFileDrag => Volatile.Read(ref fileDragSupported) != 0;
+    public bool SupportsAudioReceiver => Volatile.Read(ref audioReceiverSupported) != 0;
+    public bool SupportsSurround => Volatile.Read(ref surroundSupported) != 0;
     public string DeviceKind => Volatile.Read(ref deviceKind);
     public int ReportedPeerCount => Volatile.Read(ref reportedPeerCount);
     public volatile bool Ready;
@@ -66,6 +70,8 @@ internal sealed class PeerSession : IDisposable
         Volatile.Write(ref meshPeerSupported, names.Contains("mesh-peer-v1") ? 1 : 0);
         Volatile.Write(ref kvmSupported, names.Contains("kvm-v1") ? 1 : 0);
         Volatile.Write(ref fileDragSupported, names.Contains("file-drag-v1") ? 1 : 0);
+        Volatile.Write(ref audioReceiverSupported, names.Contains("pcm") || names.Contains("audio-receiver-v1") ? 1 : 0);
+        Volatile.Write(ref surroundSupported, names.Contains("surround-v1") ? 1 : 0);
     }
 
     public void SetPeerCount(int count) => Volatile.Write(ref reportedPeerCount, Math.Clamp(count, 1, 8));

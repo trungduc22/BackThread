@@ -155,8 +155,13 @@ public protocol BTMeshPeerClientDelegate: AnyObject, Sendable {
     func peerClientDidConnectMaster(_ masterInfo: BTMeshPeerInfo)
     func peerClientDidDisconnectMaster(masterPcId: String, reason: String)
     func peerClientDidReceiveInputFrame(masterPcId: String, payload: Data)
+    func peerClientDidReceiveAudioFrame(masterPcId: String, payload: Data)
     func peerClientDidReceiveMeshMessage(masterPcId: String, type: String, body: [String: Any], replyId: String?)
     func peerClientDidLog(_ line: String)
+}
+
+public extension BTMeshPeerClientDelegate {
+    func peerClientDidReceiveAudioFrame(masterPcId: String, payload: Data) {}
 }
 
 /// Outbound pinned-TLS `BTH1` Peer Client allowing macOS to join a Windows (or macOS) Master Hub.
@@ -263,6 +268,10 @@ public final class BTMeshPeerClient: @unchecked Sendable {
 
     public func sendInputFrame(_ payload: Data) {
         sendRawFrame(channel: .input, payload: payload)
+    }
+
+    public func sendAudioFrame(_ pcmPayload: Data) {
+        sendRawFrame(channel: .audio, payload: pcmPayload)
     }
 
     public func sendControl(type: String, body: [String: Any], channel: BTLogicalChannel = .control, id: String? = UUID().uuidString.lowercased(), replyTo: String? = nil) {
@@ -464,7 +473,11 @@ public final class BTMeshPeerClient: @unchecked Sendable {
             delegate?.peerClientDidReceiveInputFrame(masterPcId: master.pcId, payload: frame.payload)
             return
         }
-        if frame.channel == .audio || frame.channel == .files {
+        if frame.channel == .audio {
+            delegate?.peerClientDidReceiveAudioFrame(masterPcId: master.pcId, payload: frame.payload)
+            return
+        }
+        if frame.channel == .files {
             return
         }
         guard let msg = try? BTWireCodec.decodeMessage(frame.payload) else { return }
@@ -480,7 +493,7 @@ public final class BTMeshPeerClient: @unchecked Sendable {
                 "bulkPort": Int(localBulkPort),
                 "fingerprint": localFingerprintHex,
                 "screenMetrics": metrics.toDictionary(),
-                "capabilities": ["mesh-peer-v1", "kvm-v1", "file-drag-v1"]
+                "capabilities": ["mesh-peer-v1", "kvm-v1", "file-drag-v1", "audio-receiver-v1", "surround-v1"]
             ]
             sendControl(type: "ok", body: okBody, replyTo: msg.id)
 
@@ -505,7 +518,22 @@ public final class BTMeshPeerClient: @unchecked Sendable {
         case "ping":
             sendControl(type: "pong", body: [:], replyTo: msg.id)
 
-        case "mesh.layout.sync", "mesh.screen.update", "kvm.release", "filedrag.offer", "filedrag.cancel":
+        case "audio.sync.ping":
+            let t2Us = DispatchTime.now().uptimeNanoseconds / 1000
+            let t1Us = (msg.body["t1HostSendUs"] as? NSNumber)?.int64Value ?? 0
+            let gen = (msg.body["clockGeneration"] as? NSNumber)?.intValue ?? 1
+            let t3Us = DispatchTime.now().uptimeNanoseconds / 1000
+            sendControl(type: "ok", body: [
+                "t1HostSendUs": t1Us,
+                "t2DeviceRecvUs": Int64(t2Us),
+                "t3DeviceSendUs": Int64(t3Us),
+                "clockGeneration": gen,
+                "hardwareOutputLatencyMs": 24.0
+            ], channel: frame.channel, replyTo: msg.id)
+
+        case "mesh.layout.sync", "mesh.screen.update", "kvm.release", "filedrag.offer", "filedrag.cancel",
+             "audio.start", "audio.stop", "audio.volume", "audio.sync.config", "audio.surround.config",
+             "audio.surround.test", "audio.source.select", "audio.stats":
             delegate?.peerClientDidReceiveMeshMessage(masterPcId: master.pcId, type: msg.type, body: msg.body, replyId: msg.id)
 
         default:

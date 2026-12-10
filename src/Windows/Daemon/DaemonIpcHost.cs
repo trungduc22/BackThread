@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using BackThread.Desktop;
+using BackThread.Audio;
 using BackThread.Host;
 using BackThread.Host.Mesh;
 using BackThread.Host.StreamDeck;
@@ -239,6 +240,30 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         {
             runtime.StartSyncCalibrationBeep();
             return Done(WireJson.Object(("started", true)));
+        });
+        Register(DaemonOperations.AudioSurroundStatus, (_, _) => Done(runtime.GetSurroundStatusSnapshot()));
+        Register(DaemonOperations.AudioSurroundSet, async (p, ct) =>
+        {
+            var req = WireJson.Read<SurroundSetRequest>(p, Json)
+                ?? throw new InvalidDataException("Invalid surround settings payload");
+            return await runtime.SetSurroundAsync(req, ct).ConfigureAwait(false);
+        });
+        Register(DaemonOperations.AudioSurroundSpeakerSet, async (p, ct) =>
+        {
+            var req = WireJson.Read<SurroundSpeakerUpdateRequest>(p, Json)
+                ?? throw new InvalidDataException("Invalid surround speaker payload");
+            return await runtime.UpdateSurroundSpeakerAsync(req, ct).ConfigureAwait(false);
+        });
+        Register(DaemonOperations.AudioSurroundPresetApply, async (p, ct) =>
+        {
+            var req = WireJson.Read<SurroundPresetRequest>(p, Json)
+                ?? throw new InvalidDataException("Invalid surround preset payload");
+            return await runtime.ApplySurroundPresetAsync(req.Preset, ct).ConfigureAwait(false);
+        });
+        Register(DaemonOperations.AudioSurroundTestSweep, (p, _) =>
+        {
+            string? nodeId = OptionalString(p, "nodeId", 128);
+            return Done(runtime.StartSurroundTestSweep(nodeId));
         });
 
         Register(DaemonOperations.MediaStatus, async (_, ct) =>

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using BackThread.Audio;
 using BackThread.Transport;
 
 namespace BackThread.Host.Mesh;
@@ -64,6 +65,9 @@ public sealed class MeshCoordinator : IAsyncDisposable
     private MdnsBrowser? mdnsBrowser;
     private WindowsKvmBackend? kvmBackend;
     private WindowsFileDragBackend? fileDragBackend;
+    private WasapiPcmRenderer? peerAudioRenderer;
+    private CancellationTokenSource? peerSourceCaptureCts;
+    private Task? peerSourceCaptureTask;
     private Timer? kvmHeartbeatTimer;
 
     private CancellationTokenSource? peerClientCts;
@@ -165,6 +169,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
         if (enableOsHooks)
         {
             StartOsBackends();
+            peerAudioRenderer = new WasapiPcmRenderer();
             mdnsBrowser = new MdnsBrowser();
             mdnsBrowser.Start();
         }
@@ -1195,6 +1200,11 @@ public sealed class MeshCoordinator : IAsyncDisposable
                                 HandleIncomingInputFrame(master.PcId, frame.Payload);
                                 return;
                             }
+                            if (frame.Channel == LogicalChannel.Audio)
+                            {
+                                peerAudioRenderer?.EnqueuePcm(frame.Payload);
+                                return;
+                            }
                             if (message is null) return;
 
                             if (message.Type == "hello")
@@ -1210,9 +1220,12 @@ public sealed class MeshCoordinator : IAsyncDisposable
                                     ("bulkPort", BulkPort),
                                     ("fingerprint", localFingerprint),
                                     ("screenMetrics", metrics),
-                                    ("capabilities", new[] { "mesh-peer-v1", "kvm-v1", "file-drag-v1" })), replyTo: message.Id), token);
+                                    ("capabilities", new[] { "mesh-peer-v1", "kvm-v1", "file-drag-v1", "audio-receiver-v1", "surround-v1" })), replyTo: message.Id), token);
                                 return;
                             }
+
+                            if (await TryHandlePeerAudioMessageAsync(frame, message, conn, token))
+                                return;
 
                             if (await TryHandleMeshMessageAsync(master.PcId, frame, message, conn, token))
                                 return;
@@ -1223,6 +1236,8 @@ public sealed class MeshCoordinator : IAsyncDisposable
                     }
                     finally
                     {
+                        StopPeerSourceCapture();
+                        peerAudioRenderer?.Stop();
                         UnregisterPeer(master.PcId);
                         lock (stateGate)
                         {
@@ -1248,6 +1263,177 @@ public sealed class MeshCoordinator : IAsyncDisposable
 
             try { await Task.Delay(connectedOnce ? 1000 : 3000, ct); } catch { break; }
         }
+    }
+
+    private async Task<bool> TryHandlePeerAudioMessageAsync(Frame frame, Message m, Connection conn, CancellationToken ct)
+    {
+        switch (m.Type)
+        {
+            case "audio.start":
+            {
+                int primeMs = m.Body.TryGetProperty("primeMs", out var pEl) && pEl.TryGetInt32(out int pm) ? pm : 50;
+                int ringMs = m.Body.TryGetProperty("ringCapacityMs", out var rEl) && rEl.TryGetInt32(out int rm) ? rm : 400;
+                if (peerAudioRenderer is not null)
+                {
+                    peerAudioRenderer.ConfigureStream(primeMs, ringMs);
+                    peerAudioRenderer.Start();
+                }
+                if (!string.IsNullOrEmpty(m.Id))
+                    await conn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(("ready", true)), replyTo: m.Id), ct);
+                return true;
+            }
+            case "audio.stop":
+                peerAudioRenderer?.Stop();
+                if (!string.IsNullOrEmpty(m.Id))
+                    await conn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(("stopped", true)), replyTo: m.Id), ct);
+                return true;
+            case "audio.volume":
+            {
+                float gain = m.Body.TryGetProperty("value", out var vEl) && vEl.TryGetDouble(out double dv) ? (float)dv : 1.0f;
+                bool muted = m.Body.TryGetProperty("muted", out var muEl) && muEl.ValueKind == JsonValueKind.True;
+                peerAudioRenderer?.SetGain(gain, muted);
+                if (!string.IsNullOrEmpty(m.Id))
+                    await conn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(("value", gain), ("muted", muted)), replyTo: m.Id), ct);
+                return true;
+            }
+            case "audio.sync.ping":
+            {
+                long t2Us = (long)MonotonicUs();
+                double hwMs = peerAudioRenderer?.HardwareOutputLatencyMs ?? 24.0;
+                long t3Us = (long)MonotonicUs();
+                if (!string.IsNullOrEmpty(m.Id))
+                {
+                    await conn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(
+                        ("t1HostSendUs", m.Body.TryGetProperty("t1HostSendUs", out var t1El) && t1El.TryGetInt64(out long t1) ? t1 : 0L),
+                        ("t2DeviceRecvUs", t2Us),
+                        ("t3DeviceSendUs", t3Us),
+                        ("clockGeneration", 1),
+                        ("hardwareOutputLatencyMs", hwMs)), replyTo: m.Id), ct);
+                }
+                return true;
+            }
+            case "audio.stats":
+            {
+                if (!string.IsNullOrEmpty(m.Id))
+                {
+                    long bufBytes = peerAudioRenderer is not null ? (long)Math.Round(peerAudioRenderer.BufferedMs * 192.0) : 0L;
+                    await conn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(
+                        ("bufferedBytes", bufBytes),
+                        ("droppedBytes", peerAudioRenderer?.DroppedBytes ?? 0L),
+                        ("silenceBytes", peerAudioRenderer?.SilenceBytes ?? 0L),
+                        ("hardwareOutputLatencyMs", peerAudioRenderer?.HardwareOutputLatencyMs ?? 24.0),
+                        ("routeTypes", new[] { "DesktopSpeakers" })), replyTo: m.Id), ct);
+                }
+                return true;
+            }
+            case "audio.sync.config":
+            {
+                bool en = m.Body.TryGetProperty("enabled", out var eEl) && eEl.ValueKind == JsonValueKind.True;
+                int delayMs = m.Body.TryGetProperty("additionalDelayMs", out var dEl) && dEl.TryGetInt32(out int d) ? d : 0;
+                peerAudioRenderer?.SetSyncAdditionalDelayMs(delayMs, en);
+                if (!string.IsNullOrEmpty(m.Id))
+                    await conn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(("enabled", en), ("additionalDelayMs", delayMs)), replyTo: m.Id), ct);
+                return true;
+            }
+            case "audio.surround.config":
+            {
+                string? roleName = m.Body.TryGetProperty("role", out var rEl) ? rEl.GetString() : "stereo";
+                var role = SpatialSpeakerRoleExtensions.Parse(roleName);
+                peerAudioRenderer?.SetSpatialRole(role);
+                if (m.Body.TryGetProperty("gain", out var gEl) && gEl.TryGetDouble(out double gv))
+                {
+                    bool muted = m.Body.TryGetProperty("muted", out var muEl) && muEl.ValueKind == JsonValueKind.True;
+                    peerAudioRenderer?.SetGain((float)gv, muted);
+                }
+                if (m.Body.TryGetProperty("additionalDelayMs", out var dEl) && dEl.TryGetInt32(out int dm))
+                {
+                    bool syncEn = !m.Body.TryGetProperty("syncEnabled", out var sEl) || sEl.ValueKind == JsonValueKind.True;
+                    peerAudioRenderer?.SetSyncAdditionalDelayMs(dm, syncEn);
+                }
+                if (!string.IsNullOrEmpty(m.Id))
+                    await conn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(("role", role.ToWireName())), replyTo: m.Id), ct);
+                return true;
+            }
+            case "audio.surround.test":
+            {
+                int freqHz = m.Body.TryGetProperty("freqHz", out var fEl) && fEl.TryGetInt32(out int f) ? f : 659;
+                int durMs = m.Body.TryGetProperty("durationMs", out var dEl) && dEl.TryGetInt32(out int d) ? d : 350;
+                if (peerAudioRenderer is not null)
+                {
+                    peerAudioRenderer.Start();
+                    peerAudioRenderer.PlayTing(freqHz, durMs);
+                }
+                if (!string.IsNullOrEmpty(m.Id))
+                    await conn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(("playing", true)), replyTo: m.Id), ct);
+                return true;
+            }
+            case "audio.source.select":
+            {
+                bool active = m.Body.TryGetProperty("enabled", out var eEl) && eEl.ValueKind == JsonValueKind.True;
+                if (active)
+                {
+                    peerAudioRenderer?.Stop();
+                    StartPeerSourceCapture(conn);
+                }
+                else
+                {
+                    StopPeerSourceCapture();
+                }
+                if (!string.IsNullOrEmpty(m.Id))
+                    await conn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(("capturing", active)), replyTo: m.Id), ct);
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+
+    private void StartPeerSourceCapture(Connection conn)
+    {
+        StopPeerSourceCapture();
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        peerSourceCaptureCts = new CancellationTokenSource();
+        var ct = peerSourceCaptureCts.Token;
+        peerSourceCaptureTask = Task.Run(() =>
+        {
+            const int FrameBytes = PcmRing.BytesPer10Ms;
+            byte[] acc = new byte[FrameBytes];
+            int accLen = 0;
+
+            WasapiCapture.Run(pcm =>
+            {
+                if (ct.IsCancellationRequested) return;
+                int off = 0;
+                while (off < pcm.Length)
+                {
+                    int take = Math.Min(FrameBytes - accLen, pcm.Length - off);
+                    pcm.Slice(off, take).CopyTo(acc.AsSpan(accLen));
+                    accLen += take;
+                    off += take;
+                    if (accLen == FrameBytes)
+                    {
+                        byte[] copy = new byte[FrameBytes];
+                        Buffer.BlockCopy(acc, 0, copy, 0, FrameBytes);
+                        conn.SendFrameAsync(LogicalChannel.Audio, copy, MonotonicUs(), ct).GetAwaiter().GetResult();
+                        accLen = 0;
+                    }
+                }
+            }, _ => { }, ct);
+        }, ct);
+    }
+
+    private void StopPeerSourceCapture()
+    {
+        var cts = peerSourceCaptureCts;
+        peerSourceCaptureCts = null;
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+        peerSourceCaptureTask = null;
     }
 
     private async Task BroadcastLayoutSyncAsync(CancellationToken ct)
@@ -1383,6 +1569,8 @@ public sealed class MeshCoordinator : IAsyncDisposable
 
         if (OperatingSystem.IsWindows())
         {
+            StopPeerSourceCapture();
+            peerAudioRenderer?.Dispose();
             kvmBackend?.Dispose();
             fileDragBackend?.Dispose();
         }

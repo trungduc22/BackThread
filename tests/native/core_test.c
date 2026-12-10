@@ -1,7 +1,9 @@
 #include "../../src/Shared/Protocol/bt_wire.h"
 #include "../../src/Shared/Protocol/bt_input_wire.h"
+#include "../../src/Shared/Protocol/bt_spatial_dsp.h"
 #include "../../src/iOS/AudioReceiver/BTPcmRing.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -124,6 +126,114 @@ static void test_input_wire(void) {
     assert(bt_input_decode(buf, 24u, &ev_out, NULL, NULL) != 0);
 }
 
+static void test_spatial_dsp(void) {
+    assert(bt_spatial_role_from_name("FL") == BT_SPATIAL_FL);
+    assert(bt_spatial_role_from_name("FrontRight") == BT_SPATIAL_FR);
+    assert(bt_spatial_role_from_name("Center") == BT_SPATIAL_CENTER);
+    assert(bt_spatial_role_from_name("SL") == BT_SPATIAL_SL);
+    assert(bt_spatial_role_from_name("sr") == BT_SPATIAL_SR);
+    assert(bt_spatial_role_from_name("sub") == BT_SPATIAL_SUB);
+    assert(bt_spatial_role_from_name("unknown") == BT_SPATIAL_STEREO);
+    assert(strcmp(bt_spatial_role_name(BT_SPATIAL_SUB), "sub") == 0);
+
+    /* FL / FR / MONO / SL / SR matrix */
+    BTSpatialState st;
+    bt_spatial_init(&st, BT_SPATIAL_FL);
+    float fl_buf[4] = {0.6f, -0.4f, -0.2f, 0.8f};
+    bt_spatial_apply_f32(&st, fl_buf, 2u);
+    assert(fabsf(fl_buf[0] - 0.6f) < 1e-5f && fabsf(fl_buf[1] - 0.6f) < 1e-5f);
+    assert(fabsf(fl_buf[2] + 0.2f) < 1e-5f && fabsf(fl_buf[3] + 0.2f) < 1e-5f);
+
+    bt_spatial_set_role(&st, BT_SPATIAL_FR);
+    float fr_buf[2] = {0.6f, -0.4f};
+    bt_spatial_apply_f32(&st, fr_buf, 1u);
+    assert(fabsf(fr_buf[0] + 0.4f) < 1e-5f && fabsf(fr_buf[1] + 0.4f) < 1e-5f);
+
+    bt_spatial_set_role(&st, BT_SPATIAL_MONO);
+    float mono_buf[2] = {0.6f, -0.2f};
+    bt_spatial_apply_f32(&st, mono_buf, 1u);
+    assert(fabsf(mono_buf[0] - 0.2f) < 1e-5f && fabsf(mono_buf[1] - 0.2f) < 1e-5f);
+
+    bt_spatial_set_role(&st, BT_SPATIAL_SL);
+    float sl_buf[2] = {0.8f, 0.2f};
+    bt_spatial_apply_f32(&st, sl_buf, 1u);
+    float exp_sl = 0.70710678f * 0.8f - 0.5f * 0.2f;
+    assert(fabsf(sl_buf[0] - exp_sl) < 1e-4f && fabsf(sl_buf[1] - exp_sl) < 1e-4f);
+
+    bt_spatial_set_role(&st, BT_SPATIAL_SR);
+    float sr_buf[2] = {0.8f, 0.2f};
+    bt_spatial_apply_f32(&st, sr_buf, 1u);
+    float exp_sr = 0.70710678f * 0.2f - 0.5f * 0.8f;
+    assert(fabsf(sr_buf[0] - exp_sr) < 1e-4f && fabsf(sr_buf[1] - exp_sr) < 1e-4f);
+
+    /* Center 120 Hz HPF rejects DC after settling and passes 1 kHz */
+    bt_spatial_set_role(&st, BT_SPATIAL_CENTER);
+    float dc[4800 * 2];
+    for (size_t i = 0; i < 4800u * 2u; ++i) dc[i] = 0.5f;
+    bt_spatial_apply_f32(&st, dc, 4800u);
+    assert(fabsf(dc[4799u * 2u]) < 0.02f);
+
+    bt_spatial_reset(&st);
+    float hi[480 * 2];
+    for (size_t i = 0; i < 480u; ++i) {
+        float s = 0.5f * sinf(2.0f * 3.14159265f * 1000.0f * (float)i / 48000.0f);
+        hi[i * 2u] = hi[i * 2u + 1u] = s;
+    }
+    bt_spatial_apply_f32(&st, hi, 480u);
+    float peak_hi = 0.0f;
+    for (size_t i = 240u; i < 480u; ++i) {
+        float a = fabsf(hi[i * 2u]);
+        if (a > peak_hi) peak_hi = a;
+    }
+    assert(peak_hi > 0.45f);
+
+    /* Sub 120 Hz LPF passes 60 Hz strongly and attenuates 2 kHz > 24 dB */
+    bt_spatial_set_role(&st, BT_SPATIAL_SUB);
+    float lo[1600 * 2];
+    for (size_t i = 0; i < 1600u; ++i) {
+        float s = 0.5f * sinf(2.0f * 3.14159265f * 60.0f * (float)i / 48000.0f);
+        lo[i * 2u] = lo[i * 2u + 1u] = s;
+    }
+    bt_spatial_apply_f32(&st, lo, 1600u);
+    float peak_lo = 0.0f;
+    for (size_t i = 800u; i < 1600u; ++i) {
+        float a = fabsf(lo[i * 2u]);
+        if (a > peak_lo) peak_lo = a;
+    }
+    assert(peak_lo > 0.40f);
+
+    bt_spatial_reset(&st);
+    float rej[1600 * 2];
+    for (size_t i = 0; i < 1600u; ++i) {
+        float s = 0.5f * sinf(2.0f * 3.14159265f * 2000.0f * (float)i / 48000.0f);
+        rej[i * 2u] = rej[i * 2u + 1u] = s;
+    }
+    bt_spatial_apply_f32(&st, rej, 1600u);
+    float peak_rej = 0.0f;
+    for (size_t i = 800u; i < 1600u; ++i) {
+        float a = fabsf(rej[i * 2u]);
+        if (a > peak_rej) peak_rej = a;
+    }
+    assert(peak_rej < 0.02f);
+
+    /* Mute / Gain */
+    bt_spatial_set_role(&st, BT_SPATIAL_STEREO);
+    bt_spatial_set_gain(&st, 0.5f, true);
+    int16_t s16[4] = {10000, -10000, 4000, -4000};
+    bt_spatial_apply_s16(&st, s16, 2u);
+    assert(s16[0] == 0 && s16[1] == 0 && s16[2] == 0 && s16[3] == 0);
+
+    /* Ting chime non-zero and decays cleanly */
+    int16_t ting[960 * 2];
+    bt_spatial_generate_ting_s16(ting, 960u, 240u, 16800u, 659u);
+    int16_t max_ting = 0;
+    for (size_t i = 0; i < 960u * 2u; ++i) {
+        int a = ting[i] < 0 ? -ting[i] : ting[i];
+        if (a > max_ting) max_ting = (int16_t)a;
+    }
+    assert(max_ting > 5000);
+}
+
 int main(void) {
     assert(BT_HEADER_SIZE == 24);
 
@@ -148,8 +258,10 @@ int main(void) {
     BTHeader ch9 = {16, 9, 1, 0}; assert(bt_header_encode(header, &ch9) != 0);
 
     test_input_wire();
+    test_spatial_dsp();
 
     static BTMixer mixer;
+    assert(BT_MAX_PEERS == 8);
     assert(bt_mixer_init(&mixer));
     bt_mixer_configure(&mixer.peers[0], 480, 480, 4800);
     atomic_store(&mixer.peers[0].active, true);
@@ -162,6 +274,20 @@ int main(void) {
     int16_t output[960];
     bt_mixer_render(&mixer, output, 480);
     for (size_t i = 0; i < 960u; ++i) assert(output[i] == 4096);
-    puts("PASS native protocol, input wire, and PCM ring");
+
+    /* Peer slot 7 (8th speaker) with spatial FL role */
+    bt_mixer_configure(&mixer.peers[7], 480, 480, 4800);
+    bt_mixer_set_spatial_role(&mixer.peers[7], BT_SPATIAL_FL);
+    atomic_store(&mixer.peers[7].active, true);
+    uint8_t asym[1920];
+    for (size_t f = 0; f < 480u; ++f) {
+        asym[f * 4u + 0u] = 0x00; asym[f * 4u + 1u] = 0x20; /* L = 8192 */
+        asym[f * 4u + 2u] = 0x00; asym[f * 4u + 3u] = 0x00; /* R = 0 */
+    }
+    assert(bt_mixer_push(&mixer, 7, asym, sizeof(asym)) == 480);
+    bt_mixer_render(&mixer, output, 480);
+    assert(output[0] == 8192 && output[1] == 8192);
+
+    puts("PASS native protocol, input wire, spatial DSP, and PCM ring");
     return 0;
 }

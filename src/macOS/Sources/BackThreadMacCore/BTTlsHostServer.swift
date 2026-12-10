@@ -52,6 +52,7 @@ public protocol BTHostServerDelegate: AnyObject, Sendable {
     func hostDidConnectMeshPeer(_ peer: BTMeshPeerInfo)
     func hostDidDisconnectMeshPeer(peerId: String)
     func hostDidReceiveInputFrame(peerId: String, payload: Data)
+    func hostDidReceiveAudioFrame(peerId: String, payload: Data)
     func hostDidReceiveMeshMessage(peerId: String, type: String, body: [String: Any], replyId: String?)
 }
 
@@ -59,6 +60,7 @@ public extension BTHostServerDelegate {
     func hostDidConnectMeshPeer(_ peer: BTMeshPeerInfo) {}
     func hostDidDisconnectMeshPeer(peerId: String) {}
     func hostDidReceiveInputFrame(peerId: String, payload: Data) {}
+    func hostDidReceiveAudioFrame(peerId: String, payload: Data) {}
     func hostDidReceiveMeshMessage(peerId: String, type: String, body: [String: Any], replyId: String?) {}
 }
 
@@ -68,6 +70,8 @@ public final class BTTlsHostServer: @unchecked Sendable {
     public let port: UInt16
     public let maxPeerSessions: Int
     public var bulkPort: UInt16 = 0
+    public var multiSpeakerBroadcastEnabled: Bool = false
+    public var excludedAudioSourcePeerId: String?
     public var localScreenMetricsProvider: (@Sendable () -> BTScreenMetrics)?
     public weak var delegate: BTHostServerDelegate?
 
@@ -211,7 +215,27 @@ public final class BTTlsHostServer: @unchecked Sendable {
 
     public func sendAudioPacket(_ pcm3840: Data) {
         stateLock.lock()
-        let peer = resolvePrimaryAudioPeerLocked()
+        let broadcast = multiSpeakerBroadcastEnabled
+        let excluded = excludedAudioSourcePeerId?.lowercased()
+        if broadcast {
+            let targets = peers.values.filter {
+                $0.isReady && $0.audioStreaming && ($0.deviceId.lowercased() != excluded && $0.peerId.lowercased() != excluded)
+            }
+            stateLock.unlock()
+            for p in targets {
+                p.sendRawFrame(channel: .audio, payload: pcm3840)
+            }
+        } else {
+            let peer = resolvePrimaryAudioPeerLocked()
+            stateLock.unlock()
+            guard let peer, peer.isReady, peer.audioStreaming else { return }
+            peer.sendRawFrame(channel: .audio, payload: pcm3840)
+        }
+    }
+
+    public func sendAudioPacket(_ pcm3840: Data, to peerId: String) {
+        stateLock.lock()
+        let peer = peers[peerId]
         stateLock.unlock()
         guard let peer, peer.isReady, peer.audioStreaming else { return }
         peer.sendRawFrame(channel: .audio, payload: pcm3840)
@@ -219,18 +243,60 @@ public final class BTTlsHostServer: @unchecked Sendable {
 
     public func startRemoteAudio(gain: Float = 1.0, muted: Bool = false) {
         stateLock.lock()
-        let peer = resolvePrimaryAudioPeerLocked()
-        stateLock.unlock()
-        guard let peer, peer.isReady else { return }
-        peer.startAudio(gain: gain, muted: muted)
+        let broadcast = multiSpeakerBroadcastEnabled
+        let excluded = excludedAudioSourcePeerId?.lowercased()
+        if broadcast {
+            let targets = peers.values.filter {
+                $0.isReady && $0.supportsAudioReceiver && ($0.deviceId.lowercased() != excluded && $0.peerId.lowercased() != excluded)
+            }
+            stateLock.unlock()
+            for p in targets {
+                p.startAudio(gain: gain, muted: muted)
+            }
+        } else {
+            let peer = resolvePrimaryAudioPeerLocked()
+            stateLock.unlock()
+            guard let peer, peer.isReady else { return }
+            peer.startAudio(gain: gain, muted: muted)
+        }
     }
 
     public func stopRemoteAudio() {
         stateLock.lock()
-        let peer = resolvePrimaryAudioPeerLocked()
-        stateLock.unlock()
-        guard let peer, peer.isReady else { return }
-        peer.stopAudio()
+        let broadcast = multiSpeakerBroadcastEnabled
+        if broadcast {
+            let targets = peers.values.filter { $0.isReady && $0.audioStreaming }
+            stateLock.unlock()
+            for p in targets {
+                p.stopAudio()
+            }
+        } else {
+            let peer = resolvePrimaryAudioPeerLocked()
+            stateLock.unlock()
+            guard let peer, peer.isReady else { return }
+            peer.stopAudio()
+        }
+    }
+
+    public func sendSurroundConfig(to peerId: String, role: String, gain: Float, muted: Bool, additionalDelayMs: Int, syncEnabled: Bool) {
+        sendControl(to: peerId, type: "audio.surround.config", body: [
+            "role": role,
+            "gain": Double(gain),
+            "muted": muted,
+            "additionalDelayMs": additionalDelayMs,
+            "syncEnabled": syncEnabled
+        ])
+    }
+
+    public func sendSurroundTest(to peerId: String, freqHz: UInt32, durationMs: UInt32 = 350) {
+        sendControl(to: peerId, type: "audio.surround.test", body: [
+            "freqHz": Int(freqHz),
+            "durationMs": Int(durationMs)
+        ])
+    }
+
+    public func sendAudioSourceSelect(to peerId: String, enabled: Bool) {
+        sendControl(to: peerId, type: "audio.source.select", body: ["enabled": enabled])
     }
 
     private func resolvePrimaryAudioPeerLocked() -> PeerSession? {
@@ -523,6 +589,7 @@ private final class PeerSession: @unchecked Sendable {
     private(set) var audioStreaming = false
     private(set) var isMeshPeer = false
     private(set) var isDesktopMeshOnly = false
+    private(set) var supportsAudioReceiver = false
     private var deviceKind: String
     private var pingTimer: DispatchSourceTimer?
 
@@ -567,7 +634,7 @@ private final class PeerSession: @unchecked Sendable {
             "capabilities": [
                 "hybrid-media", "top-bar-notifications", "audio-modes",
                 "sync", "wifi-tls", "offload-v2", "multi-pc-v1", "peer-mixer-v1",
-                "mesh-peer-v1", "kvm-v1", "file-drag-v1"
+                "mesh-peer-v1", "kvm-v1", "file-drag-v1", "audio-receiver-v1", "surround-v1"
             ]
         ]
         sendMessage(type: "hello", body: helloBody, channel: .control, id: UUID().uuidString.lowercased())
@@ -671,7 +738,11 @@ private final class PeerSession: @unchecked Sendable {
             server?.delegate?.hostDidReceiveInputFrame(peerId: peerId, payload: frame.payload)
             return
         }
-        if frame.channel == .audio || frame.channel == .files {
+        if frame.channel == .audio {
+            server?.delegate?.hostDidReceiveAudioFrame(peerId: peerId, payload: frame.payload)
+            return
+        }
+        if frame.channel == .files {
             return
         }
 
@@ -683,12 +754,14 @@ private final class PeerSession: @unchecked Sendable {
                 let dk = ((msg.body["deviceKind"] as? String) ?? deviceKind).lowercased()
                 let meshCap = caps.contains("mesh-peer-v1") || caps.contains("kvm-v1") || caps.contains("file-drag-v1")
                 let desktopOnly = meshCap && !caps.contains("peer-mixer-v1") && (dk == "windows" || dk == "macos")
+                let audioRecvCap = caps.contains("pcm") || caps.contains("audio-receiver-v1")
 
                 lock.lock()
                 isReady = true
                 deviceKind = dk
                 isMeshPeer = meshCap
                 isDesktopMeshOnly = desktopOnly
+                supportsAudioReceiver = audioRecvCap
                 lock.unlock()
 
                 server?.delegate?.hostDidLog("Connected to \(deviceName) (\(dk), \(deviceId))")

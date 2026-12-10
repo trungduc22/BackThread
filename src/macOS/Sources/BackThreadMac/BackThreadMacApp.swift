@@ -185,6 +185,15 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
     var audioOutputMode = "Both"
     var focusPolicy = "Auto"
 
+    // Stage 3: Synchronized Multi-Device Surround Sound
+    var surroundEnabled = false
+    var surroundPreset = "5.1"
+    var surroundSourceNodeId = BTSurroundCoordinator.localSourceId
+    var surroundSpeakers: [BTSurroundSpeakerState] = []
+    var surroundSweepActive = false
+    var activeSweepNodeId: String?
+    var surroundTargetGroupLatencyMs: Double = 0.0
+
     var offloadUrlText = ""
     var qualityCap = "auto"
     var customYtDlpPath = ""
@@ -221,6 +230,13 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
     private let pairingManager = BTPairingManager()
     private var identity: BTHostIdentity?
     private var audioTap: Any?
+    private var peerSourceTap: Any?
+    nonisolated private let macAudioReceiver = BTAudioReceiverMac()
+    private let surroundCoordinator = BTSurroundCoordinator(
+        configURL: BTLanIdentityStore.defaultSupportDirectory().appendingPathComponent("surround-audio.json")
+    )
+    private var relayPcmBuffer = Data()
+    private var surroundSweepTask: Task<Void, Never>?
     private let offloadService = BTVideoOffloadService()
     private let nowPlaying = BTNowPlayingBridge()
     private let notifications = BTNotificationBridge()
@@ -309,6 +325,19 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
                 fingerprint: id.fingerprintHex
             ), preserveSavedPosition: false)
             refreshMeshNodesUI()
+
+            surroundCoordinator.registerOrUpdateSpeaker(
+                nodeId: BTSurroundCoordinator.localSpeakerId,
+                displayName: id.pcName,
+                deviceKind: "macos",
+                route: "Mac",
+                isLocalMac: true,
+                canBeAudioSource: true,
+                estimatedLatencyMs: 24.0,
+                online: true
+            )
+            srv.multiSpeakerBroadcastEnabled = surroundCoordinator.isEnabled
+            refreshSurroundStateUI()
 
             setupKvmAndFileDrag(localNodeId: id.pcId)
 
@@ -1102,6 +1131,22 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
         Task { @MainActor in handleIncomingInputFrame(payload) }
     }
 
+    nonisolated func hostDidReceiveAudioFrame(peerId: String, payload: Data) {
+        Task { @MainActor in
+            guard surroundCoordinator.isEnabled,
+                  surroundCoordinator.audioSourceNodeId.caseInsensitiveCompare(peerId) == .orderedSame else { return }
+            relayPcmBuffer.append(payload)
+            while relayPcmBuffer.count >= 3840 {
+                let chunk = Data(relayPcmBuffer.prefix(3840))
+                relayPcmBuffer.removeFirst(3840)
+                if macAudioReceiver.isRunning {
+                    macAudioReceiver.enqueuePcm(chunk)
+                }
+                server?.sendAudioPacket(chunk)
+            }
+        }
+    }
+
     nonisolated func hostDidReceiveMeshMessage(peerId: String, type: String, body: [String: Any], replyId: String?) {
         let sendableBody = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
         Task { @MainActor in
@@ -1124,12 +1169,18 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
     nonisolated func peerClientDidDisconnectMaster(masterPcId: String, reason: String) {
         Task { @MainActor in
             peerClientState = "Ngắt kết nối Master (\(reason))"
+            stopPeerSourceCapture()
+            macAudioReceiver.stop()
             unregisterMeshPeer(peerId: masterPcId)
         }
     }
 
     nonisolated func peerClientDidReceiveInputFrame(masterPcId: String, payload: Data) {
         Task { @MainActor in handleIncomingInputFrame(payload) }
+    }
+
+    nonisolated func peerClientDidReceiveAudioFrame(masterPcId: String, payload: Data) {
+        macAudioReceiver.enqueuePcm(payload)
     }
 
     nonisolated func peerClientDidReceiveMeshMessage(masterPcId: String, type: String, body: [String: Any], replyId: String?) {
@@ -1167,6 +1218,28 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
         ), preserveSavedPosition: true)
         refreshMeshNodesUI()
         syncEdgeDragCatchers()
+        surroundCoordinator.registerOrUpdateSpeaker(
+            nodeId: peer.peerId,
+            displayName: peer.deviceName,
+            deviceKind: peer.deviceKind,
+            route: "Wi-Fi",
+            isLocalMac: false,
+            canBeAudioSource: peer.deviceKind == "windows" || peer.deviceKind == "macos",
+            estimatedLatencyMs: (peer.deviceKind == "windows" || peer.deviceKind == "macos") ? 50.0 : 88.0,
+            online: true
+        )
+        refreshSurroundStateUI()
+        if surroundCoordinator.isEnabled,
+           let spk = surroundCoordinator.speakersSnapshot().first(where: { $0.nodeId.caseInsensitiveCompare(peer.peerId) == .orderedSame }) {
+            server?.sendSurroundConfig(
+                to: peer.peerId,
+                role: spk.role,
+                gain: spk.gain,
+                muted: spk.muted,
+                additionalDelayMs: Int(spk.appliedAdditionalDelayMs.rounded()),
+                syncEnabled: true
+            )
+        }
         if broadcastLayout {
             let payloadNodes: [[String: Any]] = meshLayout.snapshot().map {
                 ["nodeId": $0.nodeId, "layoutX": $0.layoutX, "layoutY": $0.layoutY]
@@ -1186,6 +1259,8 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             releaseKvmControl()
         }
         kvmBackend?.forceReleaseAllInjected()
+        surroundCoordinator.removeSpeaker(nodeId: peerId)
+        refreshSurroundStateUI()
         refreshMeshNodesUI()
         syncEdgeDragCatchers()
     }
@@ -1261,9 +1336,238 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
                 updateTransferState(tid, state: "cancelled", sha256: nil)
             }
 
+        case "audio.start":
+            let prime = (body["primeMs"] as? NSNumber)?.intValue ?? 50
+            let ring = (body["ringCapacityMs"] as? NSNumber)?.intValue ?? 400
+            let ok = macAudioReceiver.start(primeMs: prime, ringCapacityMs: ring)
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["ready": ok], replyTo: replyId) }
+
+        case "audio.stop":
+            macAudioReceiver.stop()
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["stopped": true], replyTo: replyId) }
+
+        case "audio.volume":
+            let gain = (body["value"] as? NSNumber)?.floatValue ?? 1.0
+            let muted = (body["muted"] as? Bool) ?? false
+            macAudioReceiver.setGain(gain, muted: muted)
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["value": Double(gain), "muted": muted], replyTo: replyId) }
+
+        case "audio.stats":
+            let st = macAudioReceiver.statsSnapshot
+            if let replyId {
+                sendMeshControl(to: peerId, type: "ok", body: [
+                    "bufferedBytes": st.bufferedBytes,
+                    "droppedBytes": st.droppedBytes,
+                    "silenceBytes": st.silenceBytes,
+                    "hardwareOutputLatencyMs": st.hardwareLatencyMs,
+                    "routeTypes": ["DesktopSpeakers"]
+                ], replyTo: replyId)
+            }
+
+        case "audio.sync.config":
+            let syncEn = (body["enabled"] as? Bool) ?? false
+            let delayMs = (body["additionalDelayMs"] as? NSNumber)?.intValue ?? 0
+            macAudioReceiver.setAdditionalDelayMs(delayMs, enabled: syncEn)
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["enabled": syncEn, "additionalDelayMs": delayMs], replyTo: replyId) }
+
+        case "audio.surround.config":
+            let roleName = (body["role"] as? String) ?? "stereo"
+            macAudioReceiver.setSpatialRoleName(roleName)
+            if let gainNum = body["gain"] as? NSNumber {
+                let muted = (body["muted"] as? Bool) ?? false
+                macAudioReceiver.setGain(gainNum.floatValue, muted: muted)
+            }
+            if let delayNum = body["additionalDelayMs"] as? NSNumber {
+                let syncEn = (body["syncEnabled"] as? Bool) ?? true
+                macAudioReceiver.setAdditionalDelayMs(delayNum.intValue, enabled: syncEn)
+            }
+            if let replyId {
+                sendMeshControl(to: peerId, type: "ok", body: ["role": BTSurroundCoordinator.normalizeRoleName(roleName)], replyTo: replyId)
+            }
+
+        case "audio.surround.test":
+            let hz = (body["freqHz"] as? NSNumber)?.uint32Value ?? 659
+            let dur = (body["durationMs"] as? NSNumber)?.uint32Value ?? 350
+            _ = macAudioReceiver.start(primeMs: 50, ringCapacityMs: 400)
+            macAudioReceiver.playTing(freqHz: hz, durationMs: dur)
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["playing": true], replyTo: replyId) }
+
+        case "audio.source.select":
+            let enabled = (body["enabled"] as? Bool) ?? false
+            if enabled {
+                macAudioReceiver.stop()
+                startPeerSourceCapture()
+            } else {
+                stopPeerSourceCapture()
+            }
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["capturing": enabled], replyTo: replyId) }
+
         default:
             break
         }
+    }
+
+    // MARK: - Stage 3 Multi-Device Surround Actions
+
+    func refreshSurroundStateUI() {
+        surroundEnabled = surroundCoordinator.isEnabled
+        surroundPreset = surroundCoordinator.preset
+        surroundSourceNodeId = surroundCoordinator.audioSourceNodeId
+        surroundTargetGroupLatencyMs = surroundCoordinator.targetGroupLatencyMs
+        surroundSpeakers = surroundCoordinator.speakersSnapshot()
+    }
+
+    func setSurroundEnabled(_ enabled: Bool) {
+        surroundCoordinator.setEnabled(enabled)
+        server?.multiSpeakerBroadcastEnabled = enabled
+        let src = surroundCoordinator.audioSourceNodeId
+        let remoteSource = enabled && src.caseInsensitiveCompare(BTSurroundCoordinator.localSourceId) != .orderedSame
+        server?.excludedAudioSourcePeerId = remoteSource ? src : nil
+
+        if remoteSource {
+            if isAudioLoopbackActive { stopAudioLoopback() }
+            _ = macAudioReceiver.start(primeMs: 50, ringCapacityMs: 400)
+            applyLocalMacSurroundSettings()
+            server?.startRemoteAudio(gain: isMuted ? 0 : volume, muted: isMuted)
+        } else {
+            macAudioReceiver.stop()
+            if enabled && isAudioLoopbackActive {
+                server?.startRemoteAudio(gain: isMuted ? 0 : volume, muted: isMuted)
+            }
+        }
+        pushAllSurroundConfigsAndSources()
+        refreshSurroundStateUI()
+    }
+
+    func applySurroundPreset(_ preset: String) {
+        if !surroundCoordinator.isEnabled {
+            setSurroundEnabled(true)
+        }
+        surroundCoordinator.applyPreset(preset)
+        applyLocalMacSurroundSettings()
+        pushAllSurroundConfigsAndSources()
+        refreshSurroundStateUI()
+    }
+
+    func setSurroundAudioSource(_ nodeId: String) {
+        surroundCoordinator.setAudioSource(nodeId)
+        setSurroundEnabled(surroundCoordinator.isEnabled)
+    }
+
+    func updateSurroundSpeaker(
+        nodeId: String,
+        role: String? = nil,
+        stageX: Double? = nil,
+        stageY: Double? = nil,
+        delayOffsetMs: Double? = nil,
+        gain: Float? = nil,
+        muted: Bool? = nil
+    ) {
+        surroundCoordinator.updateSpeaker(
+            nodeId: nodeId,
+            role: role,
+            stageX: stageX,
+            stageY: stageY,
+            delayOffsetMs: delayOffsetMs,
+            gain: gain,
+            muted: muted
+        )
+        applyLocalMacSurroundSettings()
+        pushAllSurroundConfigsAndSources()
+        refreshSurroundStateUI()
+    }
+
+    func startSurroundSweep(singleNodeId: String? = nil) {
+        surroundSweepTask?.cancel()
+        let order: [BTSurroundSpeakerState]
+        if let singleNodeId {
+            order = surroundCoordinator.speakersSnapshot().filter { $0.nodeId.caseInsensitiveCompare(singleNodeId) == .orderedSame && $0.online }
+        } else {
+            order = surroundCoordinator.buildSweepOrder()
+        }
+        guard !order.isEmpty else { return }
+
+        surroundSweepActive = true
+        surroundSweepTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.activeSweepNodeId = nil
+                self.surroundSweepActive = false
+            }
+            for spk in order {
+                if Task.isCancelled { break }
+                self.activeSweepNodeId = spk.nodeId
+                let hz = BTSurroundCoordinator.defaultTingFreqHz(forRole: spk.role)
+                if spk.isLocalMac {
+                    let wasRunning = self.macAudioReceiver.isRunning
+                    _ = self.macAudioReceiver.start(primeMs: 50, ringCapacityMs: 400)
+                    self.macAudioReceiver.playTing(freqHz: hz, durationMs: 350)
+                    if !wasRunning {
+                        Task { @MainActor [weak self] in
+                            try? await Task.sleep(for: .milliseconds(550))
+                            guard let self else { return }
+                            let remoteSrc = self.surroundCoordinator.isEnabled && self.surroundCoordinator.audioSourceNodeId.caseInsensitiveCompare(BTSurroundCoordinator.localSourceId) != .orderedSame
+                            if !remoteSrc { self.macAudioReceiver.stop() }
+                        }
+                    }
+                } else {
+                    self.server?.sendSurroundTest(to: spk.nodeId, freqHz: hz, durationMs: 350)
+                }
+                try? await Task.sleep(for: .milliseconds(700))
+            }
+        }
+    }
+
+    private func applyLocalMacSurroundSettings() {
+        guard let spk = surroundCoordinator.speakersSnapshot().first(where: { $0.isLocalMac }) else { return }
+        macAudioReceiver.setSpatialRoleName(surroundCoordinator.isEnabled ? spk.role : "stereo")
+        macAudioReceiver.setGain(spk.gain, muted: spk.muted)
+        macAudioReceiver.setAdditionalDelayMs(Int(spk.appliedAdditionalDelayMs.rounded()), enabled: surroundCoordinator.isEnabled)
+    }
+
+    private func pushAllSurroundConfigsAndSources() {
+        guard let server else { return }
+        let enabled = surroundCoordinator.isEnabled
+        let src = surroundCoordinator.audioSourceNodeId
+        for spk in surroundCoordinator.speakersSnapshot() where !spk.isLocalMac && spk.online {
+            server.sendSurroundConfig(
+                to: spk.nodeId,
+                role: enabled ? spk.role : "stereo",
+                gain: spk.gain,
+                muted: spk.muted,
+                additionalDelayMs: enabled ? Int(spk.appliedAdditionalDelayMs.rounded()) : 0,
+                syncEnabled: enabled
+            )
+            if spk.canBeAudioSource {
+                server.sendAudioSourceSelect(to: spk.nodeId, enabled: enabled && spk.nodeId.caseInsensitiveCompare(src) == .orderedSame)
+            }
+        }
+    }
+
+    private func startPeerSourceCapture() {
+        guard #available(macOS 14.2, *) else {
+            appendLog("Peer audio capture requires macOS 14.2+")
+            return
+        }
+        guard let client = peerClient else { return }
+        stopPeerSourceCapture()
+        let tap = BTCoreAudioTapCapture()
+        do {
+            try tap.start { [weak client] pcmPacket in
+                client?.sendAudioFrame(pcmPacket)
+            }
+            peerSourceTap = tap
+            appendLog("Sharing Mac system audio as remote surround source")
+        } catch {
+            appendLog("Peer audio tap error: \(error.localizedDescription)")
+        }
+    }
+
+    private func stopPeerSourceCapture() {
+        if #available(macOS 14.2, *), let tap = peerSourceTap as? BTCoreAudioTapCapture {
+            tap.stop()
+        }
+        peerSourceTap = nil
     }
 
     private nonisolated static func saveStagedItemsToDownloads(stagingDir: URL, safeNames: [String]) -> [String] {
@@ -1707,6 +2011,138 @@ struct AudioVideoView: View {
                                 Text("Ưu tiên Âm thanh Mac").tag("MacAudio")
                                 Text("Trộn cả hai (Duck)").tag("Both")
                             }
+                        }
+                    }
+                    .padding(8)
+                }
+
+                GroupBox("Dàn âm thanh vòm 2D (Multi-Device Surround Stage)") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Toggle("Bật dàn âm thanh vòm đồng bộ (tối đa 8 loa)", isOn: Binding(
+                                get: { store.surroundEnabled },
+                                set: { store.setSurroundEnabled($0) }
+                            ))
+                            Spacer()
+                            Button("Quét tiếng Ting! (FL → Sub)") {
+                                store.startSurroundSweep()
+                            }
+                            .disabled(store.surroundSweepActive)
+                        }
+
+                        HStack(spacing: 8) {
+                            Button("5.1") { store.applySurroundPreset("5.1") }
+                            Button("Quad 4.0") { store.applySurroundPreset("quad") }
+                            Button("Stereo L/R") { store.applySurroundPreset("stereo-pair") }
+                            Button("All Stereo") { store.applySurroundPreset("all-stereo") }
+                            Spacer()
+                            Picker("Nguồn phát", selection: Binding(
+                                get: { store.surroundSourceNodeId },
+                                set: { store.setSurroundAudioSource($0) }
+                            )) {
+                                Text("Mac này (Mặc định)").tag(BTSurroundCoordinator.localSourceId)
+                                ForEach(store.surroundSpeakers.filter { !$0.isLocalMac && $0.canBeAudioSource && $0.online }) { src in
+                                    Text(src.displayName).tag(src.nodeId)
+                                }
+                            }
+                            .frame(maxWidth: 220)
+                        }
+
+                        GeometryReader { geo in
+                            let cx = geo.size.width * 0.5
+                            let cy = geo.size.height * 0.5
+                            let rx = max(60.0, cx - 56.0)
+                            let ry = max(48.0, cy - 26.0)
+                            ZStack {
+                                Circle()
+                                    .stroke(Color.gray.opacity(0.22), lineWidth: 1)
+                                    .frame(width: min(rx, ry) * 1.0, height: min(rx, ry) * 1.0)
+                                Circle()
+                                    .stroke(Color.gray.opacity(0.18), lineWidth: 1)
+                                    .frame(width: min(rx, ry) * 1.85, height: min(rx, ry) * 1.85)
+                                Text("Bạn")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(Color.accentColor.opacity(0.2))
+                                    .clipShape(Capsule())
+                                    .position(x: cx, y: cy)
+
+                                ForEach(store.surroundSpeakers) { spk in
+                                    let px = max(48.0, min(geo.size.width - 48.0, cx + spk.stageX * rx))
+                                    let py = max(18.0, min(geo.size.height - 18.0, cy + spk.stageY * ry))
+                                    let isSweeping = store.activeSweepNodeId?.caseInsensitiveCompare(spk.nodeId) == .orderedSame
+                                    Button {
+                                        store.startSurroundSweep(singleNodeId: spk.nodeId)
+                                    } label: {
+                                        Text("\(spk.role.uppercased()) · \(spk.displayName)")
+                                            .font(.caption2.bold())
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(isSweeping ? Color.orange : Color.accentColor)
+                                            .foregroundStyle(.white)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .position(x: px, y: py)
+                                }
+                            }
+                        }
+                        .frame(height: 190)
+                        .background(Color.secondary.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                        if store.surroundTargetGroupLatencyMs > 0 {
+                            Text("Độ trễ đồng bộ nhóm: \(Int(store.surroundTargetGroupLatencyMs.rounded())) ms · Preset: \(store.surroundPreset.uppercased())")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        ForEach(store.surroundSpeakers) { spk in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("\(spk.displayName) (\(spk.deviceKind.uppercased())) · Sync +\(Int(spk.appliedAdditionalDelayMs.rounded())) ms")
+                                        .font(.callout.bold())
+                                    Spacer()
+                                    Picker("Vai trò", selection: Binding(
+                                        get: { spk.role },
+                                        set: { store.updateSurroundSpeaker(nodeId: spk.nodeId, role: $0) }
+                                    )) {
+                                        Text("Stereo").tag("stereo")
+                                        Text("Mono").tag("mono")
+                                        Text("Front Left").tag("fl")
+                                        Text("Front Right").tag("fr")
+                                        Text("Center").tag("center")
+                                        Text("Surround L").tag("sl")
+                                        Text("Surround R").tag("sr")
+                                        Text("Subwoofer").tag("sub")
+                                    }
+                                    .frame(width: 130)
+                                    Button("Ting!") { store.startSurroundSweep(singleNodeId: spk.nodeId) }
+                                    Toggle("Tắt", isOn: Binding(
+                                        get: { spk.muted },
+                                        set: { store.updateSurroundSpeaker(nodeId: spk.nodeId, muted: $0) }
+                                    ))
+                                    .toggleStyle(.button)
+                                }
+                                HStack {
+                                    Text("Chỉnh trễ tay: \(Int(spk.delayOffsetMs.rounded())) ms").font(.caption).frame(width: 130, alignment: .leading)
+                                    Slider(value: Binding(
+                                        get: { spk.delayOffsetMs },
+                                        set: { store.updateSurroundSpeaker(nodeId: spk.nodeId, delayOffsetMs: $0) }
+                                    ), in: -50...50, step: 1)
+                                    Text("Gain: \(Int((spk.gain * 100).rounded()))%").font(.caption).frame(width: 80, alignment: .trailing)
+                                    Slider(value: Binding(
+                                        get: { Double(spk.gain) },
+                                        set: { store.updateSurroundSpeaker(nodeId: spk.nodeId, gain: Float($0)) }
+                                    ), in: 0...1.5, step: 0.05)
+                                    .frame(width: 110)
+                                }
+                            }
+                            .padding(8)
+                            .background(Color.secondary.opacity(0.06))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
                         }
                     }
                     .padding(8)

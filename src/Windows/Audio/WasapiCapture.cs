@@ -14,14 +14,14 @@ internal static unsafe partial class WasapiCapture
     internal const int SampleRate = 48000;
 
     [StructLayout(LayoutKind.Sequential, Pack = 2)]
-    private struct WaveFormat
+    internal struct WaveFormat
     {
         public ushort Tag, Channels;
         public uint Rate, BytesPerSecond;
         public ushort Alignment, Bits, ExtensionSize;
     }
 
-    private static WaveFormat PcmFormat => new()
+    internal static WaveFormat PcmFormat => new()
         { Tag = 1, Channels = 2, Rate = SampleRate, BytesPerSecond = SampleRate * 4, Alignment = 4, Bits = 16 };
 
     internal static void Run(PcmCaptureHandler handler, Action<string?> changed, CancellationToken ct, Action<DeviceChangeCallback>? diagnosticRegistration = null)

@@ -1,4 +1,5 @@
 import AppKit
+import CBTWire
 import CryptoKit
 import XCTest
 @testable import BackThreadMacCore
@@ -391,5 +392,102 @@ final class BackThreadMacTests: XCTestCase {
         let unstagedTypes = unstagedProvider.writableTypes(for: pb)
         XCTAssertFalse(unstagedTypes.contains(.fileURL))
         XCTAssertNil(unstagedProvider.pasteboardPropertyList(forType: .fileURL))
+    }
+
+    func testSpatialDspViaCBTWire() {
+        var st = BTSpatialState()
+        bt_spatial_init(&st, BT_SPATIAL_SUB)
+        var lo = [Int16](repeating: 0, count: 1600 * 2)
+        for i in 0..<1600 {
+            let s = Int16(16000.0 * sin(2.0 * Double.pi * 60.0 * Double(i) / 48000.0))
+            lo[i * 2] = s
+            lo[i * 2 + 1] = s
+        }
+        lo.withUnsafeMutableBufferPointer { buf in
+            bt_spatial_apply_s16(&st, buf.baseAddress, 1600)
+        }
+        let peakLo = lo[1600..<3200].map { abs(Int($0)) }.max() ?? 0
+        XCTAssertGreaterThan(peakLo, 11000)
+
+        bt_spatial_reset(&st)
+        var hi = [Int16](repeating: 0, count: 1600 * 2)
+        for i in 0..<1600 {
+            let s = Int16(16000.0 * sin(2.0 * Double.pi * 2000.0 * Double(i) / 48000.0))
+            hi[i * 2] = s
+            hi[i * 2 + 1] = s
+        }
+        hi.withUnsafeMutableBufferPointer { buf in
+            bt_spatial_apply_s16(&st, buf.baseAddress, 1600)
+        }
+        let peakHi = hi[1600..<3200].map { abs(Int($0)) }.max() ?? 0
+        XCTAssertLessThan(peakHi, 800)
+
+        bt_spatial_set_role(&st, BT_SPATIAL_FL)
+        var fl: [Int16] = [10000, -5000]
+        fl.withUnsafeMutableBufferPointer { buf in
+            bt_spatial_apply_s16(&st, buf.baseAddress, 1)
+        }
+        XCTAssertEqual(fl[0], 10000)
+        XCTAssertEqual(fl[1], 10000)
+    }
+
+    func testMacAudioReceiverRingDelayAndSpatialRole() {
+        let receiver = BTAudioReceiverMac()
+        receiver.configureStream(primeMs: 20, ringCapacityMs: 400)
+        receiver.setAdditionalDelayMs(20, enabled: true) // total prime = 40ms = 1920 frames
+        receiver.setSpatialRole(BT_SPATIAL_FL)
+
+        // Push 20ms (960 frames) -> still below 40ms prime -> renders silence
+        var packet20ms = Data(count: 960 * 4)
+        packet20ms.withUnsafeMutableBytes { raw in
+            let s = raw.bindMemory(to: Int16.self)
+            for f in 0..<960 {
+                s[f * 2] = 6000
+                s[f * 2 + 1] = -2000
+            }
+        }
+        receiver.enqueuePcm(packet20ms)
+        let early = receiver.renderPcmFrames(count: 480)
+        XCTAssertEqual(early.max() ?? 0, 0)
+
+        // Push another 20ms (total 40ms buffered) -> primes & outputs FL=6000 on both channels
+        receiver.enqueuePcm(packet20ms)
+        let ready = receiver.renderPcmFrames(count: 480)
+        XCTAssertEqual(ready[0], 6000)
+        XCTAssertEqual(ready[1], 6000)
+
+        // Play Ting overlays chime even when ring is quiet
+        receiver.playTing(freqHz: 659, durationMs: 120)
+        let chime = receiver.renderPcmFrames(count: 480)
+        let maxAbs = chime.map { abs(Int($0)) }.max() ?? 0
+        XCTAssertGreaterThan(maxAbs, 4000)
+    }
+
+    func testSurroundCoordinatorFiveSpeakerAlignmentAndSweepOrder() {
+        let coord = BTSurroundCoordinator(configURL: nil)
+        coord.registerOrUpdateSpeaker(nodeId: BTSurroundCoordinator.localSpeakerId, displayName: "Mac", deviceKind: "macos", route: "Mac", isLocalMac: true, canBeAudioSource: true, estimatedLatencyMs: 24)
+        coord.registerOrUpdateSpeaker(nodeId: "win-pc2", displayName: "Windows PC 2", deviceKind: "windows", route: "Wi-Fi", isLocalMac: false, canBeAudioSource: true, estimatedLatencyMs: 50)
+        coord.registerOrUpdateSpeaker(nodeId: "ios-1", displayName: "iPhone 7", deviceKind: "ios", route: "USB", isLocalMac: false, canBeAudioSource: false, estimatedLatencyMs: 48)
+        coord.registerOrUpdateSpeaker(nodeId: "ios-2", displayName: "iPhone 6s Plus", deviceKind: "ios", route: "Wi-Fi", isLocalMac: false, canBeAudioSource: false, estimatedLatencyMs: 92)
+        coord.registerOrUpdateSpeaker(nodeId: "ios-3", displayName: "iPhone 6", deviceKind: "ios", route: "Wi-Fi", isLocalMac: false, canBeAudioSource: false, estimatedLatencyMs: 80)
+
+        coord.setEnabled(true)
+        coord.applyPreset("5.1")
+        coord.updateSpeaker(nodeId: "ios-1", delayOffsetMs: 120) // clamps to +50ms
+        let clampedIos1 = coord.speakersSnapshot().first(where: { $0.nodeId == "ios-1" })
+        XCTAssertEqual(clampedIos1?.delayOffsetMs, 50.0)
+
+        // 48 + 50 = 98 ms becomes slowest remote device -> target >= 98 ms
+        XCTAssertGreaterThanOrEqual(coord.targetGroupLatencyMs, 98.0)
+
+        // Independent remote source makes local Mac delay-capable too
+        coord.setAudioSource("win-pc2")
+        XCTAssertEqual(coord.audioSourceNodeId, "win-pc2")
+        let localMac = coord.speakersSnapshot().first(where: { $0.isLocalMac })
+        XCTAssertGreaterThan(localMac?.appliedAdditionalDelayMs ?? 0, 50.0)
+
+        // Verify sweep order FL -> Center -> FR -> SR -> SL
+        let rolesInSweep = coord.buildSweepOrder().map { $0.role }
+        XCTAssertEqual(rolesInSweep, ["fl", "center", "fr", "sr", "sl"])
     }
 }

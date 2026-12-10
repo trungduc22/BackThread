@@ -32,7 +32,10 @@ public sealed partial class HostRuntime : IDisposable
     private readonly string audioSyncConfigPath;
     private readonly string audioModeConfigPath;
     private int syncBeepActive;
+    private int surroundSweepActive;
+    private WasapiPcmRenderer? localSurroundRenderer;
     public AudioSyncCoordinator AudioSync { get; }
+    public SurroundAudioCoordinator Surround { get; }
     public StreamDeckService StreamDeck { get; }
     public Action<string>? OnOpenDashboardPageRequested { get; set; }
     private readonly ISystemTelemetryProvider telemetryProvider;
@@ -150,6 +153,15 @@ public sealed partial class HostRuntime : IDisposable
             this.config.AudioOutputMode = savedMode;
         }
         AudioSync = new AudioSyncCoordinator(LoadAudioSyncConfig(audioSyncConfigPath));
+        Surround = new SurroundAudioCoordinator(Path.Combine(appDataRoot, "surround-audio.json"));
+        Surround.RegisterOrUpdateSpeaker(
+            SurroundAudioCoordinator.LocalSpeakerId,
+            endpointAudio.GetState().DeviceName ?? Environment.MachineName,
+            "windows",
+            "PC",
+            isLocalPc: true,
+            canBeAudioSource: true,
+            online: true);
         StreamDeck = new StreamDeckService(Path.Combine(appDataRoot, "stream-deck.json"));
         StreamDeck.ConfigChanged += cfg => { _ = PushDeckSnapshotToPhoneAsync(); };
 
@@ -802,10 +814,19 @@ public sealed partial class HostRuntime : IDisposable
                     ("screenMetrics", Mesh.GetLocalScreenMetrics()),
                     ("capabilities", new[] { "hybrid-media", "buffered-media", "top-bar-notifications", "telemetry",
                         "audio-modes", "sync", "wifi-tls", "adaptive-audio", "per-app-mixer", "gpu-monitor", "offload-v2",
-                        "rules", "multi-pc-v1", "peer-mixer-v1", "mesh-peer-v1", "kvm-v1", "file-drag-v1" })), peer.Token, TimeSpan.FromSeconds(8));
+                        "rules", "multi-pc-v1", "peer-mixer-v1", "mesh-peer-v1", "kvm-v1", "file-drag-v1",
+                        "audio-receiver-v1", "surround-v1" })), peer.Token, TimeSpan.FromSeconds(8));
 
                 peer.SetCapabilities(hello.Body);
                 Mesh.RegisterPeerFromHello(peer.Id, deviceName, remote, conn, hello.Body);
+                Surround.RegisterOrUpdateSpeaker(
+                    peer.DeviceId,
+                    deviceName,
+                    peer.DeviceKind,
+                    peer.Route == TransportRouteKind.Usb ? "USB" : "Wi-Fi",
+                    isLocalPc: false,
+                    canBeAudioSource: peer.DeviceKind is "windows" or "macos",
+                    online: true);
                 if (peer.SupportsMixer && hello.Body.TryGetProperty("peerCount", out var count) && count.TryGetInt32(out var reported))
                     peer.SetPeerCount(reported);
                 Devices.UpdateFromHello(deviceId, deviceName, route, hello.Body);
@@ -858,6 +879,8 @@ public sealed partial class HostRuntime : IDisposable
                         await PushAudioControlStateAsync(conn, peer.Token);
                     }
                     await PushAudioSyncConfigToPeerAsync(peer, GetAudioSyncSnapshot(), peer.Token);
+                    if (peer.SupportsSurround)
+                        await PushSurroundConfigToPeerAsync(peer, Surround.IsEnabled, peer.Token);
 
                     tasks.Add(HeartbeatAsync(peer, peer.Token));
                     tasks.Add(AudioSyncProbeLoopAsync(peer, peer.Token));
@@ -867,6 +890,16 @@ public sealed partial class HostRuntime : IDisposable
                 }
                 else
                 {
+                    if (peer.SupportsAudioReceiver)
+                    {
+                        RegisterPeerInAudioSync(peer);
+                        await PushAudioSyncConfigToPeerAsync(peer, GetAudioSyncSnapshot(), peer.Token);
+                        if (peer.SupportsSurround)
+                            await PushSurroundConfigToPeerAsync(peer, Surround.IsEnabled, peer.Token);
+                        await PushAudioSourceSelectToPeerAsync(peer, peer.Token);
+                        tasks.Add(AudioSyncProbeLoopAsync(peer, peer.Token));
+                        tasks.Add(AudioLoopAsync(peer, peer.Token));
+                    }
                     tasks.Add(HeartbeatAsync(peer, peer.Token));
                 }
                 await await Task.WhenAny(tasks);
@@ -877,7 +910,12 @@ public sealed partial class HostRuntime : IDisposable
                 Mesh.UnregisterPeer(peer.Id);
                 peers.Remove(peer);
                 if (!peers.ReadyPeers().Any(p => string.Equals(p.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)))
+                {
                     AudioSync.RemoveDevice(deviceId);
+                    Surround.RemoveSpeaker(deviceId);
+                    UpdateLocalSurroundRendererState();
+                    WakeAudioPeersForSurroundChange();
+                }
                 SyncSelectedRoute();
                 SignalAudioPolicyChange();
                 try { await Task.WhenAll(tasks); }
@@ -963,12 +1001,27 @@ public sealed partial class HostRuntime : IDisposable
         }
     }
 
+    private bool ShouldAudioLoopStream(PeerSession peer, out bool externalPcmFeed)
+    {
+        bool isDesktopMesh = peer.SupportsMeshPeer && !peer.SupportsMixer && peer.DeviceKind is "windows" or "macos";
+        bool surroundOn = Surround.IsEnabled;
+        bool sourceIsRemote = surroundOn && !string.Equals(Surround.ActiveAudioSourceNodeId, SurroundAudioCoordinator.LocalSourceId, StringComparison.OrdinalIgnoreCase);
+        bool isCurrentRemoteSource = sourceIsRemote && string.Equals(peer.DeviceId, Surround.ActiveAudioSourceNodeId, StringComparison.OrdinalIgnoreCase);
+        externalPcmFeed = sourceIsRemote;
+
+        if (isCurrentRemoteSource)
+            return false;
+        if (isDesktopMesh)
+            return surroundOn && peer.SupportsAudioReceiver;
+        return config.StreamAudio && (Router.ShouldStreamLivePcm || surroundOn);
+    }
+
     private async Task AudioLoopAsync(PeerSession peer, CancellationToken ct)
     {
         var conn = peer.Connection;
         while (!ct.IsCancellationRequested)
         {
-            if (!config.StreamAudio || !Router.ShouldStreamLivePcm)
+            if (!ShouldAudioLoopStream(peer, out bool externalPcmFeed))
             {
                 await peer.AudioChanged.WaitAsync(ct);
                 continue;
@@ -977,7 +1030,7 @@ public sealed partial class HostRuntime : IDisposable
             var profile = AdaptiveAudioProfile.ForRoute(peer.Route) with { PacketMs = packetMs, BytesPerPacket = packetMs * 192 };
             using var slice = CancellationTokenSource.CreateLinkedTokenSource(ct);
             Task? streaming = null;
-            using var soundBubble = OperatingSystem.IsWindows() && !config.FixtureAudio ? SoundBubble.TryOpen(config, Log) : null;
+            using var soundBubble = OperatingSystem.IsWindows() && !config.FixtureAudio && !externalPcmFeed ? SoundBubble.TryOpen(config, Log) : null;
             try
             {
                 float gain;
@@ -989,16 +1042,17 @@ public sealed partial class HostRuntime : IDisposable
                 var mixer = peer.Mixer;
                 var start = peer.SupportsMixer ? new PeerAudioStart(48000, 2, 16, packetMs, profile.PrimeMs,
                     profile.RingCapacityMs, peer.Id, peer.PcId, peer.Generation, mixer.Gain, mixer.Muted) : null;
-                streaming = peer.Bridge.RunAsync(conn, config.FixtureAudio, slice.Token, audioProfile: profile,
-                    enableSilenceSleep: !config.FixtureAudio, startPayload: start,
+                streaming = peer.Bridge.RunAsync(conn, config.FixtureAudio && !externalPcmFeed, slice.Token, audioProfile: profile,
+                    enableSilenceSleep: !config.FixtureAudio && !externalPcmFeed, startPayload: start,
                     localMixer: peer.SupportsMixer ? null : () => (peer.Mixer.Gain, peer.Mixer.Muted),
-                    captureProcessor: config.EnableWorldSenses || config.EnableAcousticGestures ? samples =>
+                    captureProcessor: !externalPcmFeed && (config.EnableWorldSenses || config.EnableAcousticGestures) ? samples =>
                     {
                         Senses.ObserveAudio(samples);
                         Gestures.ObserveAudio(samples);
                         soundBubble?.Process(samples);
-                    } : soundBubble is null ? null : soundBubble.Process);
-                while (!streaming.IsCompleted && Router.ShouldStreamLivePcm && packetMs == peers.PacketMs(peer))
+                    } : soundBubble is null ? null : soundBubble.Process,
+                    externalPcmFeed: externalPcmFeed);
+                while (!streaming.IsCompleted && ShouldAudioLoopStream(peer, out bool curFeed) && curFeed == externalPcmFeed && packetMs == peers.PacketMs(peer))
                 {
                     var changed = peer.AudioChanged.WaitAsync(slice.Token);
                     if (await Task.WhenAny(changed, streaming) == streaming)
@@ -1323,6 +1377,19 @@ public sealed partial class HostRuntime : IDisposable
         if (f.Channel == LogicalChannel.Input)
         {
             Mesh.HandleIncomingInputFrame(peer.Id, f.Payload);
+            return;
+        }
+        if (f.Channel == LogicalChannel.Audio)
+        {
+            if (Surround.IsEnabled && string.Equals(peer.DeviceId, Surround.ActiveAudioSourceNodeId, StringComparison.OrdinalIgnoreCase))
+            {
+                localSurroundRenderer?.EnqueuePcm(f.Payload);
+                foreach (var target in peers.ReadyPeers())
+                {
+                    if (!string.Equals(target.DeviceId, peer.DeviceId, StringComparison.OrdinalIgnoreCase) && target.SupportsAudioReceiver)
+                        target.Bridge.ObserveCapturedPcm(f.Payload);
+                }
+            }
             return;
         }
         peer.Worker.Receive(f, m);
@@ -2476,16 +2543,250 @@ public sealed partial class HostRuntime : IDisposable
 
     private void RegisterPeerInAudioSync(PeerSession peer)
     {
-        string routeName = peer.Route == TransportRouteKind.Usb ? "USB" : "Wi-Fi";
+        bool isDesktop = peer.DeviceKind is "windows" or "macos";
+        string routeName = isDesktop ? "Desktop" : (peer.Route == TransportRouteKind.Usb ? "USB" : "Wi-Fi");
         var profile = AdaptiveAudioProfile.ForRoute(peer.Route);
         AudioSync.RegisterOrUpdateDevice(
             peer.DeviceId,
-            Devices.Get(peer.DeviceId)?.Name ?? "iPhone",
+            Devices.Get(peer.DeviceId)?.Name ?? (isDesktop ? "Desktop Peer" : "iPhone"),
             routeName,
             supportsSyncProtocol: true,
             isPcLocalOutput: false,
-            hardwareOutputLatencyMs: 18.0,
-            receiverBufferLatencyMs: profile.PrimeMs);
+            hardwareOutputLatencyMs: isDesktop ? 24.0 : 18.0,
+            receiverBufferLatencyMs: isDesktop ? 50.0 : profile.PrimeMs);
+    }
+
+    private void WakeAudioPeersForSurroundChange()
+    {
+        foreach (var peer in peers.ReadyPeers())
+            peer.WakeAudio();
+    }
+
+    private void UpdateLocalSurroundRendererState()
+    {
+        bool surroundOn = Surround.IsEnabled;
+        bool sourceIsRemote = surroundOn && !string.Equals(Surround.ActiveAudioSourceNodeId, SurroundAudioCoordinator.LocalSourceId, StringComparison.OrdinalIgnoreCase);
+
+        if (OperatingSystem.IsWindows() && !config.FixtureAudio && sourceIsRemote)
+        {
+            localSurroundRenderer ??= new WasapiPcmRenderer();
+            var localSpk = Surround.GetSpeaker(SurroundAudioCoordinator.LocalSpeakerId);
+            if (localSpk is not null)
+            {
+                localSurroundRenderer.SetSpatialRole(SpatialSpeakerRoleExtensions.Parse(localSpk.Role));
+                localSurroundRenderer.SetGain(localSpk.Gain, localSpk.Muted);
+                double addMs = (AudioSync.GetSnapshot().Devices
+                    .FirstOrDefault(d => string.Equals(d.DeviceId, SurroundAudioCoordinator.LocalSpeakerId, StringComparison.OrdinalIgnoreCase))
+                    ?.AppliedAdditionalDelayMs) ?? 0.0;
+                localSurroundRenderer.SetSyncAdditionalDelayMs((int)Math.Round(addMs), AudioSync.IsEnabled);
+            }
+            localSurroundRenderer.Start();
+        }
+        else
+        {
+            localSurroundRenderer?.Stop();
+        }
+    }
+
+    public SurroundStatusSnapshot GetSurroundStatusSnapshot()
+    {
+        var ep = endpointAudio.GetState();
+        Surround.RegisterOrUpdateSpeaker(
+            SurroundAudioCoordinator.LocalSpeakerId,
+            ep.DeviceName ?? Environment.MachineName,
+            "windows",
+            "PC",
+            isLocalPc: true,
+            canBeAudioSource: true,
+            online: true);
+        foreach (var peer in peers.ReadyPeers())
+        {
+            Surround.RegisterOrUpdateSpeaker(
+                peer.DeviceId,
+                Devices.Get(peer.DeviceId)?.Name ?? peer.DeviceId,
+                peer.DeviceKind,
+                peer.Route == TransportRouteKind.Usb ? "USB" : "Wi-Fi",
+                isLocalPc: false,
+                canBeAudioSource: peer.DeviceKind is "windows" or "macos",
+                online: true);
+        }
+        return Surround.GetSnapshot(GetAudioSyncSnapshot());
+    }
+
+    public async Task<SurroundStatusSnapshot> SetSurroundAsync(SurroundSetRequest req, CancellationToken ct)
+    {
+        _ = GetSurroundStatusSnapshot();
+        if (req.Enabled is bool en)
+        {
+            Surround.SetEnabled(en);
+            if (en && !AudioSync.IsEnabled)
+                _ = AudioSync.SetEnabled(true);
+        }
+        if (req.AudioSourceNodeId is not null)
+            Surround.SetAudioSource(req.AudioSourceNodeId);
+
+        bool remoteSource = Surround.IsEnabled && !string.Equals(Surround.ActiveAudioSourceNodeId, SurroundAudioCoordinator.LocalSourceId, StringComparison.OrdinalIgnoreCase);
+        if (AudioSync.Config.PcDelayCapable != remoteSource)
+            _ = AudioSync.UpdateConfig(AudioSync.Config with { PcDelayCapable = remoteSource });
+
+        UpdateLocalSurroundRendererState();
+        WakeAudioPeersForSurroundChange();
+
+        var syncSnap = GetAudioSyncSnapshot();
+        foreach (var peer in peers.ReadyPeers())
+        {
+            await PushAudioSyncConfigToPeerAsync(peer, syncSnap, ct).ConfigureAwait(false);
+            if (peer.SupportsSurround)
+                await PushSurroundConfigToPeerAsync(peer, Surround.IsEnabled, ct).ConfigureAwait(false);
+            if (peer.DeviceKind is "windows" or "macos")
+                await PushAudioSourceSelectToPeerAsync(peer, ct).ConfigureAwait(false);
+        }
+
+        return Surround.GetSnapshot(syncSnap);
+    }
+
+    public async Task<SurroundStatusSnapshot> UpdateSurroundSpeakerAsync(SurroundSpeakerUpdateRequest req, CancellationToken ct)
+    {
+        _ = GetSurroundStatusSnapshot();
+        Surround.UpdateSpeaker(req);
+
+        var spk = Surround.GetSpeaker(req.NodeId);
+        if (req.DelayOffsetMs is double trimMs && spk is not null)
+            _ = AudioSync.SetManualCalibration(req.NodeId, spk.Route, trimMs);
+
+        UpdateLocalSurroundRendererState();
+        var syncSnap = GetAudioSyncSnapshot();
+
+        foreach (var peer in peers.ReadyPeers())
+        {
+            if (string.Equals(peer.DeviceId, req.NodeId, StringComparison.OrdinalIgnoreCase) && peer.SupportsSurround)
+                await PushSurroundConfigToPeerAsync(peer, Surround.IsEnabled, ct).ConfigureAwait(false);
+            await PushAudioSyncConfigToPeerAsync(peer, syncSnap, ct).ConfigureAwait(false);
+        }
+
+        return Surround.GetSnapshot(syncSnap);
+    }
+
+    public async Task<SurroundStatusSnapshot> ApplySurroundPresetAsync(string preset, CancellationToken ct)
+    {
+        _ = GetSurroundStatusSnapshot();
+        Surround.ApplyPreset(preset);
+        UpdateLocalSurroundRendererState();
+        var syncSnap = GetAudioSyncSnapshot();
+        foreach (var peer in peers.ReadyPeers())
+        {
+            if (peer.SupportsSurround)
+                await PushSurroundConfigToPeerAsync(peer, Surround.IsEnabled, ct).ConfigureAwait(false);
+            await PushAudioSyncConfigToPeerAsync(peer, syncSnap, ct).ConfigureAwait(false);
+        }
+        return Surround.GetSnapshot(syncSnap);
+    }
+
+    public SurroundStatusSnapshot StartSurroundTestSweep(string? singleNodeId)
+    {
+        var snap = GetSurroundStatusSnapshot();
+        if (Interlocked.CompareExchange(ref surroundSweepActive, 1, 0) != 0)
+            return snap;
+
+        var order = !string.IsNullOrWhiteSpace(singleNodeId)
+            ? snap.Speakers.Where(s => string.Equals(s.NodeId, singleNodeId, StringComparison.OrdinalIgnoreCase) && s.Online).ToArray()
+            : Surround.BuildSweepOrder(GetAudioSyncSnapshot());
+
+        if (order.Length == 0)
+        {
+            Volatile.Write(ref surroundSweepActive, 0);
+            return snap;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                foreach (var speaker in order)
+                {
+                    Surround.SetSweepState(true, speaker.NodeId);
+                    var role = SpatialSpeakerRoleExtensions.Parse(speaker.Role);
+                    int freqHz = role.DefaultTingFreqHz();
+                    if (speaker.IsLocalPc)
+                    {
+                        PlayLocalSurroundTing(freqHz, 350);
+                    }
+                    else
+                    {
+                        var peer = peers.ReadyPeers().FirstOrDefault(p => string.Equals(p.DeviceId, speaker.NodeId, StringComparison.OrdinalIgnoreCase));
+                        if (peer is not null && peer.SupportsSurround)
+                        {
+                            try
+                            {
+                                await peer.Connection.RequestAsync(LogicalChannel.Control, "audio.surround.test",
+                                    WireJson.Object(("freqHz", freqHz), ("durationMs", 350)), peer.Token, TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                            }
+                            catch { }
+                        }
+                    }
+                    await Task.Delay(700).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                Surround.SetSweepState(false, null);
+                Volatile.Write(ref surroundSweepActive, 0);
+            }
+        });
+
+        return Surround.GetSnapshot(GetAudioSyncSnapshot());
+    }
+
+    private void PlayLocalSurroundTing(int freqHz, int durationMs)
+    {
+        if (!OperatingSystem.IsWindows() || config.FixtureAudio)
+            return;
+
+        bool wasRunning = localSurroundRenderer is { IsRunning: true };
+        localSurroundRenderer ??= new WasapiPcmRenderer();
+        localSurroundRenderer.Start();
+        localSurroundRenderer.PlayTing(freqHz, durationMs);
+        if (!wasRunning)
+        {
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(durationMs + 250).ConfigureAwait(false);
+                UpdateLocalSurroundRendererState();
+            });
+        }
+    }
+
+    private async Task PushSurroundConfigToPeerAsync(PeerSession peer, bool surroundEnabled, CancellationToken ct)
+    {
+        var spk = Surround.GetSpeaker(peer.DeviceId);
+        string role = surroundEnabled && spk is not null ? spk.Role : "stereo";
+        float gain = surroundEnabled && spk is not null ? spk.Gain : 1.0f;
+        bool muted = surroundEnabled && spk is not null && spk.Muted;
+        var syncSnap = GetAudioSyncSnapshot();
+        var syncDev = syncSnap.Devices.FirstOrDefault(d => string.Equals(d.DeviceId, peer.DeviceId, StringComparison.OrdinalIgnoreCase));
+        int delayMs = (syncSnap.Enabled && syncDev is not null) ? (int)Math.Round(syncDev.AppliedAdditionalDelayMs) : 0;
+
+        try
+        {
+            await peer.Connection.RequestAsync(LogicalChannel.Control, "audio.surround.config", global::BackThread.Transport.WireJson.Object(
+                ("role", role),
+                ("gain", gain),
+                ("muted", muted),
+                ("syncEnabled", syncSnap.Enabled),
+                ("additionalDelayMs", delayMs)), ct, TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    private async Task PushAudioSourceSelectToPeerAsync(PeerSession peer, CancellationToken ct)
+    {
+        bool selected = Surround.IsEnabled && string.Equals(peer.DeviceId, Surround.ActiveAudioSourceNodeId, StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            await peer.Connection.RequestAsync(LogicalChannel.Control, "audio.source.select",
+                global::BackThread.Transport.WireJson.Object(("enabled", selected)), ct, TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+        }
+        catch { }
     }
 
     public AudioSyncSnapshot GetAudioSyncSnapshot()
@@ -2494,7 +2795,10 @@ public sealed partial class HostRuntime : IDisposable
         AudioOutputMode mode;
         lock (stateGate) mode = audioOutputMode;
 
-        if (mode != AudioOutputMode.PhoneOnly)
+        bool remoteSourceActive = Surround.IsEnabled &&
+            !string.Equals(Surround.ActiveAudioSourceNodeId, SurroundAudioCoordinator.LocalSourceId, StringComparison.OrdinalIgnoreCase);
+
+        if (mode != AudioOutputMode.PhoneOnly || remoteSourceActive)
         {
             AudioSync.RegisterOrUpdateDevice(
                 "windows-pc-local",
@@ -2502,8 +2806,8 @@ public sealed partial class HostRuntime : IDisposable
                 "PC",
                 supportsSyncProtocol: true,
                 isPcLocalOutput: true,
-                hardwareOutputLatencyMs: 25.0,
-                receiverBufferLatencyMs: 0.0);
+                hardwareOutputLatencyMs: remoteSourceActive && localSurroundRenderer is not null ? localSurroundRenderer.HardwareOutputLatencyMs : 25.0,
+                receiverBufferLatencyMs: remoteSourceActive ? 50.0 : 0.0);
         }
         else
         {
@@ -2653,6 +2957,7 @@ public sealed partial class HostRuntime : IDisposable
         DevMonitor.Dispose();
         OmniPush.Dispose();
         Mesh.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        localSurroundRenderer?.Dispose();
         lanCert?.Dispose();
         peers.DisposeAsync().AsTask().GetAwaiter().GetResult();
         Router.Dispose();

@@ -13,7 +13,7 @@ public static class DaemonContract
     public const string AppId = "backthread";
     public const string DisplayName = "BackThread";
     public const string Publisher = "trungduc22";
-    public const string Version = "0.5.2";
+    public const string Version = "0.7.0";
 
     public const string DaemonMutexName = @"Local\BackThread_Daemon_v1";
     public const string DaemonActivationPipe = "BackThread_Daemon_Act_v1";
@@ -73,6 +73,11 @@ public static class DaemonOperations
     public const string AudioSyncSet = "audio.sync.set";
     public const string AudioSyncCalibrate = "audio.sync.calibrate";
     public const string AudioSyncBeep = "audio.sync.beep";
+    public const string AudioSurroundStatus = "audio.surround.status";
+    public const string AudioSurroundSet = "audio.surround.set";
+    public const string AudioSurroundSpeakerSet = "audio.surround.speaker.set";
+    public const string AudioSurroundPresetApply = "audio.surround.preset.apply";
+    public const string AudioSurroundTestSweep = "audio.surround.test.sweep";
     public const string MediaStatus = "media.status";
     public const string MediaSubmit = "media.submit";
     public const string MediaCommand = "media.command";
@@ -110,6 +115,7 @@ public static class DaemonOperations
         DeckState, DeckSave, DeckInvoke, DeckProfileSet, DeckPresetApply,
         AudioState, AudioModeSet, AudioVolumeSet, AudioMixerList, AudioMixerSet,
         AudioSyncStatus, AudioSyncSet, AudioSyncCalibrate, AudioSyncBeep,
+        AudioSurroundStatus, AudioSurroundSet, AudioSurroundSpeakerSet, AudioSurroundPresetApply, AudioSurroundTestSweep,
         MediaStatus, MediaSubmit, MediaCommand, MediaReturn,
         OffloadStatus, OffloadEvaluate, PowerProfileSet,
         GpuSample, ProcessesSample, DevSample,

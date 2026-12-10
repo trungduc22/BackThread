@@ -36,6 +36,58 @@
                 </StackPanel>
             </Border>
 
+            <!-- Stage 3: Multi-Device 2D Surround Sound -->
+            <TextBlock x:Name="SurroundSectionTitle" Text="Dàn âm thanh vòm đa thiết bị (Surround 2D)" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <StackPanel Spacing="12">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock x:Name="SurroundTitleText" Text="Bật dàn âm thanh vòm đồng bộ" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                            <TextBlock x:Name="SurroundSubtitleText" Text="Gán vai trò FL/C/FR/SL/SR/Sub cho từng PC, Mac và iPhone, kéo thả vị trí 2D và chỉnh trễ tay ±50 ms." Style="{StaticResource SettingsDescriptionStyle}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button x:Name="SurroundSweepButton" Content="Quét tiếng Ting! (FL → Sub)" Click="OnSurroundSweepClick" />
+                            <ToggleSwitch
+                                x:Name="SurroundEnabledToggle"
+                                VerticalAlignment="Center"
+                                OnContent="On"
+                                OffContent="Off"
+                                MinWidth="0"
+                                Toggled="OnSurroundEnabledToggled" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Button x:Name="Preset51Button" Tag="5.1" Content="5.1 Surround" Click="OnSurroundPresetClick" />
+                            <Button x:Name="PresetQuadButton" Tag="quad" Content="Quad 4.0" Click="OnSurroundPresetClick" />
+                            <Button x:Name="PresetPairButton" Tag="stereo-pair" Content="Stereo L/R" Click="OnSurroundPresetClick" />
+                            <Button x:Name="PresetAllStereoButton" Tag="all-stereo" Content="Tất cả Stereo" Click="OnSurroundPresetClick" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <TextBlock x:Name="SurroundSourceLabel" Text="Nguồn phát:" VerticalAlignment="Center" Style="{StaticResource SettingsDescriptionStyle}" />
+                            <ComboBox x:Name="SurroundSourceCombo" MinWidth="180" SelectionChanged="OnSurroundSourceChanged" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Border BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Background="{ThemeResource LayerFillColorAltBrush}">
+                        <Canvas x:Name="SurroundStageCanvas" Height="230" SizeChanged="OnSurroundCanvasSizeChanged" />
+                    </Border>
+
+                    <TextBlock x:Name="SurroundStatusText" Text="Chế độ âm thanh vòm đang tắt" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                    <StackPanel x:Name="SurroundSpeakersPanel" Spacing="8" />
+                </StackPanel>
+            </Border>
+
             <!-- Latency Sync System -->
             <TextBlock x:Name="SyncSectionTitle" Text="Đồng bộ độ trễ âm thanh" Style="{StaticResource SettingsSectionHeaderStyle}" />
 

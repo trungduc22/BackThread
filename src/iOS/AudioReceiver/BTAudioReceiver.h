@@ -7,7 +7,9 @@
 - (BOOL)startPeer:(unsigned)slot packetMs:(int)packetMs primeMs:(int)primeMs ringMs:(int)ringMs error:(NSError **)error;
 - (void)receive:(NSData *)data peer:(unsigned)slot;
 - (void)setGain:(float)gain muted:(BOOL)muted peer:(unsigned)slot;
+- (void)setSpatialRole:(BTSpatialRole)role peer:(unsigned)slot;
 - (void)setSyncAdditionalDelayMs:(int)delay enabled:(BOOL)enabled peer:(unsigned)slot;
+- (void)playSpatialTingWithFreqHz:(uint32_t)freqHz durationMs:(unsigned)durationMs peer:(unsigned)slot;
 - (void)stopPeer:(unsigned)slot;
 - (void)setSuspended:(BOOL)suspended;
 - (void)setBackgroundKeepAlive:(BOOL)keepAlive;

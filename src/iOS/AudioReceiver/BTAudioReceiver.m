@@ -3,6 +3,7 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <AVFoundation/AVFoundation.h>
 #include <errno.h>
+#include <unistd.h>
 
 typedef struct {
     BTMixer mixer;
@@ -139,6 +140,53 @@ static void BTOutput(void *ctx, AudioQueueRef queue, AudioQueueBufferRef buffer)
     if (slot < BT_MAX_PEERS) bt_mixer_gain(&_render.mixer.peers[slot], gain, muted);
 }
 
+- (void)setSpatialRole:(BTSpatialRole)role peer:(unsigned)slot {
+    if (slot < BT_MAX_PEERS) bt_mixer_set_spatial_role(&_render.mixer.peers[slot], role);
+}
+
+- (void)playSpatialTingWithFreqHz:(uint32_t)freqHz durationMs:(unsigned)durationMs peer:(unsigned)slot {
+    if (slot >= BT_MAX_PEERS) return;
+    if (freqHz < 80u) freqHz = 80u;
+    if (freqHz > 4000u) freqHz = 4000u;
+    if (durationMs < 80u) durationMs = 80u;
+    if (durationMs > 1200u) durationMs = 1200u;
+
+    [_lifecycle lock];
+    @try {
+        BTMixPeer *peer = &_render.mixer.peers[slot];
+        if (!atomic_load_explicit(&peer->active, memory_order_acquire)) {
+            if (_basePrime[slot] == 0) _basePrime[slot] = 1440u;
+            if (_baseCapacity[slot] < 9600u) _baseCapacity[slot] = 9600u;
+            [self configureSlot:slot packet:480u];
+            atomic_store_explicit(&peer->active, true, memory_order_release);
+        }
+        [self openQueue:NULL];
+    } @finally { [_lifecycle unlock]; }
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        const size_t totalFrames = (size_t)durationMs * 48u;
+        const size_t chunkFrames = 480u;
+        int16_t pcm[480u * 2u];
+        for (size_t offset = 0u; offset < totalFrames; offset += chunkFrames) {
+            if (!self.running) break;
+            size_t count = totalFrames - offset;
+            if (count > chunkFrames) count = chunkFrames;
+            bt_spatial_generate_ting_s16(pcm, count, offset, totalFrames, freqHz);
+            if (count < chunkFrames) {
+                memset(&pcm[count * 2u], 0, (chunkFrames - count) * 4u);
+            }
+            [self->_lifecycle lock];
+            if (self.running) {
+                bt_mixer_push(&self->_render.mixer, slot, (const uint8_t *)pcm, chunkFrames * 4u);
+            }
+            [self->_lifecycle unlock];
+            if (offset + chunkFrames < totalFrames) {
+                usleep(9000);
+            }
+        }
+    });
+}
+
 - (void)setSyncAdditionalDelayMs:(int)delay enabled:(BOOL)enabled peer:(unsigned)slot {
     if (slot >= BT_MAX_PEERS) return;
     [_lifecycle lock];
@@ -207,6 +255,7 @@ static void BTOutput(void *ctx, AudioQueueRef queue, AudioQueueBufferRef buffer)
     [_lifecycle lock];
     @try {
         size_t buffered = 0, dropped = 0, silence = 0, prime = 0, cap = 0, delay = 0;
+        const char *spatialRole = "stereo";
         for (unsigned i = 0; i < BT_MAX_PEERS; ++i) {
             BTMixPeer *p = &_render.mixer.peers[i];
             dropped += atomic_load_explicit(&p->dropped, memory_order_relaxed) * 4u;
@@ -216,6 +265,7 @@ static void BTOutput(void *ctx, AudioQueueRef queue, AudioQueueBufferRef buffer)
             prime += atomic_load_explicit(&p->target, memory_order_relaxed) * 4u;
             cap += atomic_load_explicit(&p->capacity, memory_order_relaxed) * 4u;
             delay = MAX(delay, _delay[i]);
+            spatialRole = bt_spatial_role_name((BTSpatialRole)atomic_load_explicit(&p->spatial_role, memory_order_relaxed));
         }
         UInt32 queueRunning = 0, size = sizeof(queueRunning);
         AudioQueueParameterValue gain = 1.0f;
@@ -240,6 +290,7 @@ static void BTOutput(void *ctx, AudioQueueRef queue, AudioQueueBufferRef buffer)
             @"hardwareSampleRate": @(session.sampleRate), @"sessionCategory": session.category ?: @"",
             @"sessionMode": session.mode ?: @"", @"otherAudioPlaying": @(session.otherAudioPlaying),
             @"secondaryAudioSilencedHint": @(session.secondaryAudioShouldBeSilencedHint),
+            @"spatialRole": @(spatialRole),
             @"inputPeak": @(atomic_load_explicit(&_render.mixer.input_peak, memory_order_relaxed)),
             @"renderPeak": @(atomic_load_explicit(&_render.mixer.render_peak, memory_order_relaxed)),
             @"inputNonzeroSamples": @(atomic_load_explicit(&_render.mixer.input_nonzero, memory_order_relaxed)),

@@ -15,6 +15,17 @@ internal sealed record AudioVolumeRequest(float Value, string? Layer = null);
 internal sealed record AudioMixerRequest(int ProcessId, float? Volume = null, bool? Muted = null);
 internal sealed record AudioSyncRequest(bool Enabled);
 internal sealed record AudioCalibrationRequest(string DeviceId, string Route, double OffsetMs);
+internal sealed record AudioSurroundSetDto(bool? Enabled = null, string? AudioSourceNodeId = null);
+internal sealed record AudioSurroundSpeakerDto(
+    string NodeId,
+    string? Role = null,
+    double? StageX = null,
+    double? StageY = null,
+    double? DelayOffsetMs = null,
+    float? Gain = null,
+    bool? Muted = null);
+internal sealed record AudioSurroundPresetDto(string Preset);
+internal sealed record AudioSurroundTestSweepDto(string? NodeId = null);
 internal sealed record MediaSubmitRequest(string Url, bool? OffloadCurrent = null);
 internal sealed record MediaCommandRequest(string Command, double? Seconds = null, string? Target = null);
 internal sealed record MediaReturnRequest(bool ResumeWindows);
@@ -80,6 +91,10 @@ internal sealed record LogsResponse(string[] Lines);
 [JsonSerializable(typeof(AudioMixerRequest))]
 [JsonSerializable(typeof(AudioSyncRequest))]
 [JsonSerializable(typeof(AudioCalibrationRequest))]
+[JsonSerializable(typeof(AudioSurroundSetDto))]
+[JsonSerializable(typeof(AudioSurroundSpeakerDto))]
+[JsonSerializable(typeof(AudioSurroundPresetDto))]
+[JsonSerializable(typeof(AudioSurroundTestSweepDto))]
 [JsonSerializable(typeof(MediaSubmitRequest))]
 [JsonSerializable(typeof(MediaCommandRequest))]
 [JsonSerializable(typeof(MediaReturnRequest))]
@@ -133,6 +148,11 @@ internal static class AppIpcContract
         [DaemonOperations.AudioSyncSet] = new(Json.AudioSyncRequest, Json.JsonElement),
         [DaemonOperations.AudioSyncCalibrate] = new(Json.AudioCalibrationRequest, Json.JsonElement),
         [DaemonOperations.AudioSyncBeep] = new(Json.EmptyRequest, Json.JsonElement),
+        [DaemonOperations.AudioSurroundStatus] = new(Json.EmptyRequest, Json.JsonElement),
+        [DaemonOperations.AudioSurroundSet] = new(Json.AudioSurroundSetDto, Json.JsonElement),
+        [DaemonOperations.AudioSurroundSpeakerSet] = new(Json.AudioSurroundSpeakerDto, Json.JsonElement),
+        [DaemonOperations.AudioSurroundPresetApply] = new(Json.AudioSurroundPresetDto, Json.JsonElement),
+        [DaemonOperations.AudioSurroundTestSweep] = new(Json.AudioSurroundTestSweepDto, Json.JsonElement),
         [DaemonOperations.MediaStatus] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.MediaSubmit] = new(Json.MediaSubmitRequest, Json.JsonElement),
         [DaemonOperations.MediaCommand] = new(Json.MediaCommandRequest, Json.JsonElement),
@@ -182,7 +202,7 @@ internal static class AppIpcContract
 
     internal static int Verify(bool requireReflectionDisabled)
     {
-        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 58 ||
+        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 63 ||
             DaemonOperations.All.Distinct(StringComparer.Ordinal).Count() != Operations.Count ||
             !DaemonOperations.All.All(Operations.ContainsKey))
             throw new InvalidOperationException("App IPC metadata or reflection configuration differs from the daemon allowlist.");
@@ -236,6 +256,10 @@ internal static class AppIpcContract
         JsonTypeInfo<AudioMixerRequest> => new AudioMixerRequest(4, Muted: false),
         JsonTypeInfo<AudioSyncRequest> => new AudioSyncRequest(true),
         JsonTypeInfo<AudioCalibrationRequest> => new AudioCalibrationRequest("iphone", "Wi-Fi", -20),
+        JsonTypeInfo<AudioSurroundSetDto> => new AudioSurroundSetDto(Enabled: true, AudioSourceNodeId: "local"),
+        JsonTypeInfo<AudioSurroundSpeakerDto> => new AudioSurroundSpeakerDto("iphone", Role: "fl", StageX: -0.7, StageY: -0.7, DelayOffsetMs: 10.0, Gain: 1.0f, Muted: false),
+        JsonTypeInfo<AudioSurroundPresetDto> => new AudioSurroundPresetDto("5.1"),
+        JsonTypeInfo<AudioSurroundTestSweepDto> => new AudioSurroundTestSweepDto("iphone"),
         JsonTypeInfo<MediaSubmitRequest> => new MediaSubmitRequest("https://example.com/"),
         JsonTypeInfo<MediaCommandRequest> => new MediaCommandRequest("seek", 10, "windows"),
         JsonTypeInfo<MediaReturnRequest> => new MediaReturnRequest(false),

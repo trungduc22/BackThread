@@ -1,5 +1,6 @@
 #include "BTPcmRing.h"
 #include <math.h>
+#include <string.h>
 
 #define BT_RING_MASK (BT_MIX_RING_FRAMES - 1u)
 _Static_assert((BT_MIX_RING_FRAMES & BT_RING_MASK) == 0, "Ring storage must be a power of two");
@@ -24,9 +25,11 @@ bool bt_mixer_init(BTMixer *m) {
         atomic_init(&p->capacity, 4800);
         atomic_init(&p->packet_frames, 480);
         atomic_init(&p->gain_q15, 32768);
+        atomic_init(&p->spatial_role, (unsigned)BT_SPATIAL_STEREO);
         atomic_init(&p->active, false);
         p->render_epoch = 0;
         p->primed = false;
+        bt_spatial_init(&p->spatial, BT_SPATIAL_STEREO);
     }
     return atomic_is_lock_free(&m->peers[0].write) &&
            atomic_is_lock_free(&m->connected) && atomic_is_lock_free(&m->suspended);
@@ -56,6 +59,12 @@ void bt_mixer_configure(BTMixPeer *p, unsigned packet, unsigned target, unsigned
 void bt_mixer_gain(BTMixPeer *p, float gain, bool muted) {
     if (!isfinite(gain) || gain < 0.0f || gain > 1.5f) return;
     atomic_store_explicit(&p->gain_q15, muted ? 0u : (unsigned)(gain * 32768.0f + 0.5f), memory_order_relaxed);
+}
+
+void bt_mixer_set_spatial_role(BTMixPeer *p, BTSpatialRole role) {
+    if (!p) return;
+    if ((unsigned)role > (unsigned)BT_SPATIAL_SUB) role = BT_SPATIAL_STEREO;
+    atomic_store_explicit(&p->spatial_role, (unsigned)role, memory_order_relaxed);
 }
 
 size_t bt_mixer_buffered(const BTMixPeer *p) {
@@ -104,7 +113,7 @@ size_t bt_mixer_push(BTMixer *m, unsigned slot, const uint8_t *data, size_t byte
     return count;
 }
 
-static void bt_mix_peer(BTMixPeer *p, float *mix, unsigned frames) {
+static void bt_mix_peer(BTMixPeer *p, float *mix, float *scratch, unsigned frames) {
     const size_t epoch = atomic_load_explicit(&p->epoch, memory_order_acquire);
     size_t read = atomic_load_explicit(&p->read, memory_order_relaxed);
     size_t write = atomic_load_explicit(&p->write, memory_order_acquire);
@@ -136,11 +145,17 @@ static void bt_mix_peer(BTMixPeer *p, float *mix, unsigned frames) {
     else if (fill + quantum / 2u < target || fill < frames) adjustment = -1;
     const unsigned take = (unsigned)((int)frames + adjustment);
     const float gain = (float)atomic_load_explicit(&p->gain_q15, memory_order_relaxed) / (32768.0f * 32768.0f);
+    const BTSpatialRole role = (BTSpatialRole)atomic_load_explicit(&p->spatial_role, memory_order_relaxed);
+    const bool apply_spatial = (role != BT_SPATIAL_STEREO);
+    float *target_buf = apply_spatial ? scratch : mix;
+    if (apply_spatial) {
+        memset(scratch, 0, (size_t)frames * 2u * sizeof(float));
+    }
     for (unsigned i = 0; i < frames; ++i) {
         if (adjustment == 0) {
             const size_t index = (read + i) & BT_RING_MASK;
-            mix[i * 2u] += (float)p->data[index][0] * gain;
-            mix[i * 2u + 1u] += (float)p->data[index][1] * gain;
+            target_buf[i * 2u] += (float)p->data[index][0] * gain;
+            target_buf[i * 2u + 1u] += (float)p->data[index][1] * gain;
         } else {
             /* Interpolate the one-frame correction over the entire quantum. */
             const unsigned span = frames - 1u;
@@ -152,9 +167,18 @@ static void bt_mix_peer(BTMixPeer *p, float *mix, unsigned frames) {
             for (unsigned c = 0; c < 2; ++c) {
                 const float first = (float)p->data[a][c];
                 const float second = (float)p->data[b][c];
-                mix[i * 2u + c] += (first + (second - first) * blend) * gain;
+                target_buf[i * 2u + c] += (first + (second - first) * blend) * gain;
             }
         }
+    }
+    if (apply_spatial) {
+        bt_spatial_set_role(&p->spatial, role);
+        bt_spatial_apply_f32(&p->spatial, scratch, frames);
+        for (unsigned i = 0; i < frames * 2u; ++i) {
+            mix[i] += scratch[i];
+        }
+    } else {
+        bt_spatial_set_role(&p->spatial, BT_SPATIAL_STEREO);
     }
     atomic_store_explicit(&p->read, read + take, memory_order_release);
 }
@@ -171,7 +195,7 @@ void bt_mixer_render(BTMixer *m, int16_t *output, unsigned frames) {
     if (frames < 2 || frames > BT_MAX_RENDER_FRAMES) return;
     float mix[BT_MAX_RENDER_FRAMES * 2] = {0};
     if (!atomic_load_explicit(&m->suspended, memory_order_relaxed))
-        for (unsigned i = 0; i < BT_MAX_PEERS; ++i) bt_mix_peer(&m->peers[i], mix, frames);
+        for (unsigned i = 0; i < BT_MAX_PEERS; ++i) bt_mix_peer(&m->peers[i], mix, m->scratch, frames);
     unsigned peak = 0;
     size_t nonzero = 0;
     for (unsigned i = 0; i < frames * 2u; ++i) {
