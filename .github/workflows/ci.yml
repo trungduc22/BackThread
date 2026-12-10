@@ -142,7 +142,7 @@ jobs:
           }
 
           $app = 'src/Windows/App/BackThread.App.csproj'
-          $aFlags = @('-p:Platform=x64', '-p:BackThreadAot=false', '-p:BackThreadDistribution=Portable', '--self-contained', 'true')
+          $aFlags = @('-p:Platform=x64', '-p:BackThreadAot=false', '-p:BackThreadDistribution=Portable', '-p:SelfContained=true')
           dotnet restore $app -r win-x64 @aFlags --force-evaluate
           dotnet publish $app -c Release -r win-x64 @aFlags --no-restore -m:1 -o artifacts/app-aot --nologo
           $aProc = Start-Process -FilePath (Resolve-Path artifacts/app-aot/BackThread.App.exe) -ArgumentList '--self-test' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput artifacts/self-test.json -RedirectStandardError artifacts/self-test-err.log
