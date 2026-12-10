@@ -155,6 +155,36 @@
                     <StackPanel x:Name="TransfersListPanel" Spacing="6" />
                 </StackPanel>
             </Border>
+
+            <!-- 4. Shared Clipboard & History -->
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <StackPanel Spacing="10">
+                    <TextBlock x:Name="ClipboardHeaderText" Text="Shared Clipboard Mesh (Text + PNG Images)" FontWeight="SemiBold" FontSize="15" />
+
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock x:Name="ClipboardToggleTitle" Text="2-Way Shared Clipboard (Anti-Echo 15s Dedupe)" Style="{StaticResource BodyTextBlockStyle}" />
+                            <TextBlock x:Name="ClipboardToggleDesc" Text="Syncs copied text (&lt;= 256 KB) and PNG images (&lt;= 10 MB via Bulk TLS) across Windows, macOS, and iOS." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="ClipboardToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnClipboardSettingsChanged" />
+                    </Grid>
+
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="ClipboardImagesTitle" Text="Sync Clipboard Images (PNG via Bulk TLS)" VerticalAlignment="Center" Style="{StaticResource BodyTextBlockStyle}" />
+                        <ToggleSwitch x:Name="ClipboardImagesToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnClipboardSettingsChanged" />
+                    </Grid>
+
+                    <StackPanel x:Name="ClipboardHistoryPanel" Spacing="6" />
+                </StackPanel>
+            </Border>
         </StackPanel>
     </ds:SettingsPageLayout>
 </Page>

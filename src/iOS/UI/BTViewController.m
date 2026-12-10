@@ -1,5 +1,6 @@
 #import "BTViewController.h"
 #import "BTTheme.h"
+#import "BTCompanionSurfaceView.h"
 #import "BTVideoSurfaceView.h"
 #import "BTNowPlayingView.h"
 #import "BTQuickActionsView.h"
@@ -13,6 +14,7 @@
 #import "../Media/BTBufferedMediaEngine.h"
 #import "../Media/BTYouTubeEmbedController.h"
 #import "../Transport/BTWifiClient.h"
+#import "../Transport/BTClipboardSync.h"
 #import "../Transport/BTFileDropManager.h"
 #import <AVFoundation/AVFoundation.h>
 #import <AVKit/AVKit.h>
@@ -317,6 +319,33 @@
 
 @end
 
+@interface BTCompanionHostViewController : UIViewController
+@property(nonatomic, readonly) BTCompanionSurfaceView *companionView;
+@end
+
+@implementation BTCompanionHostViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Companion";
+    self.view.backgroundColor = [BTTheme canvasColor];
+    self.edgesForExtendedLayout = UIRectEdgeNone;
+
+    _companionView = [BTCompanionSurfaceView new];
+    _companionView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_companionView];
+
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [_companionView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [_companionView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+        [_companionView.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [_companionView.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor]
+    ]];
+}
+
+@end
+
 @interface BTActionsHostViewController : UIViewController
 @property(nonatomic, readonly) BTQuickActionsView *quickActionsView;
 @end
@@ -348,9 +377,10 @@
 
 typedef NS_ENUM(NSInteger, BTTabIndex) {
     BTTabMedia = 0,
-    BTTabActions = 1,
-    BTTabActivity = 2,
-    BTTabSettings = 3
+    BTTabCompanion = 1,
+    BTTabActions = 2,
+    BTTabActivity = 3,
+    BTTabSettings = 4
 };
 
 static NSString *BTSafeStr(id val, NSString *fallback) {
@@ -366,10 +396,12 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 
 @implementation BTViewController {
     BTMediaHostViewController *_mediaVC;
+    BTCompanionHostViewController *_companionVC;
     BTActionsHostViewController *_actionsVC;
     BTActivityTableViewController *_activityVC;
     BTSettingsTableViewController *_settingsVC;
     BTNotificationOverlayView *_notificationOverlay;
+    BOOL _continuityCameraMode;
 
     BTDirectMediaPlayer *_directPlayer;
     BTYouTubeEmbedController *_embedController;
@@ -431,8 +463,19 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         [bufferedRef ingestChunkForStreamId:streamId offset:offset bytes:bytes];
     };
 
+    agent.portalFrameReceived = ^(uint16_t portalId, uint16_t width, uint16_t height, NSData *jpegData) {
+        (void)portalId;
+        BTViewController *strong = weakSelf;
+        if (strong && strong->_companionVC.companionView) {
+            [strong->_companionVC.companionView updatePortalJpegData:jpegData width:width height:height];
+        }
+    };
+
     if (_mediaVC.nowPlayingView) {
         [_mediaVC.nowPlayingView updateVolume:[agent currentVolume]];
+    }
+    if (_companionVC.companionView && agent.clipboardSync) {
+        [_companionVC.companionView updateClipboardHistory:[agent.clipboardSync historySnapshot]];
     }
 }
 
@@ -538,6 +581,40 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         [strong setVideoFullscreen:YES ambient:!strong->_ambientDimmed];
     };
 
+    _companionVC = [BTCompanionHostViewController new];
+    [_companionVC loadViewIfNeeded];
+    _companionVC.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    BTCompanionSurfaceView *cv = _companionVC.companionView;
+    cv.onSurfaceEvent = ^(NSString *profileId, NSString *widgetId, NSString *action, NSNumber * _Nullable slotIndex, NSNumber * _Nullable value, NSString * _Nullable payload) {
+        NSMutableDictionary *ev = [@{
+            @"deviceId": @"iphone",
+            @"profileId": profileId ?: @"default",
+            @"widgetId": widgetId ?: @"",
+            @"action": action ?: @"tap",
+            @"timestampMs": @((int64_t)(NSDate.date.timeIntervalSince1970 * 1000.0))
+        } mutableCopy];
+        if (slotIndex) ev[@"slotIndex"] = slotIndex;
+        if (value) ev[@"value"] = value;
+        if (payload) ev[@"payload"] = payload;
+        [weakSelf.agent sendControlMessage:@"companion.surface.event" body:ev channel:1];
+    };
+    cv.onPortalTouch = ^(NSString *windowId, NSString *kind, double normX, double normY, double deltaY) {
+        [weakSelf.agent sendControlMessage:@"companion.portal.touch" body:@{
+            @"windowId": windowId ?: @"",
+            @"kind": kind ?: @"tap",
+            @"normX": @(normX),
+            @"normY": @(normY),
+            @"deltaY": @(deltaY)
+        } channel:1];
+    };
+    cv.onCameraTapped = ^{ [weakSelf presentContinuityCamera]; };
+    cv.onClipboardPasteTapped = ^(NSString *itemId) {
+        [weakSelf.agent.clipboardSync pasteHistoryItemId:itemId];
+    };
+    cv.onDropToLiteChatTapped = ^(NSString * _Nullable textPayload) {
+        [weakSelf dropPayloadToLiteChat:textPayload];
+    };
+
     _actionsVC = [BTActionsHostViewController new];
     [_actionsVC loadViewIfNeeded];
     _actionsVC.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
@@ -583,6 +660,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 
     self.viewControllers = @[
         [self wrappedTabController:_mediaVC title:@"Media" symbolName:@"media" tag:BTTabMedia],
+        [self wrappedTabController:_companionVC title:@"Companion" symbolName:@"companion" tag:BTTabCompanion],
         [self wrappedTabController:_actionsVC title:@"Actions" symbolName:@"actions" tag:BTTabActions],
         [self wrappedTabController:_activityVC title:@"Activity" symbolName:@"activity" tag:BTTabActivity],
         [self wrappedTabController:_settingsVC title:@"Settings" symbolName:@"settings" tag:BTTabSettings]
@@ -1076,6 +1154,19 @@ static UIColor *BTSubtleConnectedDotColor(void) {
             [pkgAlert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
             [self presentViewController:pkgAlert animated:YES completion:nil];
         }
+    } else if ([type isEqualToString:@"companion.surface.update"]) {
+        [_companionVC.companionView updateSurfaceDocument:body ?: @{}];
+        NSString *pid = BTSafeStr(body[@"profileId"], @"");
+        if ([pid isEqualToString:@"minecraft"] || [pid isEqualToString:@"window_portal"]) {
+            if (self.selectedIndex == BTTabMedia && !_fullscreenVideo) {
+                self.selectedIndex = BTTabCompanion;
+            }
+        }
+    } else if ([type isEqualToString:@"companion.camera.request"]) {
+        [self presentContinuityCamera];
+    } else if ([type isEqualToString:@"clipboard.history"]) {
+        NSArray *hist = [body[@"history"] isKindOfClass:NSArray.class] ? body[@"history"] : @[];
+        [_companionVC.companionView updateClipboardHistory:hist];
     } else if ([type isEqualToString:@"filedrag.error"]) {
         NSString *err = BTSafeStr(body[@"error"], @"File drop failed");
         NSMutableDictionary *snap = [[_agent meshKvmStatusSnapshot] mutableCopy];
@@ -1398,23 +1489,74 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
     [self pushSelectedFileURLsToMaster:urls];
 }
 
+- (void)presentContinuityCamera {
+    if (![UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypeCamera]) {
+        [self presentSendPhotoPicker];
+        return;
+    }
+    _continuityCameraMode = YES;
+    UIImagePickerController *picker = [UIImagePickerController new];
+    picker.delegate = self;
+    picker.sourceType = UIImagePickerControllerSourceTypeCamera;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)dropPayloadToLiteChat:(nullable NSString *)textPayload {
+    if (textPayload.length > 0) {
+        [UIPasteboard generalPasteboard].string = textPayload;
+    }
+    NSURL *liteUrl = [NSURL URLWithString:@"litechat://"];
+    if (liteUrl && [[UIApplication sharedApplication] canOpenURL:liteUrl]) {
+        [[UIApplication sharedApplication] openURL:liteUrl options:@{} completionHandler:nil];
+        return;
+    }
+    NSArray *items = textPayload.length > 0 ? @[textPayload] : @[@"BackThread Shared Snippet"];
+    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:items applicationActivities:nil];
+    [self presentViewController:share animated:YES completion:nil];
+}
+
 - (void)imagePickerController:(UIImagePickerController *)picker didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> *)info {
+    BOOL isContinuityCam = _continuityCameraMode;
+    _continuityCameraMode = NO;
     NSURL *mediaUrl = info[UIImagePickerControllerMediaURL];
     NSURL *imageUrl = info[UIImagePickerControllerImageURL];
     NSURL *chosenUrl = mediaUrl ?: imageUrl;
-    if (!chosenUrl) {
-        UIImage *img = info[UIImagePickerControllerOriginalImage];
-        if (img) {
-            NSData *jpg = UIImageJPEGRepresentation(img, 0.94);
-            if (jpg) {
-                NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"iPhone-Photo-%@.jpg", [[[NSUUID UUID] UUIDString] substringToIndex:6]]];
-                if ([jpg writeToFile:tmpPath atomically:YES]) {
-                    chosenUrl = [NSURL fileURLWithPath:tmpPath];
-                }
+    UIImage *rawImg = info[UIImagePickerControllerOriginalImage];
+    if (!chosenUrl && rawImg) {
+        NSData *jpg = UIImageJPEGRepresentation(rawImg, isContinuityCam ? 0.80 : 0.94);
+        if (jpg) {
+            NSString *fname = [NSString stringWithFormat:@"BackThreadCam_%@.jpg", [[[NSUUID UUID] UUIDString] substringToIndex:6]];
+            NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:fname];
+            if ([jpg writeToFile:tmpPath atomically:YES]) {
+                chosenUrl = [NSURL fileURLWithPath:tmpPath];
             }
         }
     }
     [picker dismissViewControllerAnimated:YES completion:^{
+        if (isContinuityCam && rawImg) {
+            CGSize orig = rawImg.size;
+            CGFloat maxSide = MAX(orig.width, orig.height);
+            CGFloat scale = (maxSide > 1280.0) ? (1280.0 / maxSide) : 1.0;
+            CGSize targetSz = CGSizeMake(floor(orig.width * scale), floor(orig.height * scale));
+            UIGraphicsImageRenderer *ren = [[UIGraphicsImageRenderer alloc] initWithSize:targetSz];
+            UIImage *scaled = [ren imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                (void)ctx;
+                [rawImg drawInRect:CGRectMake(0, 0, targetSz.width, targetSz.height)];
+            }];
+            NSData *smallJpg = UIImageJPEGRepresentation(scaled, 0.72);
+            if (smallJpg && smallJpg.length <= 42000) {
+                NSString *b64 = [smallJpg base64EncodedStringWithOptions:0];
+                [self.agent sendControlMessage:@"companion.camera.result" body:@{
+                    @"filename": [NSString stringWithFormat:@"BackThreadCam_%@.jpg", [[[NSUUID UUID] UUIDString] substringToIndex:6]],
+                    @"imageBase64": b64 ?: @""
+                } channel:1];
+                return;
+            }
+            if (chosenUrl) {
+                [self pushSelectedFileURLsToMaster:@[chosenUrl]];
+            }
+            return;
+        }
         if (chosenUrl) {
             [self pushSelectedFileURLsToMaster:@[chosenUrl]];
         } else {
@@ -1424,6 +1566,7 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
 }
 
 - (void)imagePickerControllerDidCancel:(UIImagePickerController *)picker {
+    _continuityCameraMode = NO;
     [picker dismissViewControllerAnimated:YES completion:nil];
 }
 

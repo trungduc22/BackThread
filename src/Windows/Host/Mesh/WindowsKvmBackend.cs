@@ -109,6 +109,8 @@ public sealed partial class WindowsKvmBackend : IDisposable
     public event Action<ScreenEdge, int>? ReturnEdgeHit;
     public event Action<string>? Log;
 
+    private volatile bool edgeDwellEnabled = true;
+
     public bool IsCapturingRemote => capturingForRemote;
     public bool IsBeingControlledRemotely => watchdog.IsActive;
     internal static int NativeInputStructSize => Unsafe.SizeOf<INPUT>();
@@ -142,6 +144,15 @@ public sealed partial class WindowsKvmBackend : IDisposable
         if (w <= 0) w = 1920;
         if (h <= 0) h = 1080;
         return new ScreenMetricsSnapshot(w, h, 1.0, 0, 0);
+    }
+
+    public void SetEdgeDwellActive(bool enabled)
+    {
+        edgeDwellEnabled = enabled;
+        if (!enabled)
+        {
+            lock (dwellGate) dwell.Reset();
+        }
     }
 
     public void UpdateSettings(int dwellMs, int deadZonePx)
@@ -378,7 +389,7 @@ public sealed partial class WindowsKvmBackend : IDisposable
 
     private void PollEdgeDwell()
     {
-        if (!running || capturingForRemote || disposed) return;
+        if (!running || !edgeDwellEnabled || capturingForRemote || disposed) return;
         ScreenEdge? candidate;
         bool ready;
         lock (dwellGate)

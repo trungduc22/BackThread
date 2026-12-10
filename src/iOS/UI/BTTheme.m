@@ -402,6 +402,8 @@ int32_t __isOSVersionAtLeast(int32_t major, int32_t minor, int32_t subminor) {
             sfName = selected ? @"square.grid.2x2.fill" : @"square.grid.2x2";
         } else if ([name isEqualToString:@"activity"]) {
             sfName = selected ? @"bell.fill" : @"bell";
+        } else if ([name isEqualToString:@"companion"]) {
+            sfName = selected ? @"rectangle.stack.fill" : @"rectangle.stack";
         } else if ([name isEqualToString:@"settings"]) {
             sfName = selected ? @"gearshape.fill" : @"gearshape";
         }
@@ -473,6 +475,14 @@ int32_t __isOSVersionAtLeast(int32_t major, int32_t minor, int32_t subminor) {
             UIBezierPath *clapper = [UIBezierPath bezierPathWithArcCenter:CGPointMake(12.5, 19.0) radius:2.2 startAngle:0 endAngle:M_PI clockwise:YES];
             clapper.lineWidth = lw;
             [clapper fill];
+        } else if ([name isEqualToString:@"companion"]) {
+            UIBezierPath *back = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(5.0, 3.2, 15.0, 10.5) cornerRadius:2.0];
+            back.lineWidth = lw;
+            [back stroke];
+            UIBezierPath *front = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(3.2, 8.8, 18.6, 12.6) cornerRadius:2.2];
+            front.lineWidth = lw;
+            if (selected) [front fill];
+            else [front stroke];
         } else {
             /* Crisp 8-tooth Apple Settings gear */
             CGFloat cx = 12.5, cy = 12.5;

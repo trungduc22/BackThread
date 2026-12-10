@@ -12,6 +12,8 @@ public struct BTMeshPeerInfo: Sendable {
     public let fingerprint: String?
     public let supportsKvm: Bool
     public let supportsFileDrag: Bool
+    public let supportsCompanion: Bool
+    public let supportsPortal: Bool
     public var screenMetrics: BTScreenMetrics
 
     public init(
@@ -24,7 +26,9 @@ public struct BTMeshPeerInfo: Sendable {
         fingerprint: String?,
         supportsKvm: Bool,
         supportsFileDrag: Bool,
-        screenMetrics: BTScreenMetrics
+        screenMetrics: BTScreenMetrics,
+        supportsCompanion: Bool = false,
+        supportsPortal: Bool = false
     ) {
         self.peerId = peerId
         self.deviceId = deviceId
@@ -36,6 +40,8 @@ public struct BTMeshPeerInfo: Sendable {
         self.supportsKvm = supportsKvm
         self.supportsFileDrag = supportsFileDrag
         self.screenMetrics = screenMetrics
+        self.supportsCompanion = supportsCompanion
+        self.supportsPortal = supportsPortal
     }
 }
 
@@ -211,6 +217,32 @@ public final class BTTlsHostServer: @unchecked Sendable {
         stateLock.unlock()
         guard let peer, peer.isReady else { return }
         peer.sendRawFrame(channel: .input, payload: payload)
+    }
+
+    public func sendMediaFrame(to peerId: String, payload: Data) {
+        stateLock.lock()
+        let peer = peers[peerId]
+        stateLock.unlock()
+        guard let peer, peer.isReady else { return }
+        peer.sendRawFrame(channel: .media, payload: payload)
+    }
+
+    public func sendControlToDeviceId(_ deviceId: String, type: String, body: [String: Any], channel: BTLogicalChannel = .control) {
+        stateLock.lock()
+        let targets = peers.values.filter { $0.isReady && $0.deviceId.caseInsensitiveCompare(deviceId) == .orderedSame }
+        stateLock.unlock()
+        for peer in targets {
+            peer.sendMessage(type: type, body: body, channel: channel, id: UUID().uuidString.lowercased())
+        }
+    }
+
+    public func sendMediaFrameToDeviceId(_ deviceId: String, payload: Data) {
+        stateLock.lock()
+        let targets = peers.values.filter { $0.isReady && $0.deviceId.caseInsensitiveCompare(deviceId) == .orderedSame }
+        stateLock.unlock()
+        for peer in targets {
+            peer.sendRawFrame(channel: .media, payload: payload)
+        }
     }
 
     public func sendAudioPacket(_ pcm3840: Data) {
@@ -634,7 +666,8 @@ private final class PeerSession: @unchecked Sendable {
             "capabilities": [
                 "hybrid-media", "top-bar-notifications", "audio-modes",
                 "sync", "wifi-tls", "offload-v2", "multi-pc-v1", "peer-mixer-v1",
-                "mesh-peer-v1", "kvm-v1", "file-drag-v1", "audio-receiver-v1", "surround-v1"
+                "mesh-peer-v1", "kvm-v1", "file-drag-v1", "audio-receiver-v1", "surround-v1",
+                "clipboard-v1", "companion-v1", "portal-v1"
             ]
         ]
         sendMessage(type: "hello", body: helloBody, channel: .control, id: UUID().uuidString.lowercased())
@@ -779,7 +812,9 @@ private final class PeerSession: @unchecked Sendable {
                         fingerprint: msg.body["fingerprint"] as? String,
                         supportsKvm: caps.contains("kvm-v1"),
                         supportsFileDrag: caps.contains("file-drag-v1"),
-                        screenMetrics: metrics
+                        screenMetrics: metrics,
+                        supportsCompanion: caps.contains("companion-v1"),
+                        supportsPortal: caps.contains("portal-v1")
                     )
                     server?.delegate?.hostDidConnectMeshPeer(peerInfo)
                 }
@@ -791,7 +826,8 @@ private final class PeerSession: @unchecked Sendable {
             }
         case "ping":
             sendMessage(type: "pong", body: [:], channel: .control, replyTo: msg.id)
-        case "mesh.layout.sync", "mesh.screen.update", "mesh.capabilities.update", "kvm.release", "filedrag.offer", "filedrag.cancel":
+        case "mesh.layout.sync", "mesh.screen.update", "mesh.capabilities.update", "kvm.release", "filedrag.offer", "filedrag.cancel",
+             "clipboard.sync", "clipboard.history.paste", "companion.surface.event", "companion.portal.touch", "companion.camera.result", "event.publish":
             server?.delegate?.hostDidReceiveMeshMessage(peerId: peerId, type: msg.type, body: msg.body, replyId: msg.id)
         case "audio.volume.set":
             let vol = (msg.body["value"] as? NSNumber)?.floatValue ?? 1.0

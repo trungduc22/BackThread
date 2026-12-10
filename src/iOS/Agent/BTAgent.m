@@ -1,5 +1,7 @@
 #import "BTAgent.h"
 #import "../AudioReceiver/BTAudioReceiver.h"
+#import "../Transport/BTBulkTlsClient.h"
+#import "../Transport/BTClipboardSync.h"
 #import "../Transport/BTFileDropManager.h"
 #import "../Transport/BTOmniPushProvisioner.h"
 #import "../Transport/BTWifiClient.h"
@@ -8,6 +10,7 @@
 #import "../../Shared/Protocol/bt_wire.h"
 #import "../../Shared/Protocol/bt_input_wire.h"
 #import "../../Shared/Protocol/bt_spatial_dsp.h"
+#import "../../Shared/Protocol/bt_portal_wire.h"
 #if BT_BUILD_ROOTED
 #import "../HID/BTHidBridgeClient.h"
 #import "../HID/BackThreadHIDProtocol.h"
@@ -160,8 +163,10 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
     NSString *_configDir;
     NSString *_deviceId;
     BTAudioReceiver *_audio;
+    BTClipboardSync *_clipboardSync;
     BTFileDropManager *_fileDropManager;
     BTWifiClient *_wifiClient;
+    NSMutableDictionary<NSString *, NSNumber *> *_recentNotificationContent;
     NSDictionary *_cachedScreenMetrics;
     int _listener;
     NSMutableArray *_links;
@@ -250,6 +255,55 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
 
         [[NSFileManager defaultManager] createDirectoryAtPath:_root withIntermediateDirectories:YES attributes:@{NSFileProtectionKey: NSFileProtectionCompleteUntilFirstUserAuthentication} error:nil];
         _deviceId = [self loadOrCreateDeviceId];
+        _recentNotificationContent = [NSMutableDictionary new];
+        _clipboardSync = [[BTClipboardSync alloc] initWithDeviceId:_deviceId ?: @"iphone" deviceName:self.deviceName ?: @"iPhone"];
+        _clipboardSync.onSendSyncMessage = ^(NSDictionary *wireBody) {
+            BTAgent *strong = weakSelfInit;
+            if (!strong) return;
+            [strong sendControlMessage:@"clipboard.sync" body:wireBody channel:1];
+        };
+        _clipboardSync.onHistoryUpdated = ^(NSArray<NSDictionary *> *history) {
+            [weakSelfInit notify:@"clipboard.history" body:@{@"history": history ?: @[]}];
+        };
+        _clipboardSync.onPullRemoteImage = ^(NSDictionary *wireBody, void (^done)(NSData * _Nullable)) {
+            BTAgent *strong = weakSelfInit;
+            if (!strong) { if (done) done(nil); return; }
+            BTPeerLink *peer = [strong selectedPeer];
+            if (!peer) { if (done) done(nil); return; }
+            NSString *tid = [wireBody[@"bulkTransferId"] isKindOfClass:NSString.class] ? wireBody[@"bulkTransferId"] : @"clip-img";
+            NSString *bHost = [wireBody[@"bulkHost"] isKindOfClass:NSString.class] ? wireBody[@"bulkHost"] : @"";
+            uint16_t bPort = [wireBody[@"bulkPort"] isKindOfClass:NSNumber.class] ? (uint16_t)[wireBody[@"bulkPort"] unsignedShortValue] : peer.bulkPort;
+            NSString *fp = [wireBody[@"fingerprint"] isKindOfClass:NSString.class] ? wireBody[@"fingerprint"] : peer.remoteFingerprint;
+            NSArray<NSString *> *hosts = bHost.length ? @[bHost] : (peer.candidateHosts ?: @[]);
+            if (hosts.count == 0 || bPort == 0 || fp.length != 64 || !peer.sessionKey) {
+                if (done) done(nil);
+                return;
+            }
+            NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.png", tid]];
+            BTWifiClient *wc = strong->_wifiClient;
+            NSString *devId = strong->_deviceId ?: @"iphone";
+            NSString *devName = strong.deviceName ?: @"iPhone";
+            NSData *sKey = peer.sessionKey;
+            dispatch_async(strong->_fileIO, ^{
+                NSError *err = nil;
+                NSString *sha = [BTBulkTlsClient pullItemWithWifiClient:wc
+                                                        candidateHosts:hosts
+                                                              bulkPort:bPort
+                                                           fingerprint:fp
+                                                            sessionKey:sKey
+                                                              deviceId:devId
+                                                            deviceName:devName
+                                                            transferId:tid
+                                                             itemIndex:0
+                                                           isDirectory:NO
+                                                       destinationPath:tmpPath
+                                                              progress:nil
+                                                                 error:&err];
+                NSData *data = (sha && !err) ? [NSData dataWithContentsOfFile:tmpPath] : nil;
+                [[NSFileManager defaultManager] removeItemAtPath:tmpPath error:nil];
+                if (done) done(data);
+            });
+        };
 
         NSDictionary *saved = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:[_root stringByAppendingPathComponent:@".jobs.json"]] ?: [NSData data] options:NSJSONReadingMutableContainers error:nil];
         _jobs = [saved isKindOfClass:NSDictionary.class] ? [saved mutableCopy] : [NSMutableDictionary new];
@@ -281,6 +335,7 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
 }
 
 - (BTAudioReceiver *)audio { return _audio; }
+- (BTClipboardSync *)clipboardSync { return _clipboardSync; }
 - (BTFileDropManager *)fileDropManager { return _fileDropManager; }
 - (BTWifiClient *)wifiClient { return _wifiClient; }
 
@@ -560,7 +615,8 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
     BOOL gotPayload = (fd >= 0) ? exact(fd, p.mutableBytes, h->length, NO) : [wifiStream readExact:p.mutableBytes length:h->length timeout:timeout];
     if (!gotPayload) return nil;
     if (payload) *payload = p;
-    if (h->channel == 2 || h->channel == 6 || h->channel == 8) return @{};
+    if (h->channel == 2 || h->channel == 6 || h->channel == 8 ||
+        (h->channel == 3 && bt_portal_has_magic((const uint8_t *)p.bytes, p.length))) return @{};
     id m = [NSJSONSerialization JSONObjectWithData:p options:0 error:nil];
     if (![m isKindOfClass:NSDictionary.class] || ![m[@"type"] isKindOfClass:NSString.class] || [m[@"type"] length] == 0 || [m[@"type"] length] > 80 || ![m[@"body"] isKindOfClass:NSDictionary.class] || !jsonDepth(m, 1)) return nil;
     for (NSString *field in @[@"id", @"replyTo"]) {
@@ -599,6 +655,7 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
 
     [self startPathMonitor];
     [self startOutputVolumeObserver];
+    [_clipboardSync startObserving];
     [_wifiClient startDiscovery];
     dispatch_group_async(_networkGroup, _network, ^{ [self runUsbLoop]; });
     dispatch_group_async(_networkGroup, _wifiNetwork, ^{ [self runWifiLoop]; });
@@ -884,6 +941,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
     NSArray *links = [_links copy];
     [_tx unlock];
     [self stopOutputVolumeObserver];
+    [_clipboardSync stopObserving];
     if (_pathMonitor) {
         nw_path_monitor_cancel(_pathMonitor);
         _pathMonitor = nil;
@@ -1058,7 +1116,8 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
         @"hybrid-media", @"buffered-media", @"top-bar-notifications",
         @"telemetry", @"audio-modes", @"sync",
         @"wifi-tls", @"adaptive-audio", @"offload-v2", @"rules",
-        @"multi-pc-v1", @"peer-mixer-v1", @"mesh-peer-v1", @"file-drag-v1", @"surround-v1"
+        @"multi-pc-v1", @"peer-mixer-v1", @"mesh-peer-v1", @"file-drag-v1", @"surround-v1",
+        @"clipboard-v1", @"companion-v1", @"portal-v1"
     ] mutableCopy];
 #if BT_BUILD_ROOTED
     if ([[BTHidBridgeClient shared] ensureConnectedSync]) {
@@ -1068,7 +1127,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
 
     NSMutableDictionary *body = [@{
         @"agent": @"BackThread.Agent",
-        @"version": @"0.7.0",
+        @"version": @"0.9.0",
         @"simulated": @NO,
         @"deviceId": _deviceId ?: @"iphone",
         @"deviceName": self.deviceName ?: @"iPhone",
@@ -1217,6 +1276,20 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
 #if BT_BUILD_ROOTED
                 [[BTHidBridgeClient shared] handleWireInputPayload:payload];
 #endif
+                continue;
+            }
+
+            if (h.channel == 3 && bt_portal_has_magic((const uint8_t *)payload.bytes, payload.length)) {
+                BTPortalFrameHeader phdr;
+                const uint8_t *jpegPtr = NULL;
+                size_t jpegLen = 0;
+                if (bt_portal_validate_packet((const uint8_t *)payload.bytes, payload.length, &phdr, &jpegPtr, &jpegLen) == 0 && jpegPtr && jpegLen > 0) {
+                    void (^cb)(uint16_t, uint16_t, uint16_t, NSData *) = self.portalFrameReceived;
+                    if (cb) {
+                        NSData *jpegData = [NSData dataWithBytes:jpegPtr length:jpegLen];
+                        cb(phdr.portal_id, phdr.width, phdr.height, jpegData);
+                    }
+                }
                 continue;
             }
 
@@ -1517,6 +1590,19 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                 NSString *tid = [b[@"transferId"] isKindOfClass:NSString.class] ? b[@"transferId"] : nil;
                 if (tid.length) [_fileDropManager handleOfferCancel:tid];
             }
+            else if ([type isEqual:@"clipboard.sync"]) {
+                BOOL ok = [_clipboardSync handleIncomingWireBody:b sourceNodeId:peer.pcId ?: @"host"];
+                if (rid) [self send:@"ok" body:@{@"accepted": @(ok)} reply:rid channel:h.channel peer:peer];
+            }
+            else if ([type isEqual:@"clipboard.history.paste"]) {
+                NSString *itemId = [b[@"itemId"] isKindOfClass:NSString.class] ? b[@"itemId"] : @"";
+                BOOL ok = [_clipboardSync pasteHistoryItemId:itemId];
+                if (rid) [self send:@"ok" body:@{@"pasted": @(ok)} reply:rid channel:h.channel peer:peer];
+            }
+            else if ([type isEqual:@"companion.surface.update"] || [type isEqual:@"companion.camera.request"]) {
+                [self notify:type body:b];
+                if (rid) [self send:@"ok" body:@{@"received": @YES} reply:rid channel:h.channel peer:peer];
+            }
             else if ([type isEqual:@"file.begin"]) {
                 if (dispatch_semaphore_wait(_fileSlots, DISPATCH_TIME_NOW) != 0) {
                     [self fail:@"File I/O queue is busy" message:m channel:h.channel peer:peer];
@@ -1571,10 +1657,24 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
     NSDate *expiry = [formatter dateFromString:b[@"expiresUtc"] ?: @""];
     if (!expiry) { formatter.formatOptions = NSISO8601DateFormatWithInternetDateTime; expiry = [formatter dateFromString:b[@"expiresUtc"] ?: @""]; }
     if (!expiry || [expiry timeIntervalSinceNow] <= 0 || [expiry timeIntervalSinceNow] > 86400 || [b[@"priority"] intValue] < 0 || [b[@"priority"] intValue] > 3) return NO;
+    NSString *trimmedBody = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    NSString *bodyHash = [BTClipboardSync sha256Hex:([trimmedBody dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data])];
+    NSString *contentKey = [NSString stringWithFormat:@"%@|%@|%@",
+                            [source lowercaseString],
+                            [title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"",
+                            bodyHash];
+    CFAbsoluteTime nowTs = CFAbsoluteTimeGetCurrent();
     @synchronized(self) {
         if (!_eventWindow || -[_eventWindow timeIntervalSinceNow] >= 1) { _eventWindow = [NSDate date]; _eventsInWindow = 0; }
         if (++_eventsInWindow > 10) return NO;
+        if ([_recentNotificationContent[contentKey] doubleValue] > nowTs) return NO;
         for (NSDictionary *e in _events) if ([e[@"id"] isEqual:eid]) return NO;
+        _recentNotificationContent[contentKey] = @(nowTs + 5.0);
+        if (_recentNotificationContent.count > 64) {
+            for (NSString *k in _recentNotificationContent.allKeys) {
+                if ([_recentNotificationContent[k] doubleValue] <= nowTs) [_recentNotificationContent removeObjectForKey:k];
+            }
+        }
         [_events addObject:[b copy]];
         while (_events.count > 64) [_events removeObjectAtIndex:0];
     }

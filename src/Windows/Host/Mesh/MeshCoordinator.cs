@@ -65,6 +65,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
     private MdnsBrowser? mdnsBrowser;
     private WindowsKvmBackend? kvmBackend;
     private WindowsFileDragBackend? fileDragBackend;
+    private WindowsClipboardWatcher? clipboardWatcher;
     private WasapiPcmRenderer? peerAudioRenderer;
     private CancellationTokenSource? peerSourceCaptureCts;
     private Task? peerSourceCaptureTask;
@@ -83,6 +84,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
     private bool disposed;
 
     public MeshLayoutEngine Layout { get; } = new();
+    public ClipboardSyncCoordinator Clipboard { get; }
     public int BulkPort => bulkServer?.Port ?? 0;
     public MeshRole CurrentRole => ParseRole(config.Role);
     public string LocalNodeId => localNodeId;
@@ -114,6 +116,12 @@ public sealed class MeshCoordinator : IAsyncDisposable
         savedMasters = LoadMasters(mastersPath);
         if (config.SavedLayout is { Length: > 0 })
             Layout.LoadSavedLayout(config.SavedLayout, this.localNodeId);
+
+        Clipboard = new ClipboardSyncCoordinator(this.dataDirectory, this.localNodeId, this.localName);
+        Clipboard.Log += msg => Log?.Invoke(msg);
+        Clipboard.BroadcastMessageAsync = BroadcastClipboardMessageAsync;
+        Clipboard.RegisterBulkImageOffer = RegisterClipboardBulkOffer;
+        Clipboard.PullRemoteImageAsync = PullRemoteClipboardImageAsync;
 
         var metrics = OperatingSystem.IsWindows()
             ? WindowsKvmBackend.ReadLocalScreenMetrics()
@@ -678,6 +686,30 @@ public sealed class MeshCoordinator : IAsyncDisposable
                 return true;
             }
 
+            case "clipboard.sync":
+            {
+                var wire = WireJson.Read<ClipboardSyncWireMessage>(message.Body);
+                bool accepted = false;
+                if (wire is not null)
+                {
+                    accepted = await Clipboard.TryHandleWireMessageAsync(wire, sourceNodeId, ct).ConfigureAwait(false);
+                    if (accepted)
+                        _ = RelayClipboardToOtherPeersAsync(wire, sourceNodeId, ct);
+                }
+                if (!string.IsNullOrEmpty(message.Id))
+                    await replyConn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(("accepted", accepted)), replyTo: message.Id), ct);
+                return true;
+            }
+
+            case "clipboard.history.paste":
+            {
+                string? itemId = message.Body.TryGetProperty("itemId", out var iEl) ? iEl.GetString() : null;
+                bool ok = !string.IsNullOrWhiteSpace(itemId) && await Clipboard.PasteHistoryItemAsync(itemId!, rebroadcast: false, ct).ConfigureAwait(false);
+                if (!string.IsNullOrEmpty(message.Id))
+                    await replyConn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(("pasted", ok)), replyTo: message.Id), ct);
+                return true;
+            }
+
             default:
                 return false;
         }
@@ -736,11 +768,23 @@ public sealed class MeshCoordinator : IAsyncDisposable
         fileDragBackend.Log += msg => Log?.Invoke(msg);
         fileDragBackend.EdgeFilesDragged += OnLocalEdgeFilesDragged;
         SyncEdgeDragWindows();
+
+        clipboardWatcher = new WindowsClipboardWatcher();
+        clipboardWatcher.Log += msg => Log?.Invoke(msg);
+        clipboardWatcher.ClipboardChanged += (text, png) =>
+        {
+            _ = Clipboard.OnLocalClipboardChangedAsync(text, png);
+        };
+        Clipboard.ApplyLocalText = txt => clipboardWatcher.WriteText(txt);
+        Clipboard.ApplyLocalPng = bytes => clipboardWatcher.WritePng(bytes);
+        clipboardWatcher.Start();
     }
 
     private void SyncEdgeDragWindows()
     {
-        if (!enableOsHooks || !OperatingSystem.IsWindows() || fileDragBackend is null) return;
+        if (!enableOsHooks || !OperatingSystem.IsWindows()) return;
+        kvmBackend?.SetEdgeDwellActive(config.KvmEnabled && meshPeers.Values.Any(p => p.SupportsKvm));
+        if (fileDragBackend is null) return;
         if (!config.FileDragEnabled)
         {
             fileDragBackend.Stop();
@@ -751,6 +795,82 @@ public sealed class MeshCoordinator : IAsyncDisposable
             fileDragBackend.Stop();
         else
             fileDragBackend.Start(edges);
+    }
+
+    private async Task BroadcastClipboardMessageAsync(ClipboardSyncWireMessage wire, CancellationToken ct)
+    {
+        var msg = Message.Create("clipboard.sync", wire);
+        foreach (var peer in meshPeers.Values)
+        {
+            if (string.Equals(peer.NodeId, wire.OriginDeviceId, StringComparison.OrdinalIgnoreCase))
+                continue;
+            try
+            {
+                await peer.Connection.SendAsync(LogicalChannel.Control, msg, ct).ConfigureAwait(false);
+            }
+            catch { }
+        }
+    }
+
+    private async Task RelayClipboardToOtherPeersAsync(ClipboardSyncWireMessage wire, string sourceNodeId, CancellationToken ct)
+    {
+        var msg = Message.Create("clipboard.sync", wire);
+        foreach (var peer in meshPeers.Values)
+        {
+            if (string.Equals(peer.NodeId, sourceNodeId, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(peer.NodeId, wire.OriginDeviceId, StringComparison.OrdinalIgnoreCase))
+                continue;
+            try
+            {
+                await peer.Connection.SendAsync(LogicalChannel.Control, msg, ct).ConfigureAwait(false);
+            }
+            catch { }
+        }
+    }
+
+    private (string BulkHost, int BulkPort, string Fingerprint)? RegisterClipboardBulkOffer(string transferId, string localPath)
+    {
+        if (bulkServer is null || localFingerprint is null)
+            return null;
+        string hostIp = LanNetworkDiscovery.GetReachableAddresses().FirstOrDefault() ?? "127.0.0.1";
+        var manifest = bulkServer.RegisterOffer(transferId, localNodeId, "*", hostIp, localFingerprint, [localPath]);
+        return (manifest.BulkHost, manifest.BulkPort, manifest.Fingerprint);
+    }
+
+    private async Task<byte[]?> PullRemoteClipboardImageAsync(
+        string originNodeId,
+        string transferId,
+        long totalBytes,
+        string? bulkHost,
+        int bulkPort,
+        string? fingerprint,
+        CancellationToken ct)
+    {
+        if (totalBytes <= 0 || totalBytes > WindowsClipboardWatcher.MaxImageBytes)
+            return null;
+        if (!meshPeers.TryGetValue(originNodeId, out var peer))
+            return null;
+        string host = !string.IsNullOrWhiteSpace(bulkHost) ? bulkHost! : peer.RemoteAddress;
+        int port = bulkPort > 0 ? bulkPort : peer.BulkPort;
+        string fp = !string.IsNullOrWhiteSpace(fingerprint) ? fingerprint! : (peer.Fingerprint ?? "");
+        if (port <= 0 || string.IsNullOrWhiteSpace(fp))
+            return null;
+
+        string tmpFile = Path.Combine(stagingRoot, "clip-pull-" + Guid.NewGuid().ToString("N") + ".png");
+        Directory.CreateDirectory(stagingRoot);
+        try
+        {
+            _ = await BulkTlsClient.PullItemAsync(
+                host, port, fp, peer.SessionKey,
+                transferId, itemIndex: 0, isDirectory: false, tmpFile, null, ct).ConfigureAwait(false);
+            if (File.Exists(tmpFile))
+                return await File.ReadAllBytesAsync(tmpFile, ct).ConfigureAwait(false);
+            return null;
+        }
+        finally
+        {
+            try { if (File.Exists(tmpFile)) File.Delete(tmpFile); } catch { }
+        }
     }
 
     private void OnLocalEdgeCrossed(EdgeCrossingDecision decision)
@@ -926,6 +1046,26 @@ public sealed class MeshCoordinator : IAsyncDisposable
         Stream sslStream,
         CancellationToken ct)
     {
+        if (transferId.StartsWith("clip-", StringComparison.OrdinalIgnoreCase) && !incomingOffers.ContainsKey(transferId))
+        {
+            Directory.CreateDirectory(stagingRoot);
+            string clipTmp = Path.Combine(stagingRoot, BulkPathGuard.SanitizeItemName(transferId) + ".png");
+            try
+            {
+                await BulkStreamProtocol.ReadFileAsync(sslStream, clipTmp, null, ct).ConfigureAwait(false);
+                if (File.Exists(clipTmp))
+                {
+                    byte[] png = await File.ReadAllBytesAsync(clipTmp, ct).ConfigureAwait(false);
+                    await Clipboard.ApplyReceivedImageBytesAsync("remote", "Peer", transferId, png, null, ct).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                try { if (File.Exists(clipTmp)) File.Delete(clipTmp); } catch { }
+            }
+            return;
+        }
+
         if (!incomingOffers.TryGetValue(transferId, out var state) ||
             itemIndex < 0 || itemIndex >= state.Offer.Items.Length)
         {
@@ -1612,9 +1752,11 @@ public sealed class MeshCoordinator : IAsyncDisposable
         {
             StopPeerSourceCapture();
             peerAudioRenderer?.Dispose();
+            clipboardWatcher?.Dispose();
             kvmBackend?.Dispose();
             fileDragBackend?.Dispose();
         }
+        Clipboard.Dispose();
         if (mdnsBrowser is not null) await mdnsBrowser.DisposeAsync();
         if (bulkServer is not null) await bulkServer.DisposeAsync();
     }

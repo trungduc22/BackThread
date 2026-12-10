@@ -145,6 +145,12 @@ private final class BTIncomingPushRegistry: @unchecked Sendable {
         return (done, o.autoSave, o.stagingDir, o.safeNames)
     }
 
+    func hasTransfer(_ transferId: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return offers[transferId] != nil
+    }
+
     func remove(transferId: String) {
         lock.lock()
         offers.removeValue(forKey: transferId)
@@ -211,6 +217,13 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
     var statusIsError = false
     var logs: [String] = []
 
+    // Stage 4 + 5: Shared Clipboard & Companion Surface
+    var clipboardSyncEnabled = true
+    var clipboardHistory: [BTClipboardHistoryEntry] = []
+    var companionAssignments: [BTCompanionAssignment] = []
+    var companionWindows: [BTPortalWindowInfo] = []
+    var companionApiPort: UInt16 = BTLocalSurfaceApiServer.defaultPort
+
     private var server: BTTlsHostServer?
     private var bulkServer: BTBulkTlsServer?
     private var peerClient: BTMeshPeerClient?
@@ -240,6 +253,9 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
     private let offloadService = BTVideoOffloadService()
     private let nowPlaying = BTNowPlayingBridge()
     private let notifications = BTNotificationBridge()
+    private let meshNotificationDeduper = BTNotificationDeduper()
+    private var clipboardSync: BTClipboardSyncMac?
+    private let companionCoordinator = BTCompanionSurfaceCoordinator()
     private var nowPlayingTimer: Timer?
     private var lastNowPlayingSnapshot: BTNowPlayingSnapshot?
     private var offloadGeneration: UInt64 = 1
@@ -260,6 +276,17 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             let stageCache = speculativeStageCache
             bulk.sessionKeyResolver = { deviceId in keyRing.key(for: deviceId) }
             bulk.onIncomingPush = { [weak self] transferId, itemIndex, isDir, readPacket in
+                if transferId.lowercased().hasPrefix("clip-"), !pushReg.hasTransfer(transferId) {
+                    let clipTmp = FileManager.default.temporaryDirectory.appendingPathComponent("\(transferId).png")
+                    _ = try BTBulkStreamProtocol.receiveFile(to: clipTmp, readPacket: readPacket)
+                    if let png = try? Data(contentsOf: clipTmp) {
+                        try? FileManager.default.removeItem(at: clipTmp)
+                        Task { @MainActor [weak self] in
+                            self?.clipboardSync?.applyReceivedImageBytes(png, originDeviceId: "remote", originName: "Peer", transferId: transferId)
+                        }
+                    }
+                    return
+                }
                 guard let destURL = pushReg.prepareDestination(transferId: transferId, itemIndex: itemIndex) else {
                     throw BTBulkError.remoteError("Unknown incoming push transfer \(transferId)")
                 }
@@ -349,6 +376,7 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             refreshPairingQR()
             startNowPlayingPolling()
             startNotificationBridge()
+            setupClipboardAndCompanion(identity: id, bulk: bulk, server: srv, peerClient: client)
         } catch {
             setBanner(error.localizedDescription, isError: true)
             appendLog("Boot error: \(error.localizedDescription)")
@@ -365,6 +393,8 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
         nowPlayingTimer?.invalidate()
         nowPlayingTimer = nil
         stopAudioLoopback()
+        clipboardSync?.stop()
+        companionCoordinator.stop()
         notifications.stop()
         server?.stop()
         isServerRunning = false
@@ -1053,12 +1083,13 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             Task { @MainActor [weak self] in
                 guard let self, self.isNotificationBridgeEnabled else { return }
                 let expires = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
-                self.server?.sendControl(type: "event.publish", body: [
+                self.server?.broadcastMeshControl(type: "event.publish", body: [
                     "id": UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
                     "title": note.title, "body": note.body, "source": note.bundleId,
-                    "appName": note.appName, "priority": note.priority, "expiresUtc": expires
+                    "appName": note.appName, "priority": note.priority, "expiresUtc": expires,
+                    "originDeviceId": self.identity?.pcId ?? "mac"
                 ], channel: .notifications)
-                self.appendLog("Notification -> iPhone [\(note.appName)]: \(note.title)")
+                self.appendLog("Notification -> Mesh [\(note.appName)]: \(note.title)")
             }
         }
     }
@@ -1218,6 +1249,11 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
         ), preserveSavedPosition: true)
         refreshMeshNodesUI()
         syncEdgeDragCatchers()
+        if peer.supportsCompanion || peer.supportsPortal {
+            companionCoordinator.registerPeer(deviceId: peer.deviceId, deviceName: peer.deviceName)
+            companionAssignments = companionCoordinator.assignmentsSnapshot()
+            companionWindows = BTMacWindowPortalCapture.listCapturableWindows()
+        }
         surroundCoordinator.registerOrUpdateSpeaker(
             nodeId: peer.peerId,
             displayName: peer.deviceName,
@@ -1259,6 +1295,8 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             releaseKvmControl()
         }
         kvmBackend?.forceReleaseAllInjected()
+        companionCoordinator.removePeer(deviceId: peerId)
+        companionAssignments = companionCoordinator.assignmentsSnapshot()
         surroundCoordinator.removeSpeaker(nodeId: peerId)
         refreshSurroundStateUI()
         refreshMeshNodesUI()
@@ -1433,9 +1471,139 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             }
             if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["capturing": enabled], replyTo: replyId) }
 
+        case "clipboard.sync":
+            let accepted = clipboardSync?.handleWireMessage(body, sourceNodeId: peerId) ?? false
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["accepted": accepted], replyTo: replyId) }
+
+        case "clipboard.history.paste":
+            if let itemId = body["itemId"] as? String,
+               let match = clipboardSync?.currentHistory().first(where: { $0.id == itemId }),
+               let text = match.text {
+                _ = clipboardSync?.handleWireMessage([
+                    "originDeviceId": "history",
+                    "originName": match.originName,
+                    "mime": "text/plain",
+                    "sha256": match.sha256,
+                    "text": text
+                ], sourceNodeId: "history")
+            }
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["pasted": true], replyTo: replyId) }
+
+        case "companion.surface.event":
+            var ev = body
+            if ev["deviceId"] == nil { ev["deviceId"] = peerId }
+            companionCoordinator.enqueueSurfaceEvent(ev)
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["accepted": true], replyTo: replyId) }
+
+        case "companion.portal.touch":
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["accepted": true], replyTo: replyId) }
+
+        case "companion.camera.result":
+            if let b64 = body["imageBase64"] as? String, let data = Data(base64Encoded: b64) {
+                clipboardSync?.applyReceivedImageBytes(data, originDeviceId: "companion-camera", originName: "Continuity Camera", transferId: "cam-\(Int64(Date().timeIntervalSince1970))")
+            }
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["saved": true], replyTo: replyId) }
+
+        case "event.publish":
+            let src = (body["source"] as? String) ?? "mesh"
+            let title = (body["title"] as? String) ?? ""
+            let msgBody = (body["body"] as? String) ?? ""
+            let n = BTBridgedNotification(bundleId: src, appName: (body["appName"] as? String) ?? src, title: title, body: msgBody, priority: (body["priority"] as? NSNumber)?.intValue ?? 1)
+            let accepted = meshNotificationDeduper.shouldAccept(n)
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["accepted": accepted], replyTo: replyId) }
+
         default:
             break
         }
+    }
+
+    // MARK: - Stage 4 & 5 Setup / Actions
+
+    private func setupClipboardAndCompanion(
+        identity id: BTHostIdentity,
+        bulk: BTBulkTlsServer,
+        server srv: BTTlsHostServer,
+        peerClient client: BTMeshPeerClient
+    ) {
+        let clip = BTClipboardSyncMac(localDeviceId: id.pcId, localDeviceName: id.pcName)
+        clip.enabled = clipboardSyncEnabled
+        let hostIp = BTLanIdentityStore.reachableLanIPv4Addresses().first ?? "127.0.0.1"
+
+        clip.onBroadcastMessage = { [weak srv, weak client] wire in
+            srv?.broadcastMeshControl(type: "clipboard.sync", body: wire)
+            client?.sendControl(type: "clipboard.sync", body: wire)
+        }
+        clip.onRegisterBulkImageOffer = { [weak bulk] transferId, fileUrl in
+            let manifest = bulk?.registerOffer(transferId: transferId, sourceNodeId: id.pcId, targetNodeId: "*", bulkHost: hostIp, sourcePaths: [fileUrl])
+            guard let manifest else { return nil }
+            return (hostIp, manifest.bulkPort, id.fingerprintHex)
+        }
+        clip.onHistoryUpdated = { [weak self] items in
+            Task { @MainActor [weak self] in
+                self?.clipboardHistory = items
+            }
+        }
+        clip.onPullRemoteImage = { [weak self] originId, transferId, host, port, fp, done in
+            Task { @MainActor [weak self] in
+                guard let self, let entry = self.meshPeerDirectory[originId.lowercased()] else {
+                    done(nil)
+                    return
+                }
+                let useHost = BTTlsHostServer.normalizeRemoteAddress(host.isEmpty ? entry.info.remoteAddress : host)
+                let useFp = (fp?.isEmpty == false ? fp! : (entry.info.fingerprint ?? ""))
+                let dst = FileManager.default.temporaryDirectory.appendingPathComponent("clip-pull-\(transferId).png")
+                BTBulkTlsClient.pullItem(
+                    host: useHost, port: UInt16(port > 0 ? port : entry.info.bulkPort),
+                    expectedFingerprint: useFp, sessionKey: entry.sessionKey,
+                    transferId: transferId, itemIndex: 0, isDirectory: false, destinationUrl: dst
+                ) { res in
+                    if case .success = res, let data = try? Data(contentsOf: dst) {
+                        try? FileManager.default.removeItem(at: dst)
+                        done(data)
+                    } else {
+                        done(nil)
+                    }
+                }
+            }
+        }
+        clip.start()
+        clipboardSync = clip
+
+        companionCoordinator.onSendSurfaceDocument = { [weak srv] devId, doc in
+            srv?.sendControlToDeviceId(devId, type: "companion.surface.update", body: doc)
+        }
+        companionCoordinator.onSendPortalPacket = { [weak srv] devId, packet in
+            srv?.sendMediaFrameToDeviceId(devId, payload: packet)
+        }
+        companionCoordinator.onSendCameraRequest = { [weak srv] devId in
+            srv?.sendControlToDeviceId(devId, type: "companion.camera.request", body: ["reason": "continuity"])
+        }
+        companionCoordinator.onLog = { [weak self] line in
+            Task { @MainActor [weak self] in self?.appendLog(line) }
+        }
+        companionCoordinator.start()
+        companionApiPort = companionCoordinator.apiServer.boundPort
+        companionWindows = BTMacWindowPortalCapture.listCapturableWindows()
+    }
+
+    func toggleClipboardSync(_ enabled: Bool) {
+        clipboardSyncEnabled = enabled
+        clipboardSync?.enabled = enabled
+    }
+
+    func assignCompanionDevice(_ devId: String, mode: String, profileId: String? = nil, windowId: String? = nil) {
+        companionCoordinator.assign(deviceId: devId, mode: mode, profileId: profileId, portalWindowId: windowId)
+        companionAssignments = companionCoordinator.assignmentsSnapshot()
+    }
+
+    func refreshCompanionWindows() {
+        companionWindows = BTMacWindowPortalCapture.listCapturableWindows()
+        companionAssignments = companionCoordinator.assignmentsSnapshot()
+    }
+
+    func requestCompanionCamera(deviceId: String) {
+        server?.sendControlToDeviceId(deviceId, type: "companion.camera.request", body: ["reason": "continuity"])
+        appendLog("Requested Continuity Camera on \(deviceId)")
     }
 
     // MARK: - Stage 3 Multi-Device Surround Actions
@@ -2208,6 +2376,56 @@ struct AudioVideoView: View {
                             HStack {
                                 Spacer()
                                 Button("Ngắt video ĐT → Về Mac") { store.interruptPhoneVideoAndReturnToMac() }
+                            }
+                        }
+                    }
+                    .padding(8)
+                }
+
+                GroupBox("Shared Clipboard Mesh & Companion Surface (Màn hình phụ)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Toggle("Shared Clipboard 2 chiều (15s anti-echo)", isOn: Binding(
+                                get: { store.clipboardSyncEnabled },
+                                set: { store.toggleClipboardSync($0) }
+                            ))
+                            Spacer()
+                            Text("Plugin API: 127.0.0.1:\(store.companionApiPort)")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        if !store.companionAssignments.isEmpty {
+                            ForEach(store.companionAssignments) { dev in
+                                HStack {
+                                    Text("\(dev.deviceName) (\(dev.mode) → \(dev.activeProfileId))").font(.callout)
+                                    Spacer()
+                                    Button("Auto") { store.assignCompanionDevice(dev.deviceId, mode: "auto") }
+                                    Button("Minecraft") { store.assignCompanionDevice(dev.deviceId, mode: "locked_profile", profileId: "minecraft") }
+                                    if let firstWin = store.companionWindows.first {
+                                        Button("Portal: \(firstWin.ownerName)") {
+                                            store.assignCompanionDevice(dev.deviceId, mode: "window_portal", windowId: firstWin.windowId)
+                                        }
+                                    }
+                                    Button("Camera") { store.requestCompanionCamera(deviceId: dev.deviceId) }
+                                }
+                            }
+                        }
+                        if !store.clipboardHistory.isEmpty {
+                            Text("Lịch sử Clipboard (\(store.clipboardHistory.count)) — bấm để chép lại:")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            ForEach(store.clipboardHistory.prefix(4)) { entry in
+                                HStack {
+                                    Text("[\(entry.originName)] \(entry.preview)").font(.caption).lineLimit(1)
+                                    Spacer()
+                                    if let txt = entry.text {
+                                        Button("Chép") {
+                                            NSPasteboard.general.clearContents()
+                                            NSPasteboard.general.setString(txt, forType: .string)
+                                        }
+                                        .font(.caption)
+                                    }
+                                }
                             }
                         }
                     }

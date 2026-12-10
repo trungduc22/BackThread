@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "backthread_mc",
+  "version": "${version}",
+  "name": "BackThread Dual-Screen HUD",
+  "description": "Projects live Minecraft Inventory (without pressing E), Hotbar, Armor, Durability, Health, Coords & Chests to iPhone via BackThread Companion Surface.",
+  "authors": ["BackThread contributors"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.backthread.mc.BackThreadMcClientMod"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

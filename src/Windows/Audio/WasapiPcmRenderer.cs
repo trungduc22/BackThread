@@ -18,6 +18,8 @@ public sealed unsafe class WasapiPcmRenderer : IDisposable
 
     private CancellationTokenSource? runCts;
     private Task? renderTask;
+    private readonly AutoResetEvent audioWake = new(false);
+    private long lastAudioPacketTickMs;
     private bool primed;
     private int basePrimeMs = 50;
     private int additionalDelayMs;
@@ -69,6 +71,8 @@ public sealed unsafe class WasapiPcmRenderer : IDisposable
         if (pcmBytes.Length < 4 || pcmBytes.Length % 4 != 0)
             return;
         ring.Write(pcmBytes);
+        Volatile.Write(ref lastAudioPacketTickMs, Environment.TickCount64);
+        audioWake.Set();
     }
 
     public void PlayTing(int freqHz = 659, int durationMs = 350)
@@ -79,6 +83,8 @@ public sealed unsafe class WasapiPcmRenderer : IDisposable
             tingSamples = samples;
             tingIndex = 0;
         }
+        Volatile.Write(ref lastAudioPacketTickMs, Environment.TickCount64);
+        audioWake.Set();
     }
 
     public void Flush()
@@ -259,11 +265,42 @@ public sealed unsafe class WasapiPcmRenderer : IDisposable
 
         Fill(capacity);
         ComMethods.Check(client.Value.Start());
-        WaitHandle[] handles = [ct.WaitHandle, changed, signal];
+        bool clientRunning = true;
+        WaitHandle[] activeHandles = [ct.WaitHandle, changed, signal];
+        WaitHandle[] idleHandles = [ct.WaitHandle, changed, audioWake];
         try
         {
-            while (WaitHandle.WaitAny(handles) == 2)
+            while (!ct.IsCancellationRequested)
             {
+                bool hasPendingAudio = ring.Count >= 4;
+                if (!hasPendingAudio)
+                {
+                    lock (tingGate)
+                        hasPendingAudio = tingIndex < tingSamples.Length;
+                }
+                long silenceMs = Environment.TickCount64 - Volatile.Read(ref lastAudioPacketTickMs);
+                if (!hasPendingAudio && silenceMs > 500 && clientRunning)
+                {
+                    _ = client.Value.Stop();
+                    clientRunning = false;
+                }
+
+                if (!clientRunning)
+                {
+                    int woke = WaitHandle.WaitAny(idleHandles);
+                    if (woke == 0 || woke == 1)
+                        break;
+                    if (!clientRunning)
+                    {
+                        Fill(capacity);
+                        ComMethods.Check(client.Value.Start());
+                        clientRunning = true;
+                    }
+                    continue;
+                }
+
+                if (WaitHandle.WaitAny(activeHandles) != 2)
+                    break;
                 ComMethods.Check(client.Value.GetCurrentPadding(out uint used));
                 if (capacity > used)
                     Fill(capacity - used);
@@ -271,12 +308,14 @@ public sealed unsafe class WasapiPcmRenderer : IDisposable
         }
         finally
         {
-            _ = client.Value.Stop();
+            if (clientRunning)
+                _ = client.Value.Stop();
         }
     }
 
     public void Dispose()
     {
         Stop();
+        audioWake.Dispose();
     }
 }

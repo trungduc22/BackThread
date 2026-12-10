@@ -88,6 +88,12 @@ public sealed partial class MeshKvmPage : Page
         FileDragToggleDesc.Text = L(
             "Smart Hybrid: <= 25 MB pre-streams in background; > 25 MB & folders stream on drop (zero temp zip). Always Copy + SHA-256 verified.",
             "Lai thông minh: <= 25 MB truyền ngầm ngay khi chạm cạnh; > 25 MB & thư mục truyền trực tiếp khi thả (không nén zip tạm). Luôn Copy + kiểm tra SHA-256.");
+        ClipboardHeaderText.Text = L("Shared Clipboard Mesh (Text + PNG Images)", "Clipboard dùng chung đa máy (Văn bản + Ảnh PNG)");
+        ClipboardToggleTitle.Text = L("2-Way Shared Clipboard (Anti-Echo 15s Dedupe)", "Đồng bộ Clipboard 2 chiều (Chống vọng 15 giây)");
+        ClipboardToggleDesc.Text = L(
+            "Syncs copied text (<= 256 KB) and PNG images (<= 10 MB via Bulk TLS) across Windows, macOS, and iOS.",
+            "Đồng bộ văn bản (<= 256 KB) và ảnh PNG (<= 10 MB qua Bulk TLS) giữa Windows, macOS và iOS.");
+        ClipboardImagesTitle.Text = L("Sync Clipboard Images (PNG via Bulk TLS)", "Đồng bộ cả ảnh Clipboard (PNG qua Bulk TLS)");
     }
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
@@ -212,11 +218,89 @@ public sealed partial class MeshKvmPage : Page
         {
             var snap = await daemon.CallAsync(DaemonOperations.MeshStatus);
             RenderStatus(snap);
+            var clipSnap = await daemon.CallAsync(DaemonOperations.MeshClipboardStatus);
+            RenderClipboardStatus(clipSnap);
             StatusInfoBar.IsOpen = false;
         }
         catch (Exception ex)
         {
             ShowBanner(InfoBarSeverity.Warning, L("Unable to load Mesh status", "Không thể tải trạng thái Mesh"), ex.Message);
+        }
+    }
+
+    private async void OnClipboardSettingsChanged(object sender, RoutedEventArgs e)
+    {
+        if (suppressEvents) return;
+        try
+        {
+            var clipSnap = await daemon.CallAsync(DaemonOperations.MeshClipboardSet,
+                new MeshClipboardSetDto(ClipboardToggle.IsOn, ClipboardImagesToggle.IsOn));
+            RenderClipboardStatus(clipSnap);
+        }
+        catch (Exception ex)
+        {
+            ShowBanner(InfoBarSeverity.Warning, L("Clipboard settings failed", "Không thể lưu Clipboard"), ex.Message);
+        }
+    }
+
+    private void RenderClipboardStatus(JsonElement snap)
+    {
+        suppressEvents = true;
+        try
+        {
+            ClipboardToggle.IsOn = snap.Bool("enabled");
+            ClipboardImagesToggle.IsOn = snap.Bool("syncImages");
+        }
+        finally
+        {
+            suppressEvents = false;
+        }
+
+        ClipboardHistoryPanel.Children.Clear();
+        var items = snap.Items("history").Take(6).ToArray();
+        if (items.Length == 0)
+        {
+            ClipboardHistoryPanel.Children.Add(new TextBlock
+            {
+                Text = L("Clipboard history is empty.", "Chưa có lịch sử Clipboard dùng chung."),
+                Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"]
+            });
+            return;
+        }
+
+        foreach (var item in items)
+        {
+            string id = item.Str("id", "");
+            string origin = item.Str("originName", "Device");
+            string mime = item.Str("mime", "text/plain");
+            string preview = item.Str("preview", "");
+
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            row.Children.Add(new TextBlock
+            {
+                Text = $"[{origin}] {(mime == "image/png" ? "🖼 " : "")}{preview}",
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+                FontSize = 12
+            });
+
+            var copyBtn = new Button { Content = L("Copy", "Chép lại") };
+            copyBtn.Click += async (_, _) =>
+            {
+                try
+                {
+                    var res = await daemon.CallAsync(DaemonOperations.MeshClipboardPush, new MeshClipboardPushDto(HistoryItemId: id));
+                    if (res.TryGetProperty("status", out var st))
+                        RenderClipboardStatus(st);
+                }
+                catch { }
+            };
+            Grid.SetColumn(copyBtn, 1);
+            row.Children.Add(copyBtn);
+            ClipboardHistoryPanel.Children.Add(row);
         }
     }
 

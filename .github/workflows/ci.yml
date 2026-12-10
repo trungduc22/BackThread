@@ -35,10 +35,10 @@ jobs:
       - name: Native C11 protocol & PCM ring tests (gcc ASan/UBSan + clang)
         run: |
           gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Isrc/Shared/Protocol -Isrc/iOS/AudioReceiver \
-            src/Shared/Protocol/bt_wire.c src/Shared/Protocol/bt_input_wire.c src/Shared/Protocol/bt_spatial_dsp.c src/iOS/AudioReceiver/BTPcmRing.c tests/native/core_test.c -lm -o /tmp/core_test_gcc
+            src/Shared/Protocol/bt_wire.c src/Shared/Protocol/bt_input_wire.c src/Shared/Protocol/bt_spatial_dsp.c src/Shared/Protocol/bt_portal_wire.c src/iOS/AudioReceiver/BTPcmRing.c tests/native/core_test.c -lm -o /tmp/core_test_gcc
           /tmp/core_test_gcc
           clang -std=c11 -Wall -Wextra -Werror -Isrc/Shared/Protocol -Isrc/iOS/AudioReceiver \
-            src/Shared/Protocol/bt_wire.c src/Shared/Protocol/bt_input_wire.c src/Shared/Protocol/bt_spatial_dsp.c src/iOS/AudioReceiver/BTPcmRing.c tests/native/core_test.c -lm -o /tmp/core_test_clang
+            src/Shared/Protocol/bt_wire.c src/Shared/Protocol/bt_input_wire.c src/Shared/Protocol/bt_spatial_dsp.c src/Shared/Protocol/bt_portal_wire.c src/iOS/AudioReceiver/BTPcmRing.c tests/native/core_test.c -lm -o /tmp/core_test_clang
           /tmp/core_test_clang
 
       - name: Python iOS build & analyzer unit tests
@@ -155,6 +155,9 @@ jobs:
           if (-not (Test-Path 'artifacts/app-aot/Pages/MeshKvmPage.xbf')) {
             throw "Missing compiled WinUI page: Pages/MeshKvmPage.xbf"
           }
+          if (-not (Test-Path 'artifacts/app-aot/Pages/CompanionSurfacePage.xbf')) {
+            throw "Missing compiled WinUI page: Pages/CompanionSurfacePage.xbf"
+          }
 
   macos-ios:
     runs-on: macos-latest
@@ -166,9 +169,9 @@ jobs:
         run: |
           set -euo pipefail
           INC="-Isrc/Shared/Protocol -Isrc/Shared/UI -Isrc/iOS/Transport -Isrc/iOS/AudioReceiver -Isrc/iOS/Media -Isrc/iOS/Worker -Isrc/iOS/Agent -Isrc/iOS/Sensors -Isrc/iOS/UI -Isrc/iOS/HID"
-          C_SRCS="src/Shared/Protocol/bt_wire.c src/Shared/Protocol/bt_input_wire.c src/Shared/Protocol/bt_spatial_dsp.c src/iOS/AudioReceiver/BTPcmRing.c"
-          AGENT_M="src/iOS/Agent/BTAgent.m src/iOS/Sensors/BTSensorPod.m src/iOS/Transport/BTOmniPushProvisioner.m src/iOS/Transport/BTWifiClient.m src/iOS/Transport/BTBulkTlsClient.m src/iOS/Transport/BTFileDropManager.m src/iOS/Worker/BTWorkerEngine.m src/iOS/AudioReceiver/BTAudioSessionCoordinator.m src/iOS/AudioReceiver/BTAudioReceiver.m"
-          UI_M="src/iOS/UI/main.m src/iOS/UI/BTTheme.m src/iOS/UI/BTVideoSurfaceView.m src/iOS/UI/BTNowPlayingView.m src/iOS/UI/BTQuickActionsView.m src/iOS/UI/BTSettingsTableViewController.m src/iOS/UI/BTActivityTableViewController.m src/iOS/UI/BTNotificationOverlayView.m src/iOS/UI/BTViewController.m src/iOS/Media/BTBufferedMediaEngine.m src/iOS/Media/BTDirectMediaPlayer.m src/iOS/Media/BTYouTubeEmbedController.m"
+          C_SRCS="src/Shared/Protocol/bt_wire.c src/Shared/Protocol/bt_input_wire.c src/Shared/Protocol/bt_spatial_dsp.c src/Shared/Protocol/bt_portal_wire.c src/iOS/AudioReceiver/BTPcmRing.c"
+          AGENT_M="src/iOS/Agent/BTAgent.m src/iOS/Sensors/BTSensorPod.m src/iOS/Transport/BTOmniPushProvisioner.m src/iOS/Transport/BTWifiClient.m src/iOS/Transport/BTBulkTlsClient.m src/iOS/Transport/BTClipboardSync.m src/iOS/Transport/BTFileDropManager.m src/iOS/Worker/BTWorkerEngine.m src/iOS/AudioReceiver/BTAudioSessionCoordinator.m src/iOS/AudioReceiver/BTAudioReceiver.m"
+          UI_M="src/iOS/UI/main.m src/iOS/UI/BTTheme.m src/iOS/UI/BTVideoSurfaceView.m src/iOS/UI/BTPortalSurfaceView.m src/iOS/UI/BTCompanionSurfaceView.m src/iOS/UI/BTNowPlayingView.m src/iOS/UI/BTQuickActionsView.m src/iOS/UI/BTSettingsTableViewController.m src/iOS/UI/BTActivityTableViewController.m src/iOS/UI/BTNotificationOverlayView.m src/iOS/UI/BTViewController.m src/iOS/Media/BTBufferedMediaEngine.m src/iOS/Media/BTDirectMediaPlayer.m src/iOS/Media/BTYouTubeEmbedController.m"
 
           build_ios_target() {
             local OUT_DIR="$1"
@@ -372,4 +375,39 @@ jobs:
         with:
           name: BackThread-macOS-Universal
           path: artifacts/macos/BackThread-macOS-Universal.dmg
+          if-no-files-found: error
+
+  minecraft-mod:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout BackThread
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle 8.12.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.12.1
+
+      - name: Build BackThreadMC Fabric mods (1.20.1 & 1.21.1)
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/mods
+          gradle -p src/Plugins/MinecraftFabric/fabric-1.20.1 build --no-daemon
+          cp src/Plugins/MinecraftFabric/fabric-1.20.1/build/libs/BackThreadMC-fabric-1.20.1-*.jar artifacts/mods/
+          gradle -p src/Plugins/MinecraftFabric/fabric-1.21.1 build --no-daemon
+          cp src/Plugins/MinecraftFabric/fabric-1.21.1/build/libs/BackThreadMC-fabric-1.21.1-*.jar artifacts/mods/
+          rm -f artifacts/mods/*-sources.jar
+          ls -lh artifacts/mods/
+
+      - name: Upload BackThreadMC Fabric mod jars
+        uses: actions/upload-artifact@v4
+        with:
+          name: BackThreadMC-Fabric-mods
+          path: artifacts/mods/*.jar
           if-no-files-found: error

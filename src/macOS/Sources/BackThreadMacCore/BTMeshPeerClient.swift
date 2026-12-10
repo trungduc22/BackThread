@@ -493,7 +493,7 @@ public final class BTMeshPeerClient: @unchecked Sendable {
                 "bulkPort": Int(localBulkPort),
                 "fingerprint": localFingerprintHex,
                 "screenMetrics": metrics.toDictionary(),
-                "capabilities": ["mesh-peer-v1", "kvm-v1", "file-drag-v1", "audio-receiver-v1", "surround-v1"]
+                "capabilities": ["mesh-peer-v1", "kvm-v1", "file-drag-v1", "audio-receiver-v1", "surround-v1", "clipboard-v1", "companion-v1", "portal-v1"]
             ]
             sendControl(type: "ok", body: okBody, replyTo: msg.id)
 
@@ -533,7 +533,8 @@ public final class BTMeshPeerClient: @unchecked Sendable {
 
         case "mesh.layout.sync", "mesh.screen.update", "kvm.release", "filedrag.offer", "filedrag.cancel",
              "audio.start", "audio.stop", "audio.volume", "audio.sync.config", "audio.surround.config",
-             "audio.surround.test", "audio.source.select", "audio.stats":
+             "audio.surround.test", "audio.source.select", "audio.stats",
+             "clipboard.sync", "clipboard.history.paste", "event.publish":
             delegate?.peerClientDidReceiveMeshMessage(masterPcId: master.pcId, type: msg.type, body: msg.body, replyId: msg.id)
 
         default:

@@ -13,7 +13,7 @@ public static class DaemonContract
     public const string AppId = "backthread";
     public const string DisplayName = "BackThread";
     public const string Publisher = "trungduc22";
-    public const string Version = "0.7.0";
+    public const string Version = "0.9.0";
 
     public const string DaemonMutexName = @"Local\BackThread_Daemon_v1";
     public const string DaemonActivationPipe = "BackThread_Daemon_Act_v1";
@@ -107,6 +107,14 @@ public static class DaemonOperations
     public const string MeshKvmSettingsSet = "mesh.kvm.settings.set";
     public const string MeshKvmRelease = "mesh.kvm.release";
     public const string MeshTransferCancel = "mesh.transfer.cancel";
+    public const string MeshClipboardStatus = "mesh.clipboard.status";
+    public const string MeshClipboardSet = "mesh.clipboard.set";
+    public const string MeshClipboardPush = "mesh.clipboard.push";
+    public const string CompanionStatus = "companion.status";
+    public const string CompanionAssign = "companion.assign";
+    public const string CompanionWindowsList = "companion.windows.list";
+    public const string CompanionCameraRequest = "companion.camera.request";
+    public const string CompanionSurfacePush = "companion.surface.push";
 
     public static readonly IReadOnlyList<string> All =
     (string[])[
@@ -123,6 +131,8 @@ public static class DaemonOperations
         OmniPushStatus, OmniPushSave, OmniPushTest,
         DiagnosticsSnapshot, LogsTail, DaemonShutdown, LiveActivityQuery, CompatibilityProbe,
         MeshStatus, MeshRoleSet, MeshPairMaster, MeshLayoutSet, MeshKvmSettingsSet, MeshKvmRelease, MeshTransferCancel,
+        MeshClipboardStatus, MeshClipboardSet, MeshClipboardPush,
+        CompanionStatus, CompanionAssign, CompanionWindowsList, CompanionCameraRequest, CompanionSurfacePush,
         InterAppOperations.SenseSnapshotQuery, InterAppOperations.SenseCapabilitiesQuery, InterAppOperations.GestureSnapshotQuery
     ];
 

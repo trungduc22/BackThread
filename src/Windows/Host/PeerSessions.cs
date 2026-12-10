@@ -26,6 +26,9 @@ internal sealed class PeerSession : IDisposable
     private int fileDragSupported;
     private int audioReceiverSupported;
     private int surroundSupported;
+    private int clipboardSupported;
+    private int companionSupported;
+    private int portalSupported;
     private string deviceKind = "ios";
     public required string Id { get; init; }
     public required string DeviceId { get; init; }
@@ -50,6 +53,9 @@ internal sealed class PeerSession : IDisposable
     public bool SupportsFileDrag => Volatile.Read(ref fileDragSupported) != 0;
     public bool SupportsAudioReceiver => Volatile.Read(ref audioReceiverSupported) != 0;
     public bool SupportsSurround => Volatile.Read(ref surroundSupported) != 0;
+    public bool SupportsClipboard => Volatile.Read(ref clipboardSupported) != 0;
+    public bool SupportsCompanion => Volatile.Read(ref companionSupported) != 0;
+    public bool SupportsPortal => Volatile.Read(ref portalSupported) != 0;
     public string DeviceKind => Volatile.Read(ref deviceKind);
     public int ReportedPeerCount => Volatile.Read(ref reportedPeerCount);
     public volatile bool Ready;
@@ -72,6 +78,9 @@ internal sealed class PeerSession : IDisposable
         Volatile.Write(ref fileDragSupported, names.Contains("file-drag-v1") ? 1 : 0);
         Volatile.Write(ref audioReceiverSupported, names.Contains("pcm") || names.Contains("audio-receiver-v1") ? 1 : 0);
         Volatile.Write(ref surroundSupported, names.Contains("surround-v1") ? 1 : 0);
+        Volatile.Write(ref clipboardSupported, names.Contains("clipboard-v1") ? 1 : 0);
+        Volatile.Write(ref companionSupported, names.Contains("companion-v1") ? 1 : 0);
+        Volatile.Write(ref portalSupported, names.Contains("portal-v1") ? 1 : 0);
     }
 
     public void SetPeerCount(int count) => Volatile.Write(ref reportedPeerCount, Math.Clamp(count, 1, 8));

@@ -191,7 +191,8 @@ public sealed partial class MainWindow : Window
             () => new OverviewPage(daemon, NavigateTo, this, effects, localization), 0);
         Add("devices", localization.T("nav.devices"), "phone_laptop", () => new DevicesPairingPage(daemon, localization), 1);
         Add("mesh", localization.T("nav.mesh"), "grid", () => new MeshKvmPage(daemon, localization), 2);
-        Add("modules", "Module", "apps", () => new ModulesPage(daemon, NavigateTo, localization), 3);
+        Add("companion", localization.IsVietnamese ? "Màn hình phụ" : "Companion", "developer_board", () => new CompanionSurfacePage(daemon, localization), 3);
+        Add("modules", "Module", "apps", () => new ModulesPage(daemon, NavigateTo, localization), 4);
 
         // Secondary & specialized routes live inside Home Quick Controls, Module cards, Settings, or Ctrl+K search.
         Add("audio", localization.T("nav.audio"), "speaker_2", () => new AudioPage(daemon, localization), 10, hidden: true);
@@ -222,6 +223,7 @@ public sealed partial class MainWindow : Window
             return;
 
         if (q.Contains("mesh") || q.Contains("kvm") || q.Contains("drag") || q.Contains("kéo") || q.Contains("chuột") || q.Contains("màn hình")) NavigateTo("mesh");
+        else if (q.Contains("companion") || q.Contains("minecraft") || q.Contains("portal") || q.Contains("camera") || q.Contains("surface")) NavigateTo("companion");
         else if (q.Contains("module") || q.Contains("mô")) NavigateTo("modules");
         else if (q.Contains("audio") || q.Contains("âm") || q.Contains("trễ") || q.Contains("sync")) NavigateTo("audio");
         else if (q.Contains("dev") || q.Contains("thiết bị") || q.Contains("qr") || q.Contains("iphone")) NavigateTo("devices");

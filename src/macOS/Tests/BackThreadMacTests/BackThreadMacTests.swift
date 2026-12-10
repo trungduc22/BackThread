@@ -490,4 +490,55 @@ final class BackThreadMacTests: XCTestCase {
         let rolesInSweep = coord.buildSweepOrder().map { $0.role }
         XCTAssertEqual(rolesInSweep, ["fl", "center", "fr", "sr", "sl"])
     }
+
+    func testClipboardSyncAntiEchoAndHistoryBound() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("bt-clip-test-\(UUID().uuidString)")
+        let sync = BTClipboardSyncMac(localDeviceId: "mac-1", localDeviceName: "Hackintosh", cacheDirectory: tmp)
+        var sentCount = 0
+        sync.onBroadcastMessage = { _ in sentCount += 1 }
+
+        let w1 = sync.processLocalText("Copy 1")
+        let wDup = sync.processLocalText("Copy 1")
+        XCTAssertNotNil(w1)
+        XCTAssertNil(wDup)
+        XCTAssertEqual(sentCount, 1)
+
+        // Remote payload from win-pc1 is accepted once, ignored on duplicate & suppressed if echoed locally
+        let sha = BTClipboardSyncMac.sha256Hex(Data("From Windows".utf8))
+        let remote: [String: Any] = [
+            "originDeviceId": "win-pc1",
+            "originName": "Main PC",
+            "mime": "text/plain",
+            "sha256": sha,
+            "text": "From Windows"
+        ]
+        XCTAssertTrue(sync.handleWireMessage(remote, sourceNodeId: "win-pc1", writeToSystemPasteboard: false))
+        XCTAssertFalse(sync.handleWireMessage(remote, sourceNodeId: "win-pc1", writeToSystemPasteboard: false))
+        XCTAssertNil(sync.processLocalText("From Windows"))
+
+        for i in 0..<24 {
+            _ = sync.processLocalText("Item \(i)")
+        }
+        XCTAssertEqual(sync.currentHistory().count, 20)
+        try? FileManager.default.removeItem(at: tmp)
+    }
+
+    func testPortalWireEncodeDecodeAndCompanionAutoProfile() throws {
+        let jpeg = Data([0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9])
+        let encoded = BTPortalWireCodec.encodePacket(portalId: 3, width: 640, height: 480, flags: 3, seq: 88, jpegPayload: jpeg)
+        XCTAssertNotNil(encoded)
+        XCTAssertEqual(encoded?.count, BTPortalWireCodec.headerSize + jpeg.count)
+
+        let decoded = encoded.flatMap { BTPortalWireCodec.decodePacket($0) }
+        XCTAssertNotNil(decoded)
+        XCTAssertEqual(decoded?.header.portal_id, 3)
+        XCTAssertEqual(decoded?.header.width, 640)
+        XCTAssertEqual(decoded?.header.height, 480)
+        XCTAssertEqual(decoded?.header.seq, 88)
+        XCTAssertEqual(decoded?.jpeg, jpeg)
+
+        XCTAssertEqual(BTCompanionSurfaceCoordinator.resolveAutoProfileId(appName: "Minecraft 1.21.1", bundleId: ""), "minecraft")
+        XCTAssertEqual(BTCompanionSurfaceCoordinator.resolveAutoProfileId(appName: "Visual Studio Code", bundleId: "com.microsoft.VSCode"), "vscode")
+        XCTAssertEqual(BTCompanionSurfaceCoordinator.resolveAutoProfileId(appName: "Finder", bundleId: "com.apple.finder"), "default")
+    }
 }

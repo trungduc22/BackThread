@@ -1,6 +1,7 @@
 #include "../../src/Shared/Protocol/bt_wire.h"
 #include "../../src/Shared/Protocol/bt_input_wire.h"
 #include "../../src/Shared/Protocol/bt_spatial_dsp.h"
+#include "../../src/Shared/Protocol/bt_portal_wire.h"
 #include "../../src/iOS/AudioReceiver/BTPcmRing.h"
 #include <assert.h>
 #include <math.h>
@@ -259,6 +260,24 @@ int main(void) {
 
     test_input_wire();
     test_spatial_dsp();
+
+    /* Stage 5: BTP1 portal frame wire encoding, decode & corruption guards */
+    uint8_t portal_pkt[BT_PORTAL_HEADER_SIZE + 4u];
+    BTPortalFrameHeader ph_in = { .portal_id = 7u, .width = 640u, .height = 480u, .flags = BT_PORTAL_FLAG_JPEG | BT_PORTAL_FLAG_KEYFRAME, .seq = 42u };
+    assert(bt_portal_encode_header(portal_pkt, sizeof(portal_pkt), &ph_in) == 0);
+    portal_pkt[16] = 0xFFu; portal_pkt[17] = 0xD8u; portal_pkt[18] = 0xFFu; portal_pkt[19] = 0xD9u;
+    assert(bt_portal_has_magic(portal_pkt, sizeof(portal_pkt)) == 1);
+    BTPortalFrameHeader ph_out = {0};
+    const uint8_t *jpeg_out = NULL;
+    size_t jpeg_len = 0u;
+    assert(bt_portal_validate_packet(portal_pkt, sizeof(portal_pkt), &ph_out, &jpeg_out, &jpeg_len) == 0);
+    assert(ph_out.portal_id == 7u && ph_out.width == 640u && ph_out.height == 480u && ph_out.seq == 42u);
+    assert(jpeg_len == 4u && jpeg_out == portal_pkt + 16);
+    assert(bt_portal_validate_packet(portal_pkt, BT_PORTAL_HEADER_SIZE, &ph_out, &jpeg_out, &jpeg_len) != 0); /* empty payload rejected */
+    portal_pkt[0] = 'X';
+    assert(bt_portal_decode_header(portal_pkt, sizeof(portal_pkt), &ph_out) != 0); /* bad magic rejected */
+    portal_pkt[0] = 'B'; portal_pkt[6] = 0u; portal_pkt[7] = 0u;
+    assert(bt_portal_decode_header(portal_pkt, sizeof(portal_pkt), &ph_out) != 0); /* zero width rejected */
 
     static BTMixer mixer;
     assert(BT_MAX_PEERS == 8);

@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 using BackThread.Audio;
 using BackThread.Events;
+using BackThread.Host.Companion;
 using BackThread.Host.Mesh;
 using BackThread.Host.StreamDeck;
 using BackThread.Media;
@@ -82,6 +83,7 @@ public sealed partial class HostRuntime : IDisposable
     public DevSessionMonitor DevMonitor { get; }
     public OmniPushProvisioningService OmniPush { get; }
     public MeshCoordinator Mesh { get; }
+    public CompanionSurfaceCoordinator Companion { get; }
 
     public PowerProfile PowerProfile
     {
@@ -139,6 +141,42 @@ public sealed partial class HostRuntime : IDisposable
             config.MaxPeerSessions,
             enableOsHooks: !string.Equals(config.Transport, "localhost", StringComparison.OrdinalIgnoreCase));
         Mesh.Log += msg => Log?.Invoke(msg);
+        Companion = new CompanionSurfaceCoordinator(
+            appDataRoot,
+            enableOsHooks: !string.Equals(config.Transport, "localhost", StringComparison.OrdinalIgnoreCase));
+        Companion.Log += msg => Log?.Invoke(msg);
+        Companion.GetClipboardHistory = () => Mesh.Clipboard.GetStatusSnapshot().History;
+        Companion.PasteClipboardItemAsync = id => Mesh.Clipboard.PasteHistoryItemAsync(id, rebroadcast: true);
+        Companion.SavePhotoToClipboardAndDropAsync = (name, bytes) =>
+            Mesh.Clipboard.ApplyReceivedImageBytesAsync("companion-camera", "Continuity Camera", name, bytes);
+        Companion.SendSurfaceToPeerAsync = async (targetDeviceId, doc, token) =>
+        {
+            foreach (var p in peers.ReadyPeers())
+            {
+                if (string.Equals(p.DeviceId, targetDeviceId, StringComparison.OrdinalIgnoreCase))
+                    await SendIfConnectedAsync(p, LogicalChannel.Control, Message.Create("companion.surface.update", doc), token).ConfigureAwait(false);
+            }
+        };
+        Companion.SendPortalFrameToPeerAsync = async (targetDeviceId, packet, token) =>
+        {
+            ulong tsUs = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000UL;
+            foreach (var p in peers.ReadyPeers())
+            {
+                if (string.Equals(p.DeviceId, targetDeviceId, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { await p.Connection.SendFrameAsync(LogicalChannel.Media, packet, tsUs, token).ConfigureAwait(false); }
+                    catch { }
+                }
+            }
+        };
+        Companion.SendCameraRequestToPeerAsync = async (targetDeviceId, token) =>
+        {
+            foreach (var p in peers.ReadyPeers())
+            {
+                if (string.Equals(p.DeviceId, targetDeviceId, StringComparison.OrdinalIgnoreCase))
+                    await SendIfConnectedAsync(p, LogicalChannel.Control, Message.Create("companion.camera.request", WireJson.Object(("reason", "continuity"))), token).ConfigureAwait(false);
+            }
+        };
 
         string defaultRegistryName = string.Equals(config.Transport, "localhost", StringComparison.OrdinalIgnoreCase)
             ? "devices-simulator.json"
@@ -614,6 +652,7 @@ public sealed partial class HostRuntime : IDisposable
             IPAddress bindIp = IPAddress.TryParse(config.Lan.BindAddress, out var parsedBind) ? parsedBind : IPAddress.Any;
             int? avoidPort = OmniPush.IsEnabled ? config.OmniPush.BuiltInPort : null;
             Mesh.Start(lanCert, lanServer?.Port ?? config.Lan.Port, avoidPort, bindIp);
+            Companion.Start();
         }
         catch (Exception ex) { Log?.Invoke("Mesh coordinator startup warning: " + ex.Message); }
 
@@ -815,10 +854,11 @@ public sealed partial class HostRuntime : IDisposable
                     ("capabilities", new[] { "hybrid-media", "buffered-media", "top-bar-notifications", "telemetry",
                         "audio-modes", "sync", "wifi-tls", "adaptive-audio", "per-app-mixer", "gpu-monitor", "offload-v2",
                         "rules", "multi-pc-v1", "peer-mixer-v1", "mesh-peer-v1", "kvm-v1", "file-drag-v1",
-                        "audio-receiver-v1", "surround-v1" })), peer.Token, TimeSpan.FromSeconds(8));
+                        "audio-receiver-v1", "surround-v1", "clipboard-v1", "companion-v1", "portal-v1" })), peer.Token, TimeSpan.FromSeconds(8));
 
                 peer.SetCapabilities(hello.Body);
                 Mesh.RegisterPeerFromHello(peer.Id, deviceName, remote, conn, hello.Body);
+                Companion.RegisterOrUpdatePeer(peer.DeviceId, deviceName, peer.SupportsCompanion, peer.SupportsPortal);
                 Surround.RegisterOrUpdateSpeaker(
                     peer.DeviceId,
                     deviceName,
@@ -913,6 +953,7 @@ public sealed partial class HostRuntime : IDisposable
                 {
                     AudioSync.RemoveDevice(deviceId);
                     Surround.RemoveSpeaker(deviceId);
+                    Companion.RemovePeer(deviceId);
                     UpdateLocalSurroundRendererState();
                     WakeAudioPeersForSurroundChange();
                 }
@@ -1398,6 +1439,74 @@ public sealed partial class HostRuntime : IDisposable
 
         if (await Mesh.TryHandleMeshMessageAsync(peer.Id, f, m, peer.Connection, ct))
             return;
+
+        if (m.Type == "event.publish")
+        {
+            var incoming = WireJson.Read<CompanionEvent>(m.Body);
+            bool acceptedIncoming = false;
+            if (incoming is not null)
+            {
+                var normalized = string.IsNullOrWhiteSpace(incoming.OriginDeviceId)
+                    ? incoming with { OriginDeviceId = peer.DeviceId }
+                    : incoming;
+                var routed = events.Accept(normalized);
+                if (routed is not null)
+                {
+                    acceptedIncoming = true;
+                    notificationPreviews.Add(routed);
+                    foreach (var target in peers.ReadyPeers())
+                    {
+                        if (string.Equals(target.DeviceId, routed.OriginDeviceId, StringComparison.OrdinalIgnoreCase) ||
+                            ReferenceEquals(target, peer))
+                            continue;
+                        _ = SendIfConnectedAsync(target, LogicalChannel.Notifications,
+                            Message.Create("event.publish", routed), ct);
+                    }
+                }
+            }
+            if (!string.IsNullOrEmpty(m.Id))
+                await peer.Connection.SendAsync(f.Channel, Message.Create("ok",
+                    WireJson.Object(("accepted", acceptedIncoming)), replyTo: m.Id), ct);
+            return;
+        }
+
+        if (m.Type == "companion.surface.event")
+        {
+            var ev = WireJson.Read<CompanionSurfaceEvent>(m.Body);
+            if (ev is not null)
+                await Companion.HandleIncomingSurfaceEventAsync(peer.DeviceId, ev with { DeviceId = peer.DeviceId }, ct).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(m.Id))
+                await peer.Connection.SendAsync(f.Channel, Message.Create("ok", WireJson.Object(("accepted", ev is not null)), replyTo: m.Id), ct);
+            return;
+        }
+
+        if (m.Type == "companion.portal.touch")
+        {
+            var req = WireJson.Read<PortalTouchRequest>(m.Body);
+            if (req is not null)
+                Companion.HandleIncomingPortalTouch(req);
+            if (!string.IsNullOrEmpty(m.Id))
+                await peer.Connection.SendAsync(f.Channel, Message.Create("ok", WireJson.Object(("accepted", req is not null)), replyTo: m.Id), ct);
+            return;
+        }
+
+        if (m.Type == "companion.camera.result")
+        {
+            string b64 = m.Body.TryGetProperty("imageBase64", out var bEl) ? (bEl.GetString() ?? "") : "";
+            string fname = m.Body.TryGetProperty("filename", out var fnEl) ? (fnEl.GetString() ?? "") : "";
+            if (!string.IsNullOrWhiteSpace(b64))
+            {
+                try
+                {
+                    byte[] imgBytes = Convert.FromBase64String(b64);
+                    await Companion.HandleIncomingCameraPhotoAsync(peer.DeviceId, fname, imgBytes, ct).ConfigureAwait(false);
+                }
+                catch { }
+            }
+            if (!string.IsNullOrEmpty(m.Id))
+                await peer.Connection.SendAsync(f.Channel, Message.Create("ok", WireJson.Object(("saved", true)), replyTo: m.Id), ct);
+            return;
+        }
 
         if (m.Type == "peers.status" && peer.SupportsMixer)
         {
@@ -1933,7 +2042,10 @@ public sealed partial class HostRuntime : IDisposable
 
     public async Task<object> PublishAsync(CompanionEvent e, CancellationToken ct)
     {
-        var accepted = events.Accept(e); if (accepted is null) return global::BackThread.Transport.WireJson.Object(("accepted", false));
+        var withOrigin = string.IsNullOrWhiteSpace(e.OriginDeviceId)
+            ? e with { OriginDeviceId = Mesh.LocalNodeId }
+            : e;
+        var accepted = events.Accept(withOrigin); if (accepted is null) return global::BackThread.Transport.WireJson.Object(("accepted", false));
 
         bool omniSent = false;
         if (OmniPush.IsEnabled)
@@ -1966,6 +2078,15 @@ public sealed partial class HostRuntime : IDisposable
             {
                 Log?.Invoke("OmniPush publish warning: " + ex.Message);
             }
+        }
+
+        // Unified Notification Mesh fan-out to other non-origin ready peers (best effort).
+        foreach (var peer in peers.ReadyPeers())
+        {
+            if (ReferenceEquals(peer, peers.Selected) ||
+                string.Equals(peer.DeviceId, accepted.OriginDeviceId, StringComparison.OrdinalIgnoreCase))
+                continue;
+            _ = SendIfConnectedAsync(peer, LogicalChannel.Notifications, Message.Create("event.publish", accepted), ct);
         }
 
         var c = connection;
@@ -2956,6 +3077,7 @@ public sealed partial class HostRuntime : IDisposable
         ChargeGuard.Dispose();
         DevMonitor.Dispose();
         OmniPush.Dispose();
+        Companion.DisposeAsync().AsTask().GetAwaiter().GetResult();
         Mesh.DisposeAsync().AsTask().GetAwaiter().GetResult();
         localSurroundRenderer?.Dispose();
         lanCert?.Dispose();

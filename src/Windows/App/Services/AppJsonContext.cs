@@ -60,6 +60,9 @@ internal sealed record MeshKvmSettingsDto(
     int? CornerDeadZonePx = null,
     bool? SwapCtrlCmdForMac = null);
 internal sealed record MeshTransferCancelRequestDto(string TransferId);
+internal sealed record MeshClipboardSetDto(bool? Enabled = null, bool? SyncImages = null);
+internal sealed record MeshClipboardPushDto(string? Text = null, string? HistoryItemId = null);
+internal sealed record CompanionAssignDto(string DeviceId, string Mode, string? ProfileId = null, string? PortalWindowId = null);
 internal sealed partial record DashboardPeer(string PeerId, string DeviceId, string PcId, string Route,
     long Generation, float Gain, bool Muted, int PacketMs, bool Selected, bool MixerSupported);
 internal sealed partial record DashboardPeerLease(DashboardPeer Peer, string[] Capabilities, int TtlSeconds);
@@ -111,6 +114,9 @@ internal sealed record LogsResponse(string[] Lines);
 [JsonSerializable(typeof(MeshLayoutRequestDto))]
 [JsonSerializable(typeof(MeshKvmSettingsDto))]
 [JsonSerializable(typeof(MeshTransferCancelRequestDto))]
+[JsonSerializable(typeof(MeshClipboardSetDto))]
+[JsonSerializable(typeof(MeshClipboardPushDto))]
+[JsonSerializable(typeof(CompanionAssignDto))]
 [JsonSerializable(typeof(LogsResponse))]
 [JsonSerializable(typeof(UiPrefs))]
 [JsonSerializable(typeof(AppSelfTestResult))]
@@ -182,6 +188,14 @@ internal static class AppIpcContract
         [DaemonOperations.MeshKvmSettingsSet] = new(Json.MeshKvmSettingsDto, Json.JsonElement),
         [DaemonOperations.MeshKvmRelease] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.MeshTransferCancel] = new(Json.MeshTransferCancelRequestDto, Json.JsonElement),
+        [DaemonOperations.MeshClipboardStatus] = new(Json.EmptyRequest, Json.JsonElement),
+        [DaemonOperations.MeshClipboardSet] = new(Json.MeshClipboardSetDto, Json.JsonElement),
+        [DaemonOperations.MeshClipboardPush] = new(Json.MeshClipboardPushDto, Json.JsonElement),
+        [DaemonOperations.CompanionStatus] = new(Json.EmptyRequest, Json.JsonElement),
+        [DaemonOperations.CompanionAssign] = new(Json.CompanionAssignDto, Json.JsonElement),
+        [DaemonOperations.CompanionWindowsList] = new(Json.EmptyRequest, Json.JsonElement),
+        [DaemonOperations.CompanionCameraRequest] = new(Json.DeviceRequest, Json.JsonElement),
+        [DaemonOperations.CompanionSurfacePush] = new(Json.JsonElement, Json.JsonElement),
         [LopitanCore.Abstractions.InterAppOperations.GestureSnapshotQuery] = new(Json.EmptyRequest,
             LopitanCore.Abstractions.CognitiveJsonContext.Default.GestureSnapshot),
         [LopitanCore.Abstractions.InterAppOperations.SenseSnapshotQuery] = new(Json.EmptyRequest,
@@ -202,7 +216,7 @@ internal static class AppIpcContract
 
     internal static int Verify(bool requireReflectionDisabled)
     {
-        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 63 ||
+        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 71 ||
             DaemonOperations.All.Distinct(StringComparer.Ordinal).Count() != Operations.Count ||
             !DaemonOperations.All.All(Operations.ContainsKey))
             throw new InvalidOperationException("App IPC metadata or reflection configuration differs from the daemon allowlist.");
@@ -274,6 +288,10 @@ internal static class AppIpcContract
         JsonTypeInfo<MeshLayoutRequestDto> => new MeshLayoutRequestDto([new MeshNodePosDto("pc", 0, 0)]),
         JsonTypeInfo<MeshKvmSettingsDto> => new MeshKvmSettingsDto(KvmEnabled: true, FileDragEnabled: true, EdgeDwellMs: 120, CornerDeadZonePx: 24, SwapCtrlCmdForMac: true),
         JsonTypeInfo<MeshTransferCancelRequestDto> => new MeshTransferCancelRequestDto("transfer123"),
+        JsonTypeInfo<MeshClipboardSetDto> => new MeshClipboardSetDto(Enabled: true, SyncImages: true),
+        JsonTypeInfo<MeshClipboardPushDto> => new MeshClipboardPushDto(Text: "hello"),
+        JsonTypeInfo<CompanionAssignDto> => new CompanionAssignDto("iphone", "auto", "minecraft"),
+        JsonTypeInfo<JsonElement> => JsonDocument.Parse("""{"profileId":"test","title":"Test","subtitle":"","source":"test","revision":1,"columns":2,"widgets":[]}""").RootElement.Clone(),
         _ => throw new InvalidOperationException("Missing app request fixture.")
     };
 

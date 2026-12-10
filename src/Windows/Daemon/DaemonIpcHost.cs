@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using BackThread.Desktop;
 using BackThread.Audio;
 using BackThread.Host;
+using BackThread.Host.Companion;
 using BackThread.Host.Mesh;
 using BackThread.Host.StreamDeck;
 using BackThread.Media;
@@ -399,6 +400,44 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             string transferId = RequireString(p, "transferId", 64);
             runtime.Mesh.CancelTransfer(transferId);
             return Done(runtime.Mesh.GetStatusSnapshot());
+        });
+        Register(DaemonOperations.MeshClipboardStatus, (_, _) =>
+            Done(runtime.Mesh.Clipboard.GetStatusSnapshot(includeFullText: false)));
+        Register(DaemonOperations.MeshClipboardSet, (p, _) =>
+        {
+            var req = WireJson.Read<ClipboardSetRequest>(p, Json)
+                ?? throw new InvalidDataException("Invalid clipboard settings payload");
+            return Done(runtime.Mesh.Clipboard.UpdateSettings(req));
+        });
+        Register(DaemonOperations.MeshClipboardPush, async (p, ct) =>
+        {
+            var req = WireJson.Read<ClipboardPushRequest>(p, Json)
+                ?? throw new InvalidDataException("Invalid clipboard push payload");
+            bool ok = await runtime.Mesh.Clipboard.PushManualAsync(req, ct).ConfigureAwait(false);
+            return WireJson.Object(("pushed", ok), ("status", runtime.Mesh.Clipboard.GetStatusSnapshot(includeFullText: false)));
+        });
+        Register(DaemonOperations.CompanionStatus, (_, _) =>
+            Done(runtime.Companion.GetStatusSnapshot()));
+        Register(DaemonOperations.CompanionAssign, (p, _) =>
+        {
+            var req = WireJson.Read<CompanionAssignRequest>(p, Json)
+                ?? throw new InvalidDataException("Invalid companion assign payload");
+            return Done(runtime.Companion.AssignDevice(req));
+        });
+        Register(DaemonOperations.CompanionWindowsList, (_, _) =>
+            Done(runtime.Companion.ListWindows()));
+        Register(DaemonOperations.CompanionCameraRequest, async (p, ct) =>
+        {
+            string deviceId = RequireString(p, "deviceId", 64);
+            await runtime.Companion.RequestCameraCaptureAsync(deviceId, ct).ConfigureAwait(false);
+            return WireJson.Object(("requested", true), ("deviceId", deviceId));
+        });
+        Register(DaemonOperations.CompanionSurfacePush, async (p, ct) =>
+        {
+            var doc = WireJson.Read<CompanionSurfaceDocument>(p, Json)
+                ?? throw new InvalidDataException("Invalid companion surface document");
+            await runtime.Companion.HandlePluginSurfacePushAsync(doc, ct).ConfigureAwait(false);
+            return WireJson.Object(("accepted", true), ("profileId", doc.ProfileId));
         });
         Register(DaemonOperations.LiveActivityQuery, (_, _) =>
         {
