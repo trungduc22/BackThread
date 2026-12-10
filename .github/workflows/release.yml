@@ -104,7 +104,7 @@ jobs:
           dotnet restore $daemon -r win-x64 @flags --force-evaluate
           dotnet publish $daemon -c Release -r win-x64 @flags --no-restore -o $stage --nologo
           $app = 'src/Windows/App/BackThread.App.csproj'
-          $appFlags = @('-p:Platform=x64', '-p:BackThreadAot=true', '-p:BackThreadDistribution=Portable')
+          $appFlags = @('-p:Platform=x64', '-p:BackThreadAot=false', '-p:BackThreadDistribution=Portable', '--self-contained', 'true')
           dotnet restore $app -r win-x64 @appFlags --force-evaluate
           dotnet publish $app -c Release -r win-x64 @appFlags --no-restore -m:1 -o $stage --nologo
 

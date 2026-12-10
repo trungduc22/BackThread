@@ -18,19 +18,44 @@ public sealed partial class App : Application
     {
         this.host = host;
         this.initialPage = initialPage;
+        this.UnhandledException += (_, e) => LogStartupCrash("UnhandledException", e.Exception);
         InitializeComponent();
     }
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
-        DesignSystemThemeResources.EnsureLoaded();
-        await host.StartAsync();
-        var settings = host.Services.GetRequiredService<ISettingsService>();
-        var appearance = AppearancePreferences.GetStore(settings);
-        var updates = UpdateStartupSettings.GetStore(settings);
-        await appearance.LoadAsync();
-        await updates.LoadAsync();
-        window = new MainWindow(host, appearance, updates, initialPage);
-        window.Activate();
+        try
+        {
+            DesignSystemThemeResources.EnsureLoaded();
+            await host.StartAsync();
+            var settings = host.Services.GetRequiredService<ISettingsService>();
+            var appearance = AppearancePreferences.GetStore(settings);
+            var updates = UpdateStartupSettings.GetStore(settings);
+            await appearance.LoadAsync();
+            await updates.LoadAsync();
+            window = new MainWindow(host, appearance, updates, initialPage);
+            window.Activate();
+        }
+        catch (Exception ex)
+        {
+            LogStartupCrash("OnLaunched", ex);
+            throw;
+        }
+    }
+
+    private static void LogStartupCrash(string source, Exception? ex)
+    {
+        if (ex is null) return;
+        try
+        {
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "BackThread");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(
+                Path.Combine(dir, "app-crash.log"),
+                $"[{DateTimeOffset.Now:O}] {source}: {ex}\r\n");
+        }
+        catch { }
     }
 }

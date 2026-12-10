@@ -142,15 +142,15 @@ jobs:
           }
 
           $app = 'src/Windows/App/BackThread.App.csproj'
-          $aFlags = @('-p:Platform=x64', '-p:BackThreadAot=true', '-p:BackThreadDistribution=Portable')
+          $aFlags = @('-p:Platform=x64', '-p:BackThreadAot=false', '-p:BackThreadDistribution=Portable', '--self-contained', 'true')
           dotnet restore $app -r win-x64 @aFlags --force-evaluate
           dotnet publish $app -c Release -r win-x64 @aFlags --no-restore -m:1 -o artifacts/app-aot --nologo
-          $aProc = Start-Process -FilePath (Resolve-Path artifacts/app-aot/BackThread.App.exe) -ArgumentList '--self-test', '--require-native-aot' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput artifacts/self-test.json -RedirectStandardError artifacts/self-test-err.log
+          $aProc = Start-Process -FilePath (Resolve-Path artifacts/app-aot/BackThread.App.exe) -ArgumentList '--self-test' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput artifacts/self-test.json -RedirectStandardError artifacts/self-test-err.log
           Get-Content artifacts/self-test.json
           $res = Get-Content artifacts/self-test.json -Raw | ConvertFrom-Json
           if ($aProc.ExitCode -ne 0 -or -not $res.passed -or $res.windowCount -ne 0) {
             Get-Content artifacts/self-test-err.log -ErrorAction SilentlyContinue
-            throw "Native AOT App self-test failed (exit $($aProc.ExitCode))."
+            throw "App self-test failed (exit $($aProc.ExitCode))."
           }
           if (-not (Test-Path 'artifacts/app-aot/Pages/MeshKvmPage.xbf')) {
             throw "Missing compiled WinUI page: Pages/MeshKvmPage.xbf"
