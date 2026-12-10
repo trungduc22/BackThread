@@ -782,8 +782,8 @@ internal static class MeshKvmFileDragTests
             Check.Equal(ScreenEdge.Right, MeshLayoutEngine.DetectOuterEdgeForMonitors(1365, 750, metrics));
 
             var layout = new MeshLayoutEngine();
-            layout.UpsertNode("win", "Windows PC", "windows", 2646, 768, 0, 0, true);
-            layout.UpsertNode("ios", "iPhone 6", "ios", 750, 1334, 2646, 0, true);
+            layout.UpsertNode(new MeshNodeLayout("win", "Windows PC", "windows", "Master", 2646, 768, 1.0, 0, 0, true, true, true, true, Monitors: monitors), preserveSavedPosition: false);
+            layout.UpsertNode(new MeshNodeLayout("ios", "iPhone 6", "ios", "Peer", 750, 1334, 2.0, 2646, 0, true, false, true, true), preserveSavedPosition: false);
 
             // Corner guard (24px) blocks y=5 when AllowCornerCrossing=false, allows when cornerDeadZonePx=0
             Check.True(layout.ResolveEdgeCrossing("win", ScreenEdge.Right, 2645, 5, cornerDeadZonePx: 24) is null);

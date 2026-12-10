@@ -21,7 +21,7 @@
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
                 <StackPanel Spacing="12">
-                    <Grid x:Name="SurroundPresetsBar" ColumnSpacing="12">
+                    <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
@@ -41,7 +41,7 @@
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
                 <StackPanel Spacing="12">
-                    <Grid x:Name="SurroundPresetsBar" ColumnSpacing="12">
+                    <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
@@ -93,7 +93,7 @@
 
             <Border Style="{StaticResource SettingsRowBorderStyle}">
                 <StackPanel Spacing="12">
-                    <Grid x:Name="SurroundPresetsBar" ColumnSpacing="12">
+                    <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
