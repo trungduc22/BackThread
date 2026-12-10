@@ -637,6 +637,47 @@ public sealed class MeshCoordinator : IAsyncDisposable
                 return true;
             }
 
+            case "mesh.capabilities.update":
+            {
+                if (meshPeers.TryGetValue(sourceNodeId, out var capPeer))
+                {
+                    var caps = new HashSet<string>(StringComparer.Ordinal);
+                    if (message.Body.TryGetProperty("capabilities", out var capsEl) && capsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var item in capsEl.EnumerateArray())
+                            if (item.ValueKind == JsonValueKind.String && item.GetString() is { } cs) caps.Add(cs);
+                    }
+                    bool kvmCap = caps.Contains("kvm-v1");
+                    bool fdCap = caps.Contains("file-drag-v1") || capPeer.SupportsFileDrag;
+                    var metrics = message.Body.TryGetProperty("screenMetrics", out _) ? ParseScreenMetrics(message.Body) : capPeer.Screen;
+                    capPeer.SupportsKvm = kvmCap;
+                    capPeer.SupportsFileDrag = fdCap;
+                    capPeer.Screen = metrics;
+                    Layout.UpsertNode(new MeshNodeLayout(
+                        NodeId: capPeer.NodeId,
+                        Name: capPeer.Name,
+                        DeviceKind: capPeer.DeviceKind,
+                        Role: capPeer.Role,
+                        Width: metrics.Width,
+                        Height: metrics.Height,
+                        Scale: metrics.Scale,
+                        LayoutX: 0,
+                        LayoutY: 0,
+                        Online: true,
+                        IsLocal: false,
+                        SupportsKvm: kvmCap,
+                        SupportsFileDrag: fdCap,
+                        BulkPort: capPeer.BulkPort,
+                        HostAddress: capPeer.RemoteAddress,
+                        Fingerprint: capPeer.Fingerprint), preserveSavedPosition: true);
+                    SyncEdgeDragWindows();
+                    Log?.Invoke($"Mesh capabilities updated for '{capPeer.Name}': kvm={kvmCap}, fileDrag={fdCap}");
+                }
+                if (!string.IsNullOrEmpty(message.Id))
+                    await replyConn.SendAsync(frame.Channel, Message.Create("ok", WireJson.Object(("updated", true)), replyTo: message.Id), ct);
+                return true;
+            }
+
             default:
                 return false;
         }
@@ -1402,7 +1443,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
             byte[] acc = new byte[FrameBytes];
             int accLen = 0;
 
-            WasapiCapture.Run(pcm =>
+            LoopbackBridge.RunRawCapture(pcm =>
             {
                 if (ct.IsCancellationRequested) return;
                 int off = 0;
@@ -1420,7 +1461,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
                         accLen = 0;
                     }
                 }
-            }, _ => { }, ct);
+            }, ct);
         }, ct);
     }
 

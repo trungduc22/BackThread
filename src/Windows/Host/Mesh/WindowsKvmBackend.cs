@@ -79,6 +79,7 @@ public sealed partial class WindowsKvmBackend : IDisposable
     private readonly FailsafeHotkeyDetector failsafe = new();
     private readonly KvmInputWatchdog watchdog = new();
     private readonly Lock stateGate = new();
+    private readonly Lock dwellGate = new();
 
     private Thread? hookThread;
     private uint hookThreadId;
@@ -89,11 +90,12 @@ public sealed partial class WindowsKvmBackend : IDisposable
     private volatile bool disposed;
 
     private volatile bool capturingForRemote;
+    private long enterCaptureTickMs;
     private string? activeTargetNodeId;
     private bool swapCtrlCmdForTarget;
     private int parkX = 500;
     private int parkY = 500;
-    private int edgeDwellMs = 120;
+    private int edgeDwellMs = 40;
     private int cornerDeadZonePx = 24;
     private InputModifiers localModifiers;
 
@@ -151,10 +153,15 @@ public sealed partial class WindowsKvmBackend : IDisposable
     public void Start()
     {
         if (disposed || running || !OperatingSystem.IsWindows()) return;
+        try { _ = SetProcessDpiAwarenessContext((nint)(-4)); } catch { }
         running = true;
         Volatile.Write(ref activeInstance, this);
 
-        watchdogTimer = new Timer(_ => PollWatchdog(), null, 100, 100);
+        watchdogTimer = new Timer(_ =>
+        {
+            PollWatchdog();
+            PollEdgeDwell();
+        }, null, 30, 30);
         hookThread = new Thread(RunHookLoop)
         {
             IsBackground = true,
@@ -190,6 +197,8 @@ public sealed partial class WindowsKvmBackend : IDisposable
     {
         var metrics = ReadLocalScreenMetrics();
         bool leftHeld = IsLeftMouseButtonDown();
+        Volatile.Write(ref enterCaptureTickMs, Environment.TickCount64);
+        lock (dwellGate) dwell.Reset();
         lock (stateGate)
         {
             activeTargetNodeId = targetNodeId;
@@ -197,7 +206,6 @@ public sealed partial class WindowsKvmBackend : IDisposable
             parkX = Math.Max(10, metrics.Width / 2);
             parkY = Math.Max(10, metrics.Height / 2);
             localModifiers = InputModifiers.None;
-            dwell.Reset();
             failsafe.Reset();
             capturingForRemote = true;
         }
@@ -231,13 +239,13 @@ public sealed partial class WindowsKvmBackend : IDisposable
     public void ExitRemoteCapture((int X, int Y)? warpPoint)
     {
         bool wasCapturing;
+        lock (dwellGate) dwell.Reset();
         lock (stateGate)
         {
             wasCapturing = capturingForRemote;
             capturingForRemote = false;
             activeTargetNodeId = null;
             localModifiers = InputModifiers.None;
-            dwell.Reset();
         }
 
         if (OperatingSystem.IsWindows())
@@ -368,6 +376,41 @@ public sealed partial class WindowsKvmBackend : IDisposable
         Log?.Invoke($"KVM 500ms watchdog auto-released {keys.Length} key(s) and {buttons.Length} button(s).");
     }
 
+    private void PollEdgeDwell()
+    {
+        if (!running || capturingForRemote || disposed) return;
+        ScreenEdge? candidate;
+        bool ready;
+        lock (dwellGate)
+        {
+            candidate = dwell.ActiveEdge;
+            ready = candidate is not null && dwell.IsReady(Environment.TickCount64, edgeDwellMs);
+        }
+        if (!ready || candidate is not { } edge || !GetCursorPos(out var pt)) return;
+
+        var metrics = ReadLocalScreenMetrics();
+        bool stillAtEdge = edge switch
+        {
+            ScreenEdge.Left => pt.X <= 1,
+            ScreenEdge.Right => pt.X >= metrics.Width - 2,
+            ScreenEdge.Top => pt.Y <= 1,
+            ScreenEdge.Bottom => pt.Y >= metrics.Height - 2,
+            _ => false
+        };
+        if (!stillAtEdge)
+        {
+            lock (dwellGate) dwell.Reset();
+            return;
+        }
+
+        var decision = layout.ResolveEdgeCrossing(localNodeId, edge, pt.X, pt.Y, cornerDeadZonePx);
+        if (decision is not null && !capturingForRemote)
+        {
+            lock (dwellGate) dwell.Reset();
+            EdgeCrossed?.Invoke(decision);
+        }
+    }
+
     private void CheckReturnEdgeAfterMove()
     {
         ScreenEdge? expectedEdge;
@@ -453,17 +496,20 @@ public sealed partial class WindowsKvmBackend : IDisposable
             {
                 var metrics = ReadLocalScreenMetrics();
                 ScreenEdge? edge = null;
-                if (info.pt.X <= 0) edge = ScreenEdge.Left;
-                else if (info.pt.X >= metrics.Width - 1) edge = ScreenEdge.Right;
-                else if (info.pt.Y <= 0) edge = ScreenEdge.Top;
-                else if (info.pt.Y >= metrics.Height - 1) edge = ScreenEdge.Bottom;
+                if (info.pt.X <= 1) edge = ScreenEdge.Left;
+                else if (info.pt.X >= metrics.Width - 2) edge = ScreenEdge.Right;
+                else if (info.pt.Y <= 1) edge = ScreenEdge.Top;
+                else if (info.pt.Y >= metrics.Height - 2) edge = ScreenEdge.Bottom;
 
-                if (dwell.Update(edge, Environment.TickCount64, edgeDwellMs) && edge is not null)
+                bool crossed;
+                lock (dwellGate)
+                    crossed = dwell.Update(edge, Environment.TickCount64, edgeDwellMs);
+                if (crossed && edge is not null)
                 {
                     var decision = layout.ResolveEdgeCrossing(localNodeId, edge.Value, info.pt.X, info.pt.Y, cornerDeadZonePx);
                     if (decision is not null)
                     {
-                        dwell.Reset();
+                        lock (dwellGate) dwell.Reset();
                         EdgeCrossed?.Invoke(decision);
                     }
                 }
@@ -480,6 +526,11 @@ public sealed partial class WindowsKvmBackend : IDisposable
                 int dy = info.pt.Y - parkY;
                 if (dx != 0 || dy != 0)
                 {
+                    if ((Environment.TickCount64 - Volatile.Read(ref enterCaptureTickMs)) < 35 &&
+                        (Math.Abs(dx) > 180 || Math.Abs(dy) > 180))
+                    {
+                        return true;
+                    }
                     CapturedInput?.Invoke(new InputEvent(InputEventKind.MouseRel, 0, 0, localModifiers, dx, dy, ts), null);
                 }
                 return true;
@@ -812,6 +863,10 @@ public sealed partial class WindowsKvmBackend : IDisposable
 
     [LibraryImport("user32.dll")]
     private static partial int GetSystemMetrics(int nIndex);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetProcessDpiAwarenessContext(nint value);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

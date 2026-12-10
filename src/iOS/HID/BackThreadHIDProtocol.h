@@ -4,7 +4,8 @@
 #include <stdint.h>
 
 #define BT_HID_MAGIC 0x42544844u /* "BTHD" */
-#define BT_HID_SOCKET_PATH "/var/tmp/backthread_hid.sock"
+#define BT_HID_SOCKET_PATH "/var/mobile/Library/Caches/backthread_hid.sock"
+#define BT_HID_TCP_PORT 23458u
 #define BT_HID_MAX_PAYLOAD 4096u
 
 typedef enum {

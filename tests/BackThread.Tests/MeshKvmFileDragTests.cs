@@ -582,5 +582,60 @@ internal static class MeshKvmFileDragTests
                 await Task.Delay(25, ct);
             Check.True(File.Exists(collidedFile));
         });
+
+        await test("kvm.stationary-dwell-snap-gap-and-live-capability-update", async () =>
+        {
+            // 1. Stationary edge dwell IsReady check (timer polling when WM_MOUSEMOVE stops arriving)
+            var dwell = new EdgeDwellTracker();
+            Check.True(!dwell.Update(ScreenEdge.Right, 1000, 40));
+            Check.Equal(ScreenEdge.Right, dwell.ActiveEdge);
+            Check.True(!dwell.IsReady(1039, 40));
+            Check.True(dwell.IsReady(1040, 40));
+
+            // 2. Realistic 1366x768 Windows + 375x667 iPhone with gap up to 120 px on Right edge
+            var layout = new MeshLayoutEngine();
+            layout.UpsertNode(new MeshNodeLayout("win-1366", "PC", "windows", "Master", 1366, 768, 1.0, 0, 0, true, true, true, true), preserveSavedPosition: false);
+            layout.UpsertNode(new MeshNodeLayout("ios-6", "iPhone", "ios", "Peer", 375, 667, 2.0, 1480, 40, true, false, false, true), preserveSavedPosition: false);
+
+            // Initially SupportsKvm == false -> must NOT cross
+            Check.True(layout.ResolveEdgeCrossing("win-1366", ScreenEdge.Right, 1365, 300, 24) is null);
+
+            // Flip via Coordinator + mesh.capabilities.update
+            string tmpDir = Path.Combine(root, "kvm-cap-update");
+            Directory.CreateDirectory(tmpDir);
+            await using var coord = new MeshCoordinator(tmpDir, key, maxPeerSessions: 8, localNodeId: "win-1366", enableOsHooks: false);
+            coord.Layout.UpsertNode(new MeshNodeLayout("win-1366", "PC", "windows", "Master", 1366, 768, 1.0, 0, 0, true, true, true, true), preserveSavedPosition: false);
+
+            using var loop = new DuplexStreamPair();
+            await using var hostSide = new Connection(loop.HostEnd);
+            await using var peerSide = new Connection(loop.PeerEnd);
+            using var drain = peerSide.RunAsync((_, _, _) => ValueTask.CompletedTask, ct);
+
+            var initHello = WireJson.Read<System.Text.Json.JsonElement>("""
+                {
+                  "deviceKind": "ios",
+                  "role": "Peer",
+                  "screenMetrics": { "width": 375, "height": 667, "scale": 2.0 },
+                  "capabilities": ["mesh-peer-v1", "file-drag-v1"]
+                }
+                """);
+            coord.RegisterPeerFromHello("ios-6", "iPhone", "192.168.1.6", hostSide, initHello, broadcastLayout: false);
+            Check.True(!coord.Layout.GetNode("ios-6")!.SupportsKvm);
+            Check.True(coord.Layout.ResolveEdgeCrossing("win-1366", ScreenEdge.Right, 1365, 300, 24) is null);
+
+            var capUpdate = Message.Create("mesh.capabilities.update", WireJson.Object(
+                ("capabilities", new[] { "mesh-peer-v1", "kvm-v1", "file-drag-v1" }),
+                ("screenMetrics", new ScreenMetricsSnapshot(375, 667, 2.0))));
+            bool handled = await coord.TryHandleMeshMessageAsync("ios-6",
+                new Frame(LogicalChannel.Control, 4, 0, capUpdate.Encode()), capUpdate, peerSide, ct);
+            Check.True(handled);
+            Check.True(coord.Layout.GetNode("ios-6")!.SupportsKvm);
+            Check.Equal(1, MeshLayoutEngine.DefaultSnapGapPx == 120 ? 1 : 0);
+
+            var cross = coord.Layout.ResolveEdgeCrossing("win-1366", ScreenEdge.Right, 1365, 300, 24);
+            Check.True(cross is not null);
+            Check.Equal("ios-6", cross!.TargetNodeId);
+            Check.Equal(ScreenEdge.Left, cross.EntryEdge);
+        });
     }
 }

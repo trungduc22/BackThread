@@ -45,7 +45,7 @@ public sealed record MeshKvmConfig
     public string Role { get; set; } = "Master"; // "Master" | "Peer"
     public bool KvmEnabled { get; set; } = true;
     public bool FileDragEnabled { get; set; } = true;
-    public int EdgeDwellMs { get; set; } = 120;
+    public int EdgeDwellMs { get; set; } = 40;
     public int CornerDeadZonePx { get; set; } = 24;
     public bool SwapCtrlCmdForMac { get; set; } = true;
     public string? ActiveMasterPcId { get; set; }

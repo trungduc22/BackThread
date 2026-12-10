@@ -7,6 +7,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mach/mach_time.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -87,6 +89,13 @@ static const uint32_t kBTHIDUsageConsumerMenu = 0x40u; /* Home */
 static const uint32_t kBTHIDUsageKeyV = 0x19u;
 static const uint32_t kBTHIDUsageLeftGui = 0xE3u;
 
+@interface BTHIDOverlayRootVC : UIViewController
+@end
+
+@implementation BTHIDOverlayRootVC
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskAll; }
+@end
+
 @interface BTHIDOverlayWindow : UIWindow
 @end
 
@@ -101,11 +110,13 @@ static const uint32_t kBTHIDUsageLeftGui = 0xE3u;
 
 @implementation BTHIDController {
     dispatch_queue_t _ipcQueue;
+    dispatch_queue_t _tcpQueue;
     dispatch_queue_t _hidQueue;
     dispatch_source_t _autoHideTimer;
     dispatch_source_t _watchdogTimer;
 
     int _listenFd;
+    int _tcpListenFd;
     int _clientFd;
     pthread_mutex_t _clientLock;
 
@@ -152,8 +163,10 @@ static const uint32_t kBTHIDUsageLeftGui = 0xE3u;
 - (instancetype)init {
     if ((self = [super init])) {
         _ipcQueue = dispatch_queue_create("app.backthread.hid.ipc", DISPATCH_QUEUE_SERIAL);
+        _tcpQueue = dispatch_queue_create("app.backthread.hid.tcp", DISPATCH_QUEUE_SERIAL);
         _hidQueue = dispatch_queue_create("app.backthread.hid.dispatch", DISPATCH_QUEUE_SERIAL);
         _listenFd = -1;
+        _tcpListenFd = -1;
         _clientFd = -1;
         pthread_mutex_init(&_clientLock, NULL);
         _cursorX = 180.0;
@@ -169,18 +182,28 @@ static const uint32_t kBTHIDUsageLeftGui = 0xE3u;
         close(_listenFd);
         _listenFd = -1;
     }
+    if (_tcpListenFd >= 0) {
+        close(_tcpListenFd);
+        _tcpListenFd = -1;
+    }
     pthread_mutex_destroy(&_clientLock);
 }
 
 - (void)start {
     [self resolveHidSymbols];
-    dispatch_async(dispatch_get_main_queue(), ^{
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidFinishLaunchingNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(__unused NSNotification *note) {
         [self ensureOverlayWindow];
         [self refreshScreenGeometryOnMain];
-    });
+    }];
     [self startWatchdogTimer];
     dispatch_async(_ipcQueue, ^{
         [self runSocketServer];
+    });
+    dispatch_async(_tcpQueue, ^{
+        [self runTcpServer];
     });
 }
 
@@ -212,6 +235,7 @@ static const uint32_t kBTHIDUsageLeftGui = 0xE3u;
     if (_overlayWindow) return;
     UIScreen *screen = [UIScreen mainScreen];
     _overlayWindow = [[BTHIDOverlayWindow alloc] initWithFrame:screen.bounds];
+    _overlayWindow.rootViewController = [BTHIDOverlayRootVC new];
     _overlayWindow.windowLevel = UIWindowLevelStatusBar + 100.0;
     _overlayWindow.userInteractionEnabled = NO;
     _overlayWindow.backgroundColor = [UIColor clearColor];
@@ -557,6 +581,30 @@ static bool readExactFd(int fd, void *buf, size_t len) {
     pthread_mutex_unlock(&_clientLock);
 }
 
+- (void)acceptConnectedClient:(int)client {
+    pthread_mutex_lock(&_clientLock);
+    int old = _clientFd;
+    _clientFd = client;
+    pthread_mutex_unlock(&_clientLock);
+    if (old >= 0) {
+        shutdown(old, SHUT_RDWR);
+        close(old);
+    }
+
+    [self handleClientLoop:client];
+
+    pthread_mutex_lock(&_clientLock);
+    if (_clientFd == client) {
+        _clientFd = -1;
+    }
+    pthread_mutex_unlock(&_clientLock);
+    close(client);
+
+    dispatch_async(_hidQueue, ^{
+        [self releaseAllLockedOnHidQueue];
+    });
+}
+
 - (void)runSocketServer {
     unlink(BT_HID_SOCKET_PATH);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -571,7 +619,7 @@ static bool readExactFd(int fd, void *buf, size_t len) {
         close(fd);
         return;
     }
-    chmod(BT_HID_SOCKET_PATH, 0600);
+    chmod(BT_HID_SOCKET_PATH, 0660);
     if (listen(fd, 4) != 0) {
         close(fd);
         return;
@@ -587,34 +635,45 @@ static bool readExactFd(int fd, void *buf, size_t len) {
         }
         uid_t peerUid = (uid_t)-1;
         gid_t peerGid = (gid_t)-1;
-        if (getpeereid(client, &peerUid, &peerGid) != 0 || peerUid != myUid) {
+        if (getpeereid(client, &peerUid, &peerGid) != 0 || (peerUid != myUid && peerUid != 0)) {
             close(client);
             continue;
         }
         int yes = 1;
         setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+        [self acceptConnectedClient:client];
+    }
+}
 
-        pthread_mutex_lock(&_clientLock);
-        int old = _clientFd;
-        _clientFd = client;
-        pthread_mutex_unlock(&_clientLock);
-        if (old >= 0) {
-            shutdown(old, SHUT_RDWR);
-            close(old);
+- (void)runTcpServer {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_len = sizeof(addr);
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)BT_HID_TCP_PORT);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 4) != 0) {
+        close(fd);
+        return;
+    }
+    _tcpListenFd = fd;
+
+    while (true) {
+        int client = accept(fd, NULL, NULL);
+        if (client < 0) {
+            if (errno == EINTR) continue;
+            break;
         }
-
-        [self handleClientLoop:client];
-
-        pthread_mutex_lock(&_clientLock);
-        if (_clientFd == client) {
-            _clientFd = -1;
-        }
-        pthread_mutex_unlock(&_clientLock);
-        close(client);
-
-        dispatch_async(_hidQueue, ^{
-            [self releaseAllLockedOnHidQueue];
-        });
+        int on = 1;
+        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+        setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+        [self acceptConnectedClient:client];
     }
 }
 
@@ -632,6 +691,9 @@ static bool readExactFd(int fd, void *buf, size_t len) {
         }
 
         if (pkt.type == BT_HID_MSG_PING) {
+            dispatch_async(_hidQueue, ^{
+                self->_lastPacketNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            });
             BTHidIpcPacket pong;
             memset(&pong, 0, sizeof(pong));
             pong.magic = BT_HID_MAGIC;
@@ -686,6 +748,7 @@ static bool readExactFd(int fd, void *buf, size_t len) {
             }
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self updateOverlayPositionOnMainVisible:YES];
+                [self triggerClickRippleOnMain];
             });
             break;
         }
@@ -731,6 +794,7 @@ static bool readExactFd(int fd, void *buf, size_t len) {
             }
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self updateOverlayPositionOnMainVisible:YES];
+                [self triggerClickRippleOnMain];
             });
             break;
         }

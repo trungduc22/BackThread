@@ -1317,6 +1317,37 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             }
             if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["updated": true], replyTo: replyId) }
 
+        case "mesh.capabilities.update":
+            let caps = Set((body["capabilities"] as? [String]) ?? [])
+            if var entry = meshPeerDirectory[peerId.lowercased()] {
+                let metrics = body["screenMetrics"] != nil ? BTScreenMetrics.fromDictionary(body["screenMetrics"] as? [String: Any]) : entry.info.screenMetrics
+                let nextInfo = BTMeshPeerInfo(
+                    peerId: entry.info.peerId,
+                    deviceId: entry.info.deviceId,
+                    deviceName: entry.info.deviceName,
+                    deviceKind: entry.info.deviceKind,
+                    remoteAddress: entry.info.remoteAddress,
+                    bulkPort: entry.info.bulkPort,
+                    fingerprint: entry.info.fingerprint,
+                    supportsKvm: caps.contains("kvm-v1"),
+                    supportsFileDrag: caps.contains("file-drag-v1") || entry.info.supportsFileDrag,
+                    screenMetrics: metrics
+                )
+                meshPeerDirectory[peerId.lowercased()] = (nextInfo, entry.sessionKey)
+                if var node = meshLayout.node(for: peerId) {
+                    node.width = metrics.width
+                    node.height = metrics.height
+                    node.scale = metrics.scale
+                    node.supportsKvm = nextInfo.supportsKvm
+                    node.supportsFileDrag = nextInfo.supportsFileDrag
+                    meshLayout.upsert(node, preserveSavedPosition: true)
+                    refreshMeshNodesUI()
+                    syncEdgeDragCatchers()
+                }
+                appendLog("Mesh capabilities updated for '\(nextInfo.deviceName)': kvm=\(nextInfo.supportsKvm)")
+            }
+            if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["updated": true], replyTo: replyId) }
+
         case "kvm.release":
             kvmBackend?.forceReleaseAllInjected()
             if let replyId { sendMeshControl(to: peerId, type: "ok", body: ["released": true], replyTo: replyId) }

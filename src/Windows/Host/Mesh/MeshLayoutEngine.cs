@@ -18,7 +18,7 @@ public sealed record EdgeCrossingDecision(
 /// </summary>
 public sealed class MeshLayoutEngine
 {
-    public const int DefaultSnapGapPx = 40;
+    public const int DefaultSnapGapPx = 120;
     private readonly Lock gate = new();
     private readonly Dictionary<string, MeshNodeLayout> nodes = new(StringComparer.OrdinalIgnoreCase);
 
@@ -321,6 +321,11 @@ public sealed class EdgeDwellTracker
 {
     private ScreenEdge? activeEdge;
     private long contactStartedMs;
+
+    public ScreenEdge? ActiveEdge => activeEdge;
+
+    public bool IsReady(long nowMs, int dwellMs) =>
+        activeEdge is not null && (nowMs - contactStartedMs) >= Math.Max(0, dwellMs);
 
     public void Reset()
     {

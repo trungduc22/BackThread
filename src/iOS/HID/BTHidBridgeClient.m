@@ -6,6 +6,8 @@
 #import "bt_input_wire.h"
 
 #include <errno.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -60,28 +62,57 @@ static BOOL bt_hid_write_exact(int fd, const void *buf, size_t len) {
 - (BOOL)ensureConnectedLocked {
     if (_fd >= 0) return YES;
 
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return NO;
-
     int yes = 1;
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+    int unixErr = 0;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd >= 0) {
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+        struct sockaddr_un addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sun_family = AF_UNIX;
+        strncpy(addr.sun_path, BT_HID_SOCKET_PATH, sizeof(addr.sun_path) - 1);
+        if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+            _fd = fd;
+        } else {
+            unixErr = errno;
+            close(fd);
+        }
+    } else {
+        unixErr = errno;
+    }
 
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, BT_HID_SOCKET_PATH, sizeof(addr.sun_path) - 1);
+    int tcpErr = 0;
+    if (_fd < 0) {
+        int tfd = socket(AF_INET, SOCK_STREAM, 0);
+        if (tfd >= 0) {
+            setsockopt(tfd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+            setsockopt(tfd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
+            struct sockaddr_in sin;
+            memset(&sin, 0, sizeof(sin));
+            sin.sin_len = sizeof(sin);
+            sin.sin_family = AF_INET;
+            sin.sin_port = htons((uint16_t)BT_HID_TCP_PORT);
+            sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            if (connect(tfd, (struct sockaddr *)&sin, sizeof(sin)) == 0) {
+                _fd = tfd;
+            } else {
+                tcpErr = errno;
+                close(tfd);
+            }
+        } else {
+            tcpErr = errno;
+        }
+    }
 
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        close(fd);
+    if (_fd < 0) {
         @synchronized(self) {
             _tweakConnected = NO;
             _hidAvailable = NO;
-            _statusSummary = @"Tweak not running — Respring needed";
+            _statusSummary = [NSString stringWithFormat:@"Tweak not running — Respring needed (unix=%d tcp=%d)", unixErr, tcpErr];
         }
         return NO;
     }
 
-    _fd = fd;
     [self startReadSourceLocked];
 
     if (_lastEdgesMask != 0) {
@@ -275,7 +306,8 @@ static BOOL bt_hid_write_exact(int fd, const void *buf, size_t len) {
                 break;
 
             case BT_INPUT_HEARTBEAT:
-                /* Refresh watchdog timer with lightweight no-op/heartbeat or keepalive edge ping */
+                pkt.type = BT_HID_MSG_PING;
+                [self sendPacketLocked:&pkt payload:NULL];
                 break;
 
             case BT_INPUT_RELEASE_ALL:

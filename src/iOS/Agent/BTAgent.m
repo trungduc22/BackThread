@@ -148,6 +148,10 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
     return YES;
 }
 
+@interface BTAgent (Stage2KvmCapSync)
+- (void)broadcastMeshCapabilitiesUpdate;
+@end
+
 @implementation BTAgent {
     NSData *_key;
     BTSensorPod *_sensorPod;
@@ -227,7 +231,11 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
         [BTHidBridgeClient shared].onEdgeCross = ^(uint8_t edge, uint16_t normPos) {
             [weakSelfInit sendInputEdgeExit:edge normalizedPos:normPos];
         };
-        [[BTHidBridgeClient shared] probeWithCompletion:nil];
+        [[BTHidBridgeClient shared] probeWithCompletion:^(BOOL tweakOk, BOOL hidOk) {
+            if (tweakOk || hidOk) {
+                [weakSelfInit broadcastMeshCapabilitiesUpdate];
+            }
+        }];
 #endif
         _wifiWakeSem = dispatch_semaphore_create(0);
         _network = dispatch_queue_create("app.backthread.network", DISPATCH_QUEUE_SERIAL);
@@ -302,6 +310,22 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
     [self refreshCachedScreenMetricsOnMain];
     NSDictionary *metrics = [self currentScreenMetrics];
     [self sendControlMessage:@"mesh.screen.update" body:@{@"screenMetrics": metrics} channel:1];
+}
+
+- (void)broadcastMeshCapabilitiesUpdate {
+#if BT_BUILD_ROOTED
+    if (![[BTHidBridgeClient shared] ensureConnectedSync]) return;
+    NSDictionary *capsBody = [self buildHelloCapabilities];
+    [_tx lock];
+    NSArray *peers = [[self readyPeersLocked] copy];
+    [_tx unlock];
+    for (BTPeerLink *peer in peers) {
+        [self send:@"mesh.capabilities.update" body:@{
+            @"capabilities": capsBody[@"capabilities"] ?: @[],
+            @"screenMetrics": capsBody[@"screenMetrics"] ?: @{}
+        } reply:nil channel:1 peer:peer];
+    }
+#endif
 }
 
 - (void)sendInputEdgeExit:(uint8_t)edge normalizedPos:(uint16_t)normPos {

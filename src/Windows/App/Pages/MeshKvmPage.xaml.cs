@@ -27,6 +27,7 @@ public sealed partial class MeshKvmPage : Page
         public int LayoutY { get; set; }
         public bool Online { get; set; }
         public bool IsLocal { get; set; }
+        public bool SupportsKvm { get; set; }
         public Border? Visual { get; set; }
         public TextBlock? CoordLabel { get; set; }
     }
@@ -248,9 +249,28 @@ public sealed partial class MeshKvmPage : Page
             DwellSlider.Value = Math.Clamp(dwellMs, 0, 500);
             DwellValueText.Text = $"{dwellMs} ms";
 
+            nodes.Clear();
+            foreach (var n in snap.Items("nodes"))
+            {
+                nodes.Add(new DraggableNode
+                {
+                    NodeId = n.Str("nodeId", ""),
+                    Name = n.Str("name", "Node"),
+                    DeviceKind = n.Str("deviceKind", "windows"),
+                    Width = Math.Max(100, (int)(n.Num("width") ?? 1920)),
+                    Height = Math.Max(100, (int)(n.Num("height") ?? 1080)),
+                    LayoutX = (int)(n.Num("layoutX") ?? 0),
+                    LayoutY = (int)(n.Num("layoutY") ?? 0),
+                    Online = n.Bool("online"),
+                    IsLocal = n.Bool("isLocal"),
+                    SupportsKvm = n.Bool("supportsKvm")
+                });
+            }
+
+            string armedSummary = DescribeArmedEdges();
             BulkStatusText.Text = L(
-                $"Dedicated Bulk TLS port: {(bulkPort > 0 ? bulkPort.ToString() : "standby")} · Active KVM target: {(string.IsNullOrEmpty(activeTarget) || activeTarget == "—" ? "Local" : activeTarget)}",
-                $"Cổng Bulk TLS riêng biệt: {(bulkPort > 0 ? bulkPort.ToString() : "chờ")} · Đang điều khiển: {(string.IsNullOrEmpty(activeTarget) || activeTarget == "—" ? "Máy này" : activeTarget)}");
+                $"Bulk TLS :{bulkPort} · KVM target: {(string.IsNullOrEmpty(activeTarget) || activeTarget == "—" ? "Local" : activeTarget)} · {armedSummary}",
+                $"Bulk TLS :{bulkPort} · Đang điều khiển: {(string.IsNullOrEmpty(activeTarget) || activeTarget == "—" ? "Máy này" : activeTarget)} · {armedSummary}");
 
             var savedMasters = snap.Items("savedMasters").ToArray();
             SavedMastersText.Text = savedMasters.Length == 0
@@ -262,22 +282,6 @@ public sealed partial class MeshKvmPage : Page
                 ? L("Bonjour LAN discovery (_backthread._tcp): scanning…", "Tìm kiếm Bonjour LAN (_backthread._tcp): đang quét…")
                 : L("Discovered on LAN: ", "Tìm thấy trên LAN: ") + string.Join(", ", discovered.Select(d => $"{d.Str("instanceName")} ({d.Str("hostAddress")}:{d.Str("port")})"));
 
-            nodes.Clear();
-            foreach (var n in snap.Items("nodes"))
-            {
-                nodes.Add(new DraggableNode
-                {
-                    NodeId = n.Str("nodeId", ""),
-                    Name = n.Str("name", "Node"),
-                    DeviceKind = n.Str("deviceKind", "windows"),
-                    Width = Math.Max(640, (int)(n.Num("width") ?? 1920)),
-                    Height = Math.Max(480, (int)(n.Num("height") ?? 1080)),
-                    LayoutX = (int)(n.Num("layoutX") ?? 0),
-                    LayoutY = (int)(n.Num("layoutY") ?? 0),
-                    Online = n.Bool("online"),
-                    IsLocal = n.Bool("isLocal")
-                });
-            }
             RenderLayoutCanvas();
             RenderTransfers(snap.Items("transfers").ToArray());
         }
@@ -292,8 +296,8 @@ public sealed partial class MeshKvmPage : Page
         LayoutCanvas.Children.Clear();
         foreach (var node in nodes)
         {
-            double w = Math.Clamp(node.Width * CanvasScale, 96, 220);
-            double h = Math.Clamp(node.Height * CanvasScale, 60, 140);
+            double w = Math.Clamp(node.Width * CanvasScale, 92, 220);
+            double h = Math.Clamp(node.Height * CanvasScale, 72, 140);
             double left = CanvasOriginX + node.LayoutX * CanvasScale;
             double top = CanvasOriginY + node.LayoutY * CanvasScale;
 
@@ -311,11 +315,24 @@ public sealed partial class MeshKvmPage : Page
                 FontSize = 12.5,
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
+            string kvmStatusText = node.IsLocal
+                ? L("Local Master · ✓ KVM", "Master · ✓ KVM")
+                : !node.Online
+                    ? L("Offline", "Ngoại tuyến")
+                    : node.SupportsKvm
+                        ? L("Online · ✓ KVM", "Trực tuyến · ✓ KVM")
+                        : L("Online · ⚠ KVM off (Respring iPhone)", "Trực tuyến · ⚠ KVM tắt (Respring iPhone)");
+            string statusBrushKey = node.Online && (node.IsLocal || node.SupportsKvm)
+                ? "NskStatusSuccessFgBrush"
+                : node.Online
+                    ? "NskStatusOfflineFgBrush"
+                    : "TextFillColorSecondaryBrush";
             stack.Children.Add(new TextBlock
             {
-                Text = $"{node.DeviceKind.ToUpperInvariant()} · {(node.Online ? L("Online", "Trực tuyến") : L("Offline", "Ngoại tuyến"))}",
-                FontSize = 11,
-                Foreground = ResBrush(node.Online ? "NskStatusSuccessFgBrush" : "TextFillColorSecondaryBrush")
+                Text = $"{node.DeviceKind.ToUpperInvariant()} · {kvmStatusText}",
+                FontSize = 10.5,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Foreground = ResBrush(statusBrushKey)
             });
             stack.Children.Add(coordLabel);
 
@@ -361,6 +378,8 @@ public sealed partial class MeshKvmPage : Page
                 if (!ReferenceEquals(draggingNode, node)) return;
                 draggingNode = null;
                 border.ReleasePointerCapture(args.Pointer);
+                SnapToAdjacentEdge(node);
+                RenderLayoutCanvas();
                 args.Handled = true;
             };
 
@@ -371,8 +390,78 @@ public sealed partial class MeshKvmPage : Page
 
         int onlineCount = nodes.Count(n => n.Online);
         NodesSummaryText.Text = L(
-            $"{onlineCount} online node(s) in layout ({nodes.Count} total).",
-            $"{onlineCount} máy đang trực tuyến trong bố cục ({nodes.Count} tổng cộng).");
+            $"{onlineCount} online node(s) in layout ({nodes.Count} total) · {DescribeArmedEdges()}",
+            $"{onlineCount} máy đang trực tuyến trong bố cục ({nodes.Count} tổng cộng) · {DescribeArmedEdges()}");
+    }
+
+    private void SnapToAdjacentEdge(DraggableNode node)
+    {
+        if (node.IsLocal) return;
+        var anchor = nodes.FirstOrDefault(n => n.IsLocal);
+        if (anchor is null) return;
+
+        const int snapThresholdPx = 450;
+        int dRight = Math.Abs(node.LayoutX - (anchor.LayoutX + anchor.Width));
+        int dLeft = Math.Abs((node.LayoutX + node.Width) - anchor.LayoutX);
+        int dBottom = Math.Abs(node.LayoutY - (anchor.LayoutY + anchor.Height));
+        int dTop = Math.Abs((node.LayoutY + node.Height) - anchor.LayoutY);
+
+        int best = Math.Min(Math.Min(dRight, dLeft), Math.Min(dBottom, dTop));
+        if (best > snapThresholdPx) return;
+
+        if (best == dRight)
+        {
+            node.LayoutX = anchor.LayoutX + anchor.Width;
+            if (node.LayoutY + node.Height <= anchor.LayoutY + 40)
+                node.LayoutY = anchor.LayoutY;
+            else if (node.LayoutY >= anchor.LayoutY + anchor.Height - 40)
+                node.LayoutY = anchor.LayoutY + anchor.Height - node.Height;
+        }
+        else if (best == dLeft)
+        {
+            node.LayoutX = anchor.LayoutX - node.Width;
+            if (node.LayoutY + node.Height <= anchor.LayoutY + 40)
+                node.LayoutY = anchor.LayoutY;
+            else if (node.LayoutY >= anchor.LayoutY + anchor.Height - 40)
+                node.LayoutY = anchor.LayoutY + anchor.Height - node.Height;
+        }
+        else if (best == dBottom)
+        {
+            node.LayoutY = anchor.LayoutY + anchor.Height;
+            if (node.LayoutX + node.Width <= anchor.LayoutX + 40)
+                node.LayoutX = anchor.LayoutX;
+            else if (node.LayoutX >= anchor.LayoutX + anchor.Width - 40)
+                node.LayoutX = anchor.LayoutX + anchor.Width - node.Width;
+        }
+        else
+        {
+            node.LayoutY = anchor.LayoutY - node.Height;
+            if (node.LayoutX + node.Width <= anchor.LayoutX + 40)
+                node.LayoutX = anchor.LayoutX;
+            else if (node.LayoutX >= anchor.LayoutX + anchor.Width - 40)
+                node.LayoutX = anchor.LayoutX + anchor.Width - node.Width;
+        }
+    }
+
+    private string DescribeArmedEdges()
+    {
+        var local = nodes.FirstOrDefault(n => n.IsLocal);
+        if (local is null) return "";
+
+        var armed = new List<string>();
+        foreach (var cand in nodes)
+        {
+            if (cand.IsLocal || !cand.Online || !cand.SupportsKvm) continue;
+            bool ovY = Math.Min(local.LayoutY + local.Height, cand.LayoutY + cand.Height) > Math.Max(local.LayoutY, cand.LayoutY);
+            bool ovX = Math.Min(local.LayoutX + local.Width, cand.LayoutX + cand.Width) > Math.Max(local.LayoutX, cand.LayoutX);
+            if (ovY && Math.Abs(cand.LayoutX - (local.LayoutX + local.Width)) <= 120) armed.Add($"Right→{cand.Name}");
+            if (ovY && Math.Abs(local.LayoutX - (cand.LayoutX + cand.Width)) <= 120) armed.Add($"Left→{cand.Name}");
+            if (ovX && Math.Abs(cand.LayoutY - (local.LayoutY + local.Height)) <= 120) armed.Add($"Bottom→{cand.Name}");
+            if (ovX && Math.Abs(local.LayoutY - (cand.LayoutY + cand.Height)) <= 120) armed.Add($"Top→{cand.Name}");
+        }
+        return armed.Count > 0
+            ? L("Armed edges: ", "Mép KVM sẵn sàng: ") + string.Join(", ", armed)
+            : L("No armed KVM edge (drag node close & ensure iPhone KVM is ✓)", "Chưa có mép KVM (kéo sát mép & kiểm tra iPhone ✓ KVM)");
     }
 
     private void RenderTransfers(JsonElement[] items)

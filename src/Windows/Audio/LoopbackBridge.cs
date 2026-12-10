@@ -25,6 +25,9 @@ public sealed class LoopbackBridge
     public static void PlaySyncCalibrationClicks(CancellationToken ct) =>
         WasapiCapture.PlaySyncCalibrationClicks(ct);
 
+    public static void RunRawCapture(Action<ReadOnlySpan<byte>> handler, CancellationToken ct) =>
+        WasapiCapture.Run(pcm => handler(pcm), _ => { }, ct);
+
     private long lastCapture;
     private long maximumLatenessMs, lateFrames, pacingResets;
     private long nonZeroPackets, zeroPackets, lastNonZeroTick;
@@ -53,7 +56,7 @@ public sealed class LoopbackBridge
         return "silent-idle";
     }
 
-    internal void ObserveCapturedPcm(ReadOnlySpan<byte> bytes)
+    public void ObserveCapturedPcm(ReadOnlySpan<byte> bytes)
     {
         if (bytes.Length < 2) return;
         Ring.Write(bytes);
