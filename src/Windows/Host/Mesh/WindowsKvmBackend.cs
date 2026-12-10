@@ -432,10 +432,11 @@ public sealed partial class WindowsKvmBackend : IDisposable
         if ((++metricsPollCounter % 33) == 0)
         {
             var currentMetrics = ReadLocalScreenMetrics();
-            if (lastObservedMetrics is not { } prev || prev != currentMetrics)
+            var prev = lastObservedMetrics;
+            if (prev is null || prev != currentMetrics)
             {
                 lastObservedMetrics = currentMetrics;
-                if (prev != default && prev != currentMetrics)
+                if (prev is not null)
                     ScreenMetricsChanged?.Invoke(currentMetrics);
             }
         }
