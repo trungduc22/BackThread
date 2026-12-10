@@ -136,7 +136,7 @@ public sealed class LocalSurfaceApiServer : IAsyncDisposable
 
             if (method.Equals("GET", StringComparison.OrdinalIgnoreCase) && path == "/v1/health")
             {
-                await WriteJsonAsync(stream, 200, "OK", WireJson.String(new CompanionHealthResponse(true, "0.9.1")), ct).ConfigureAwait(false);
+                await WriteJsonAsync(stream, 200, "OK", WireJson.String(new CompanionHealthResponse(true, "0.10.0")), ct).ConfigureAwait(false);
                 return;
             }
 

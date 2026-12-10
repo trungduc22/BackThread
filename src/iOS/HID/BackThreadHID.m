@@ -71,19 +71,20 @@ typedef CFTypeRef (*bt_IOHIDEventCreateKeyboardEvent_fn)(
     uint32_t usage,
     Boolean down,
     uint32_t options);
-typedef void (*bt_BKSHIDEventSetDigitizerInfo_fn)(
-    CFTypeRef event,
-    uint32_t contextID,
-    Boolean systemGesturePossible,
-    Boolean isSystemGestureStateChangeEvent,
-    CFStringRef displayUUID,
-    CFTimeInterval initialTouchTimestamp,
-    BTHIDFloat maxForce);
+typedef CFArrayRef (*bt_IOHIDEventSystemClientCopyServices_fn)(CFTypeRef client);
+typedef Boolean (*bt_IOHIDServiceClientConformsTo_fn)(CFTypeRef service, uint32_t usagePage, uint32_t usage);
+typedef CFTypeRef (*bt_IOHIDServiceClientGetRegistryID_fn)(CFTypeRef service);
+typedef uint64_t (*bt_IOHIDEventGetSenderID_fn)(CFTypeRef event);
+typedef uint32_t (*bt_IOHIDEventGetType_fn)(CFTypeRef event);
+typedef void (*bt_IOHIDEventSystemClientRegisterEventCallback_fn)(CFTypeRef client, void *callback, void *target, void *refcon);
+typedef void (*bt_IOHIDEventSystemClientScheduleWithRunLoop_fn)(CFTypeRef client, CFRunLoopRef runloop, CFStringRef mode);
 
+static const uint32_t kBTHIDFieldIsBuiltIn = 0x00000004u;
 static const uint32_t kBTHIDFieldDigitizerIsDisplayIntegrated = 0x000B0019u;
 static const uint32_t kBTHIDDigitizerEventRange = 1u << 0;
 static const uint32_t kBTHIDDigitizerEventTouch = 1u << 1;
 static const uint32_t kBTHIDDigitizerEventPosition = 1u << 2;
+static const uint32_t kBTHIDEventTypeDigitizer = 11u;
 
 static const uint32_t kBTHIDUsagePageKeyboard = 0x07u;
 static const uint32_t kBTHIDUsagePageConsumer = 0x0Cu;
@@ -124,8 +125,8 @@ static const uint32_t kBTHIDUsageLeftGui = 0xE3u;
     pthread_mutex_t _overlayLock;
 
     void *_ioKitHandle;
-    void *_bksHandle;
     CFTypeRef _hidClient;
+    CFTypeRef _monitorClient;
     bt_IOHIDEventSystemClientCreate_fn _fnCreateClient;
     bt_IOHIDEventSystemClientDispatchEvent_fn _fnDispatchEvent;
     bt_IOHIDEventSetIntegerValue_fn _fnSetIntValue;
@@ -134,7 +135,14 @@ static const uint32_t kBTHIDUsageLeftGui = 0xE3u;
     bt_IOHIDEventCreateDigitizerEvent_fn _fnCreateDigitizerEvent;
     bt_IOHIDEventCreateDigitizerFingerEvent_fn _fnCreateFingerEvent;
     bt_IOHIDEventCreateKeyboardEvent_fn _fnCreateKeyboardEvent;
-    bt_BKSHIDEventSetDigitizerInfo_fn _fnBKSSetDigitizerInfo;
+    bt_IOHIDEventSystemClientCopyServices_fn _fnCopyServices;
+    bt_IOHIDServiceClientConformsTo_fn _fnServiceConformsTo;
+    bt_IOHIDServiceClientGetRegistryID_fn _fnServiceGetRegistryID;
+    bt_IOHIDEventGetSenderID_fn _fnGetSenderID;
+    bt_IOHIDEventGetType_fn _fnGetEventType;
+    bt_IOHIDEventSystemClientRegisterEventCallback_fn _fnRegisterCallback;
+    bt_IOHIDEventSystemClientScheduleWithRunLoop_fn _fnScheduleRunLoop;
+    atomic_uint_fast64_t _digitizerSenderID;
     BOOL _hidAvailable;
 
     UIWindow *_overlayWindow;
@@ -185,6 +193,7 @@ static const uint32_t kBTHIDUsageLeftGui = 0xE3u;
         pthread_mutex_init(&_clientLock, NULL);
         pthread_mutex_init(&_overlayLock, NULL);
         atomic_init(&_overlayUpdatePending, false);
+        atomic_init(&_digitizerSenderID, 0x8000000817319372ULL);
         _overscrollEdge = -1;
         _cursorX = 180.0;
         _cursorY = 300.0;
@@ -234,6 +243,19 @@ static const uint32_t kBTHIDUsageLeftGui = 0xE3u;
     });
 }
 
+static void bt_hid_passive_callback(void *target, void *refcon, CFTypeRef service, CFTypeRef event) {
+    (void)refcon; (void)service;
+    if (!target || !event) return;
+    BTHIDController *self = (__bridge BTHIDController *)target;
+    if (self->_fnGetEventType && self->_fnGetSenderID &&
+        self->_fnGetEventType(event) == kBTHIDEventTypeDigitizer) {
+        uint64_t sid = self->_fnGetSenderID(event);
+        if (sid != 0ULL && sid != 0x8000000817319372ULL) {
+            atomic_store(&self->_digitizerSenderID, sid);
+        }
+    }
+}
+
 - (void)resolveHidSymbols {
     _ioKitHandle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
     if (_ioKitHandle) {
@@ -245,14 +267,44 @@ static const uint32_t kBTHIDUsageLeftGui = 0xE3u;
         _fnCreateDigitizerEvent = (bt_IOHIDEventCreateDigitizerEvent_fn)dlsym(_ioKitHandle, "IOHIDEventCreateDigitizerEvent");
         _fnCreateFingerEvent = (bt_IOHIDEventCreateDigitizerFingerEvent_fn)dlsym(_ioKitHandle, "IOHIDEventCreateDigitizerFingerEvent");
         _fnCreateKeyboardEvent = (bt_IOHIDEventCreateKeyboardEvent_fn)dlsym(_ioKitHandle, "IOHIDEventCreateKeyboardEvent");
-    }
-    _bksHandle = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_LAZY);
-    if (_bksHandle) {
-        _fnBKSSetDigitizerInfo = (bt_BKSHIDEventSetDigitizerInfo_fn)dlsym(_bksHandle, "BKSHIDEventSetDigitizerInfo");
+        _fnCopyServices = (bt_IOHIDEventSystemClientCopyServices_fn)dlsym(_ioKitHandle, "IOHIDEventSystemClientCopyServices");
+        _fnServiceConformsTo = (bt_IOHIDServiceClientConformsTo_fn)dlsym(_ioKitHandle, "IOHIDServiceClientConformsTo");
+        _fnServiceGetRegistryID = (bt_IOHIDServiceClientGetRegistryID_fn)dlsym(_ioKitHandle, "IOHIDServiceClientGetRegistryID");
+        _fnGetSenderID = (bt_IOHIDEventGetSenderID_fn)dlsym(_ioKitHandle, "IOHIDEventGetSenderID");
+        _fnGetEventType = (bt_IOHIDEventGetType_fn)dlsym(_ioKitHandle, "IOHIDEventGetType");
+        _fnRegisterCallback = (bt_IOHIDEventSystemClientRegisterEventCallback_fn)dlsym(_ioKitHandle, "IOHIDEventSystemClientRegisterEventCallback");
+        _fnScheduleRunLoop = (bt_IOHIDEventSystemClientScheduleWithRunLoop_fn)dlsym(_ioKitHandle, "IOHIDEventSystemClientScheduleWithRunLoop");
     }
     if (_fnCreateClient && _fnDispatchEvent && _fnCreateFingerEvent && _fnCreateKeyboardEvent) {
         _hidClient = _fnCreateClient(kCFAllocatorDefault);
         _hidAvailable = (_hidClient != NULL);
+        if (_hidClient && _fnCopyServices && _fnServiceConformsTo && _fnServiceGetRegistryID) {
+            CFArrayRef services = _fnCopyServices(_hidClient);
+            if (services) {
+                CFIndex count = CFArrayGetCount(services);
+                for (CFIndex i = 0; i < count; i++) {
+                    CFTypeRef svc = CFArrayGetValueAtIndex(services, i);
+                    if (!svc) continue;
+                    if (_fnServiceConformsTo(svc, 0x0Du /* Digitizer */, 0x04u /* TouchScreen */)) {
+                        CFTypeRef regId = _fnServiceGetRegistryID(svc);
+                        uint64_t val = 0;
+                        if (regId && CFGetTypeID(regId) == CFNumberGetTypeID() &&
+                            CFNumberGetValue((CFNumberRef)regId, kCFNumberSInt64Type, &val) && val != 0) {
+                            atomic_store(&_digitizerSenderID, val);
+                            break;
+                        }
+                    }
+                }
+                CFRelease(services);
+            }
+        }
+        if (_fnRegisterCallback && _fnScheduleRunLoop && _fnGetSenderID && _fnGetEventType) {
+            _monitorClient = _fnCreateClient(kCFAllocatorDefault);
+            if (_monitorClient) {
+                _fnScheduleRunLoop(_monitorClient, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
+                _fnRegisterCallback(_monitorClient, (void *)bt_hid_passive_callback, (__bridge void *)self, NULL);
+            }
+        }
     } else {
         _hidAvailable = NO;
     }
@@ -481,16 +533,21 @@ static const uint32_t kBTHIDUsageLeftGui = 0xE3u;
     if (!_hidAvailable || !_hidClient || !_fnCreateFingerEvent || !_fnDispatchEvent) return;
     CGPoint phys = [self physicalNormalizedFromLogicalPoint:pt];
     uint64_t ts = mach_absolute_time();
-    uint32_t mask = (isMove ? kBTHIDDigitizerEventPosition : (kBTHIDDigitizerEventRange | kBTHIDDigitizerEventTouch | kBTHIDDigitizerEventPosition));
+    uint32_t mask = isMove ? kBTHIDDigitizerEventPosition : (kBTHIDDigitizerEventRange | kBTHIDDigitizerEventTouch);
+    uint64_t senderId = atomic_load(&_digitizerSenderID);
 
     CFTypeRef finger = _fnCreateFingerEvent(
         kCFAllocatorDefault, ts, 1, 2, mask,
         (BTHIDFloat)phys.x, (BTHIDFloat)phys.y, 0.0,
-        touch ? 1.0 : 0.0, 0.0,
+        0.0, 0.0,
         range ? true : false, touch ? true : false, 0);
     if (!finger) return;
     if (_fnSetIntValue) {
+        _fnSetIntValue(finger, kBTHIDFieldIsBuiltIn, 1);
         _fnSetIntValue(finger, kBTHIDFieldDigitizerIsDisplayIntegrated, 1);
+    }
+    if (_fnSetSenderID) {
+        _fnSetSenderID(finger, senderId);
     }
 
     CFTypeRef eventToSend = finger;
@@ -499,23 +556,21 @@ static const uint32_t kBTHIDUsageLeftGui = 0xE3u;
         parent = _fnCreateDigitizerEvent(
             kCFAllocatorDefault, ts, 3 /* Hand */, 0, 0, mask, 0,
             (BTHIDFloat)phys.x, (BTHIDFloat)phys.y, 0.0,
-            touch ? 1.0 : 0.0, 0.0,
+            0.0, 0.0,
             range ? true : false, touch ? true : false, 0);
         if (parent) {
-            _fnAppendEvent(parent, finger);
             if (_fnSetIntValue) {
+                _fnSetIntValue(parent, kBTHIDFieldIsBuiltIn, 1);
                 _fnSetIntValue(parent, kBTHIDFieldDigitizerIsDisplayIntegrated, 1);
             }
-            if (_fnBKSSetDigitizerInfo) {
-                _fnBKSSetDigitizerInfo(parent, 0, false, false, NULL, 0.0, 0.0);
+            if (_fnSetSenderID) {
+                _fnSetSenderID(parent, senderId);
             }
+            _fnAppendEvent(parent, finger);
             eventToSend = parent;
         }
     }
 
-    if (_fnSetSenderID) {
-        _fnSetSenderID(eventToSend, 0x8000000817319372ULL);
-    }
     _fnDispatchEvent(_hidClient, eventToSend);
     if (parent) CFRelease(parent);
     CFRelease(finger);

@@ -16,6 +16,8 @@ public sealed partial class MeshKvmPage : Page
     private double activeCanvasOriginX = 120.0;
     private double activeCanvasOriginY = 70.0;
 
+    private sealed record DisplayRectItem(int Index, string Name, int X, int Y, int Width, int Height, bool IsPrimary);
+
     private sealed class DraggableNode
     {
         public required string NodeId { get; init; }
@@ -28,6 +30,7 @@ public sealed partial class MeshKvmPage : Page
         public bool Online { get; set; }
         public bool IsLocal { get; set; }
         public bool SupportsKvm { get; set; }
+        public DisplayRectItem[] Monitors { get; set; } = [];
         public Border? Visual { get; set; }
         public TextBlock? CoordLabel { get; set; }
     }
@@ -81,6 +84,10 @@ public sealed partial class MeshKvmPage : Page
         SwapCtrlCmdDesc.Text = L(
             "Maps Windows Ctrl+C/V/X/Z/A/S shortcuts naturally to macOS Command shortcuts.",
             "Tự động ánh xạ tổ hợp Ctrl+C/V/X/Z/A/S trên Windows sang Command trên macOS.");
+        CornerCrossTitle.Text = L("Allow screen crossing at corners", "Cho phép chuyển màn khi chạm góc");
+        CornerCrossDesc.Text = L(
+            "Off: keeps a 24 px corner guard so Close X / Start clicks won't jump screens. On: touching corners crosses smoothly.",
+            "Tắt: giữ vùng bảo vệ góc 24 px khỏi bấm nhầm nút X / Start. Bật: chạm sát góc vẫn chuyển màn.");
         DwellLabelText.Text = L("Edge dwell delay:", "Độ trễ giữ cạnh:");
         FileDragToggleTitle.Text = L(
             "Cross-OS Native Seamless File Drag (2px Edge Catcher + Bulk TLS)",
@@ -202,7 +209,8 @@ public sealed partial class MeshKvmPage : Page
                 KvmEnabled: KvmToggle.IsOn,
                 FileDragEnabled: FileDragToggle.IsOn,
                 EdgeDwellMs: (int)Math.Round(DwellSlider.Value),
-                SwapCtrlCmdForMac: SwapCtrlCmdToggle.IsOn);
+                SwapCtrlCmdForMac: SwapCtrlCmdToggle.IsOn,
+                AllowCornerCrossing: AllowCornerCrossingToggle.IsOn);
             var snap = await daemon.CallAsync(DaemonOperations.MeshKvmSettingsSet, req);
             RenderStatus(snap);
         }
@@ -210,6 +218,12 @@ public sealed partial class MeshKvmPage : Page
         {
             ShowBanner(InfoBarSeverity.Warning, L("Settings update failed", "Không thể lưu thiết lập"), ex.Message);
         }
+    }
+
+    private void OnLayoutCanvasSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (nodes.Count > 0)
+            RenderLayoutCanvas();
     }
 
     private async Task RefreshAsync()
@@ -329,6 +343,7 @@ public sealed partial class MeshKvmPage : Page
             KvmToggle.IsOn = snap.Bool("kvmEnabled");
             FileDragToggle.IsOn = snap.Bool("fileDragEnabled");
             SwapCtrlCmdToggle.IsOn = snap.Bool("swapCtrlCmdForMac");
+            AllowCornerCrossingToggle.IsOn = snap.Bool("allowCornerCrossing");
             int dwellMs = (int)(snap.Num("edgeDwellMs") ?? 120);
             DwellSlider.Value = Math.Clamp(dwellMs, 0, 500);
             DwellValueText.Text = $"{dwellMs} ms";
@@ -336,6 +351,15 @@ public sealed partial class MeshKvmPage : Page
             nodes.Clear();
             foreach (var n in snap.Items("nodes"))
             {
+                var mons = n.Items("monitors").Select(m => new DisplayRectItem(
+                    Index: (int)(m.Num("index") ?? 1),
+                    Name: m.Str("name", "Display"),
+                    X: (int)(m.Num("x") ?? 0),
+                    Y: (int)(m.Num("y") ?? 0),
+                    Width: Math.Max(100, (int)(m.Num("width") ?? 1920)),
+                    Height: Math.Max(100, (int)(m.Num("height") ?? 1080)),
+                    IsPrimary: m.Bool("isPrimary"))).ToArray();
+
                 nodes.Add(new DraggableNode
                 {
                     NodeId = n.Str("nodeId", ""),
@@ -347,7 +371,8 @@ public sealed partial class MeshKvmPage : Page
                     LayoutY = (int)(n.Num("layoutY") ?? 0),
                     Online = n.Bool("online"),
                     IsLocal = n.Bool("isLocal"),
-                    SupportsKvm = n.Bool("supportsKvm")
+                    SupportsKvm = n.Bool("supportsKvm"),
+                    Monitors = mons
                 });
             }
 
@@ -375,9 +400,14 @@ public sealed partial class MeshKvmPage : Page
         }
     }
 
+    private readonly List<Border> liveSeamHighlightBars = [];
+
     private void RenderLayoutCanvas()
     {
         LayoutCanvas.Children.Clear();
+        liveSeamHighlightBars.Clear();
+        double canvasW = LayoutCanvas.ActualWidth > 100 ? LayoutCanvas.ActualWidth : 740.0;
+        double canvasH = LayoutCanvas.ActualHeight > 100 ? LayoutCanvas.ActualHeight : 280.0;
         if (nodes.Count > 0)
         {
             int minX = nodes.Min(n => n.LayoutX);
@@ -386,24 +416,84 @@ public sealed partial class MeshKvmPage : Page
             int maxY = nodes.Max(n => n.LayoutY + Math.Max(n.Height, 240));
             double spanX = Math.Max(400.0, maxX - minX);
             double spanY = Math.Max(300.0, maxY - minY);
-            activeCanvasScale = Math.Clamp(Math.Min(640.0 / spanX, 170.0 / spanY), 0.045, 0.14);
-            double canvasW = LayoutCanvas.ActualWidth > 100 ? LayoutCanvas.ActualWidth : 740.0;
-            double canvasH = LayoutCanvas.ActualHeight > 100 ? LayoutCanvas.ActualHeight : 250.0;
-            activeCanvasOriginX = Math.Max(24.0, (canvasW - spanX * activeCanvasScale) * 0.5) - minX * activeCanvasScale;
-            activeCanvasOriginY = Math.Max(24.0, (canvasH - spanY * activeCanvasScale) * 0.5) - minY * activeCanvasScale;
+            activeCanvasScale = Math.Clamp(Math.Min((canvasW - 110.0) / spanX, (canvasH - 64.0) / spanY), 0.04, 0.14);
+            activeCanvasOriginX = Math.Max(20.0, (canvasW - spanX * activeCanvasScale) * 0.5) - minX * activeCanvasScale;
+            activeCanvasOriginY = Math.Max(20.0, (canvasH - spanY * activeCanvasScale) * 0.5) - minY * activeCanvasScale;
         }
+
+        // Render local PC per-monitor cards cleanly just like Windows Display Settings!
+        var localNode = nodes.FirstOrDefault(n => n.IsLocal);
+        if (localNode is not null && localNode.Monitors.Length > 0)
+        {
+            int minMonX = localNode.Monitors.Min(m => m.X);
+            int minMonY = localNode.Monitors.Min(m => m.Y);
+            foreach (var mon in localNode.Monitors)
+            {
+                double mw = Math.Max(72, mon.Width * activeCanvasScale);
+                double mh = Math.Max(52, mon.Height * activeCanvasScale);
+                double ml = activeCanvasOriginX + (localNode.LayoutX + (mon.X - minMonX)) * activeCanvasScale;
+                double mt = activeCanvasOriginY + (localNode.LayoutY + (mon.Y - minMonY)) * activeCanvasScale;
+
+                var monStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+                monStack.Children.Add(new TextBlock
+                {
+                    Text = mon.Name,
+                    FontWeight = FontWeights.SemiBold,
+                    FontSize = 12,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                });
+                monStack.Children.Add(new TextBlock
+                {
+                    Text = $"{mon.Width}×{mon.Height}",
+                    FontSize = 10.5,
+                    Foreground = ResBrush("TextFillColorSecondaryBrush"),
+                    HorizontalAlignment = HorizontalAlignment.Center
+                });
+                if (!AllowCornerCrossingToggle.IsOn)
+                {
+                    monStack.Children.Add(new TextBlock
+                    {
+                        Text = L("Corner guard 24px", "Khóa góc 24px"),
+                        FontSize = 9.5,
+                        Foreground = ResBrush("TextFillColorSecondaryBrush"),
+                        HorizontalAlignment = HorizontalAlignment.Center
+                    });
+                }
+
+                var monBorder = new Border
+                {
+                    Width = mw,
+                    Height = mh,
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(6),
+                    BorderThickness = new Thickness(mon.IsPrimary ? 2 : 1.5),
+                    BorderBrush = ResBrush("AccentFillColorDefaultBrush"),
+                    Background = ResBrush("NskAccentSubtleBrush"),
+                    Child = monStack
+                };
+                Canvas.SetLeft(monBorder, ml);
+                Canvas.SetTop(monBorder, mt);
+                LayoutCanvas.Children.Add(monBorder);
+            }
+        }
+
+        // Draw active KVM shared seam highlights first (under peers)
+        DrawSharedSeamHighlights();
 
         foreach (var node in nodes)
         {
-            double w = Math.Clamp(node.Width * activeCanvasScale, 84, 340);
-            double h = Math.Clamp(node.Height * activeCanvasScale, 60, 148);
+            if (node.IsLocal && node.Monitors.Length > 0)
+                continue;
+
+            double w = Math.Max(84, node.Width * activeCanvasScale);
+            double h = Math.Max(56, node.Height * activeCanvasScale);
             double left = activeCanvasOriginX + node.LayoutX * activeCanvasScale;
             double top = activeCanvasOriginY + node.LayoutY * activeCanvasScale;
 
             var coordLabel = new TextBlock
             {
                 Text = $"({node.LayoutX}, {node.LayoutY}) · {node.Width}×{node.Height}",
-                FontSize = 11,
+                FontSize = 10.5,
                 Foreground = ResBrush("TextFillColorSecondaryBrush")
             };
             var stack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
@@ -411,7 +501,7 @@ public sealed partial class MeshKvmPage : Page
             {
                 Text = node.Name + (node.IsLocal ? L(" (This PC)", " (Máy này)") : ""),
                 FontWeight = FontWeights.SemiBold,
-                FontSize = 12.5,
+                FontSize = 12,
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
             string kvmStatusText = node.IsLocal
@@ -440,7 +530,7 @@ public sealed partial class MeshKvmPage : Page
                 Width = w,
                 Height = h,
                 CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10, 6, 10, 6),
+                Padding = new Thickness(8, 5, 8, 5),
                 BorderThickness = new Thickness(node.IsLocal ? 2 : 1.5),
                 BorderBrush = ResBrush(node.Online ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush"),
                 Background = ResBrush(node.IsLocal ? "NskAccentSubtleBrush" : "CardBackgroundFillColorDefaultBrush"),
@@ -462,14 +552,20 @@ public sealed partial class MeshKvmPage : Page
             {
                 if (!ReferenceEquals(draggingNode, node)) return;
                 var cur = args.GetCurrentPoint(LayoutCanvas).Position;
-                double nl = Math.Clamp(dragStartLeft + (cur.X - dragStartPointer.X), 8, 720);
-                double nt = Math.Clamp(dragStartTop + (cur.Y - dragStartPointer.Y), 8, 190);
-                Canvas.SetLeft(border, nl);
-                Canvas.SetTop(border, nt);
-                node.LayoutX = (int)(Math.Round(((nl - activeCanvasOriginX) / activeCanvasScale) / 20.0) * 20);
-                node.LayoutY = (int)(Math.Round(((nt - activeCanvasOriginY) / activeCanvasScale) / 20.0) * 20);
+                double maxLeft = Math.Max(20.0, canvasW - w - 8.0);
+                double maxTop = Math.Max(20.0, canvasH - h - 8.0);
+                double nl = Math.Clamp(dragStartLeft + (cur.X - dragStartPointer.X), 8, maxLeft);
+                double nt = Math.Clamp(dragStartTop + (cur.Y - dragStartPointer.Y), 8, maxTop);
+                int rawX = (int)(Math.Round(((nl - activeCanvasOriginX) / activeCanvasScale) / 20.0) * 20);
+                int rawY = (int)(Math.Round(((nt - activeCanvasOriginY) / activeCanvasScale) / 20.0) * 20);
+                node.LayoutX = rawX;
+                node.LayoutY = rawY;
+                SnapToAdjacentEdge(node);
+                Canvas.SetLeft(border, activeCanvasOriginX + node.LayoutX * activeCanvasScale);
+                Canvas.SetTop(border, activeCanvasOriginY + node.LayoutY * activeCanvasScale);
                 if (node.CoordLabel is not null)
                     node.CoordLabel.Text = $"({node.LayoutX}, {node.LayoutY}) · {node.Width}×{node.Height}";
+                DrawSharedSeamHighlights();
                 args.Handled = true;
             };
             border.PointerReleased += (s, args) =>
@@ -482,8 +578,8 @@ public sealed partial class MeshKvmPage : Page
                 args.Handled = true;
             };
 
-            Canvas.SetLeft(border, Math.Clamp(left, 8, 720));
-            Canvas.SetTop(border, Math.Clamp(top, 8, 190));
+            Canvas.SetLeft(border, Math.Clamp(left, 4, Math.Max(4, canvasW - w - 4)));
+            Canvas.SetTop(border, Math.Clamp(top, 4, Math.Max(4, canvasH - h - 4)));
             LayoutCanvas.Children.Add(border);
         }
 
@@ -493,52 +589,113 @@ public sealed partial class MeshKvmPage : Page
             $"{onlineCount} máy đang trực tuyến trong bố cục ({nodes.Count} tổng cộng) · {DescribeArmedEdges()}");
     }
 
+    private (int Left, int Top, int Width, int Height)[] GetLocalMonitorRects(DraggableNode anchor)
+    {
+        if (anchor.Monitors.Length == 0)
+            return [(anchor.LayoutX, anchor.LayoutY, Math.Max(anchor.Width, 1), Math.Max(anchor.Height, 1))];
+        int minMonX = anchor.Monitors.Min(m => m.X);
+        int minMonY = anchor.Monitors.Min(m => m.Y);
+        return anchor.Monitors
+            .Select(m => (anchor.LayoutX + (m.X - minMonX), anchor.LayoutY + (m.Y - minMonY), Math.Max(m.Width, 1), Math.Max(m.Height, 1)))
+            .ToArray();
+    }
+
+    private static bool RectsOverlap(int x0, int y0, int w0, int h0, (int Left, int Top, int Width, int Height)[] rects)
+    {
+        int r0 = x0 + w0, b0 = y0 + h0;
+        foreach (var r in rects)
+        {
+            if (Math.Min(r0, r.Left + r.Width) > Math.Max(x0, r.Left) &&
+                Math.Min(b0, r.Top + r.Height) > Math.Max(y0, r.Top))
+                return true;
+        }
+        return false;
+    }
+
+    private void DrawSharedSeamHighlights()
+    {
+        foreach (var bar in liveSeamHighlightBars)
+            LayoutCanvas.Children.Remove(bar);
+        liveSeamHighlightBars.Clear();
+
+        var local = nodes.FirstOrDefault(n => n.IsLocal);
+        if (local is null) return;
+        var rects = GetLocalMonitorRects(local);
+        var greenBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(230, 48, 209, 88));
+
+        foreach (var cand in nodes)
+        {
+            if (cand.IsLocal || !cand.Online || !cand.SupportsKvm) continue;
+            int cL = cand.LayoutX, cR = cand.LayoutX + cand.Width, cT = cand.LayoutY, cB = cand.LayoutY + cand.Height;
+            foreach (var r in rects)
+            {
+                int rR = r.Left + r.Width, rB = r.Top + r.Height;
+                if (Math.Abs(cL - rR) <= 120 && Math.Min(rB, cB) > Math.Max(r.Top, cT))
+                {
+                    AddSeamBar(rR, Math.Max(r.Top, cT), 4, Math.Min(rB, cB) - Math.Max(r.Top, cT), vertical: true, greenBrush);
+                }
+                else if (Math.Abs(r.Left - cR) <= 120 && Math.Min(rB, cB) > Math.Max(r.Top, cT))
+                {
+                    AddSeamBar(r.Left, Math.Max(r.Top, cT), 4, Math.Min(rB, cB) - Math.Max(r.Top, cT), vertical: true, greenBrush);
+                }
+                else if (Math.Abs(cT - rB) <= 120 && Math.Min(rR, cR) > Math.Max(r.Left, cL))
+                {
+                    AddSeamBar(Math.Max(r.Left, cL), rB, Math.Min(rR, cR) - Math.Max(r.Left, cL), 4, vertical: false, greenBrush);
+                }
+                else if (Math.Abs(r.Top - cB) <= 120 && Math.Min(rR, cR) > Math.Max(r.Left, cL))
+                {
+                    AddSeamBar(Math.Max(r.Left, cL), r.Top, Math.Min(rR, cR) - Math.Max(r.Left, cL), 4, vertical: false, greenBrush);
+                }
+            }
+        }
+    }
+
+    private void AddSeamBar(int vx, int vy, int vw, int vh, bool vertical, Brush brush)
+    {
+        var bar = new Border
+        {
+            Width = vertical ? 4 : Math.Max(6, vw * activeCanvasScale),
+            Height = vertical ? Math.Max(6, vh * activeCanvasScale) : 4,
+            CornerRadius = new CornerRadius(2),
+            Background = brush
+        };
+        Canvas.SetLeft(bar, activeCanvasOriginX + vx * activeCanvasScale - (vertical ? 2 : 0));
+        Canvas.SetTop(bar, activeCanvasOriginY + vy * activeCanvasScale - (vertical ? 0 : 2));
+        LayoutCanvas.Children.Add(bar);
+        liveSeamHighlightBars.Add(bar);
+    }
+
     private void SnapToAdjacentEdge(DraggableNode node)
     {
         if (node.IsLocal) return;
         var anchor = nodes.FirstOrDefault(n => n.IsLocal);
         if (anchor is null) return;
 
-        const int snapThresholdPx = 450;
-        int dRight = Math.Abs(node.LayoutX - (anchor.LayoutX + anchor.Width));
-        int dLeft = Math.Abs((node.LayoutX + node.Width) - anchor.LayoutX);
-        int dBottom = Math.Abs(node.LayoutY - (anchor.LayoutY + anchor.Height));
-        int dTop = Math.Abs((node.LayoutY + node.Height) - anchor.LayoutY);
+        var rects = GetLocalMonitorRects(anchor);
+        bool overlaps = RectsOverlap(node.LayoutX, node.LayoutY, node.Width, node.Height, rects);
 
-        int best = Math.Min(Math.Min(dRight, dLeft), Math.Min(dBottom, dTop));
-        if (best > snapThresholdPx) return;
+        var candidates = new List<(int X, int Y, double Dist)>();
+        foreach (var r in rects)
+        {
+            int rR = r.Left + r.Width, rB = r.Top + r.Height;
+            int clampedY = Math.Clamp(node.LayoutY, r.Top - node.Height + 24, rB - 24);
+            int clampedX = Math.Clamp(node.LayoutX, r.Left - node.Width + 24, rR - 24);
 
-        if (best == dRight)
-        {
-            node.LayoutX = anchor.LayoutX + anchor.Width;
-            if (node.LayoutY + node.Height <= anchor.LayoutY + 40)
-                node.LayoutY = anchor.LayoutY;
-            else if (node.LayoutY >= anchor.LayoutY + anchor.Height - 40)
-                node.LayoutY = anchor.LayoutY + anchor.Height - node.Height;
+            candidates.Add((rR, clampedY, Math.Abs(node.LayoutX - rR) + Math.Abs(node.LayoutY - clampedY) * 0.2));
+            candidates.Add((r.Left - node.Width, clampedY, Math.Abs((node.LayoutX + node.Width) - r.Left) + Math.Abs(node.LayoutY - clampedY) * 0.2));
+            candidates.Add((clampedX, rB, Math.Abs(node.LayoutY - rB) + Math.Abs(node.LayoutX - clampedX) * 0.2));
+            candidates.Add((clampedX, r.Top - node.Height, Math.Abs((node.LayoutY + node.Height) - r.Top) + Math.Abs(node.LayoutX - clampedX) * 0.2));
         }
-        else if (best == dLeft)
+
+        var valid = candidates
+            .Where(c => !RectsOverlap(c.X, c.Y, node.Width, node.Height, rects))
+            .OrderBy(c => c.Dist)
+            .ToArray();
+
+        if (valid.Length > 0 && (overlaps || valid[0].Dist <= 420))
         {
-            node.LayoutX = anchor.LayoutX - node.Width;
-            if (node.LayoutY + node.Height <= anchor.LayoutY + 40)
-                node.LayoutY = anchor.LayoutY;
-            else if (node.LayoutY >= anchor.LayoutY + anchor.Height - 40)
-                node.LayoutY = anchor.LayoutY + anchor.Height - node.Height;
-        }
-        else if (best == dBottom)
-        {
-            node.LayoutY = anchor.LayoutY + anchor.Height;
-            if (node.LayoutX + node.Width <= anchor.LayoutX + 40)
-                node.LayoutX = anchor.LayoutX;
-            else if (node.LayoutX >= anchor.LayoutX + anchor.Width - 40)
-                node.LayoutX = anchor.LayoutX + anchor.Width - node.Width;
-        }
-        else
-        {
-            node.LayoutY = anchor.LayoutY - node.Height;
-            if (node.LayoutX + node.Width <= anchor.LayoutX + 40)
-                node.LayoutX = anchor.LayoutX;
-            else if (node.LayoutX >= anchor.LayoutX + anchor.Width - 40)
-                node.LayoutX = anchor.LayoutX + anchor.Width - node.Width;
+            node.LayoutX = valid[0].X;
+            node.LayoutY = valid[0].Y;
         }
     }
 
@@ -546,20 +703,24 @@ public sealed partial class MeshKvmPage : Page
     {
         var local = nodes.FirstOrDefault(n => n.IsLocal);
         if (local is null) return "";
+        var rects = GetLocalMonitorRects(local);
 
         var armed = new List<string>();
         foreach (var cand in nodes)
         {
             if (cand.IsLocal || !cand.Online || !cand.SupportsKvm) continue;
-            bool ovY = Math.Min(local.LayoutY + local.Height, cand.LayoutY + cand.Height) > Math.Max(local.LayoutY, cand.LayoutY);
-            bool ovX = Math.Min(local.LayoutX + local.Width, cand.LayoutX + cand.Width) > Math.Max(local.LayoutX, cand.LayoutX);
-            if (ovY && Math.Abs(cand.LayoutX - (local.LayoutX + local.Width)) <= 120) armed.Add($"Right→{cand.Name}");
-            if (ovY && Math.Abs(local.LayoutX - (cand.LayoutX + cand.Width)) <= 120) armed.Add($"Left→{cand.Name}");
-            if (ovX && Math.Abs(cand.LayoutY - (local.LayoutY + local.Height)) <= 120) armed.Add($"Bottom→{cand.Name}");
-            if (ovX && Math.Abs(local.LayoutY - (cand.LayoutY + cand.Height)) <= 120) armed.Add($"Top→{cand.Name}");
+            foreach (var r in rects)
+            {
+                bool ovY = Math.Min(r.Top + r.Height, cand.LayoutY + cand.Height) > Math.Max(r.Top, cand.LayoutY);
+                bool ovX = Math.Min(r.Left + r.Width, cand.LayoutX + cand.Width) > Math.Max(r.Left, cand.LayoutX);
+                if (ovY && Math.Abs(cand.LayoutX - (r.Left + r.Width)) <= 120) armed.Add($"Right→{cand.Name}");
+                if (ovY && Math.Abs(r.Left - (cand.LayoutX + cand.Width)) <= 120) armed.Add($"Left→{cand.Name}");
+                if (ovX && Math.Abs(cand.LayoutY - (r.Top + r.Height)) <= 120) armed.Add($"Bottom→{cand.Name}");
+                if (ovX && Math.Abs(r.Top - (cand.LayoutY + cand.Height)) <= 120) armed.Add($"Top→{cand.Name}");
+            }
         }
         return armed.Count > 0
-            ? L("Armed edges: ", "Mép KVM sẵn sàng: ") + string.Join(", ", armed)
+            ? L("Armed edges: ", "Mép KVM sẵn sàng: ") + string.Join(", ", armed.Distinct())
             : L("No armed KVM edge (drag node close & ensure iPhone KVM is ✓)", "Chưa có mép KVM (kéo sát mép & kiểm tra iPhone ✓ KVM)");
     }
 

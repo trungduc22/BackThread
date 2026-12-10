@@ -58,7 +58,8 @@ internal sealed record MeshKvmSettingsDto(
     bool? FileDragEnabled = null,
     int? EdgeDwellMs = null,
     int? CornerDeadZonePx = null,
-    bool? SwapCtrlCmdForMac = null);
+    bool? SwapCtrlCmdForMac = null,
+    bool? AllowCornerCrossing = null);
 internal sealed record MeshTransferCancelRequestDto(string TransferId);
 internal sealed record MeshClipboardSetDto(bool? Enabled = null, bool? SyncImages = null);
 internal sealed record MeshClipboardPushDto(string? Text = null, string? HistoryItemId = null);

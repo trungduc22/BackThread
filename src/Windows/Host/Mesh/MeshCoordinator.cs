@@ -141,7 +141,8 @@ public sealed class MeshCoordinator : IAsyncDisposable
             IsLocal: true,
             SupportsKvm: config.KvmEnabled,
             SupportsFileDrag: config.FileDragEnabled,
-            BulkPort: 0), preserveSavedPosition: true);
+            BulkPort: 0,
+            Monitors: metrics.Monitors), preserveSavedPosition: true);
     }
 
     public void Start(X509Certificate2? serverCertificate, int controlPort, int? avoidBulkPort, IPAddress? bindAddress = null)
@@ -227,7 +228,8 @@ public sealed class MeshCoordinator : IAsyncDisposable
                 Nodes: Layout.Snapshot(),
                 DiscoveredMasters: mdnsBrowser?.Snapshot() ?? [],
                 SavedMasters: masters,
-                Transfers: transfers.Values.TakeLast(16).ToArray());
+                Transfers: transfers.Values.TakeLast(16).ToArray(),
+                AllowCornerCrossing: config.AllowCornerCrossing);
         }
     }
 
@@ -270,6 +272,11 @@ public sealed class MeshCoordinator : IAsyncDisposable
             if (req.KvmEnabled is bool kvm) config.KvmEnabled = kvm;
             if (req.FileDragEnabled is bool fd) config.FileDragEnabled = fd;
             if (req.EdgeDwellMs is int dwell) config.EdgeDwellMs = Math.Clamp(dwell, 0, 1000);
+            if (req.AllowCornerCrossing is bool allow)
+            {
+                config.AllowCornerCrossing = allow;
+                config.CornerDeadZonePx = allow ? 0 : 24;
+            }
             if (req.CornerDeadZonePx is int dz) config.CornerDeadZonePx = Math.Clamp(dz, 0, 200);
             if (req.SwapCtrlCmdForMac is bool swap) config.SwapCtrlCmdForMac = swap;
             SaveConfig();
@@ -279,7 +286,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
         RefreshLocalLayoutNode();
         if (enableOsHooks && OperatingSystem.IsWindows())
         {
-            kvmBackend?.UpdateSettings(config.EdgeDwellMs, config.CornerDeadZonePx);
+            kvmBackend?.UpdateSettings(config.EdgeDwellMs, config.CornerDeadZonePx, config.AllowCornerCrossing);
             if (!config.KvmEnabled) ReleaseKvmControl();
             SyncEdgeDragWindows();
         }
@@ -760,7 +767,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
         if (!OperatingSystem.IsWindows()) return;
 
         kvmBackend = new WindowsKvmBackend(Layout, localNodeId);
-        kvmBackend.UpdateSettings(config.EdgeDwellMs, config.CornerDeadZonePx);
+        kvmBackend.UpdateSettings(config.EdgeDwellMs, config.CornerDeadZonePx, config.AllowCornerCrossing);
         kvmBackend.Log += msg => Log?.Invoke(msg);
         kvmBackend.EdgeCrossed += OnLocalEdgeCrossed;
         kvmBackend.CapturedInput += OnLocalCapturedInput;
@@ -1661,9 +1668,12 @@ public sealed class MeshCoordinator : IAsyncDisposable
             SupportsKvm: config.KvmEnabled,
             SupportsFileDrag: config.FileDragEnabled,
             BulkPort: BulkPort,
-            Fingerprint: localFingerprint), preserveSavedPosition: true);
+            Fingerprint: localFingerprint,
+            Monitors: metrics.Monitors), preserveSavedPosition: true);
 
-        bool dimsChanged = prev is not null && (prevW != metrics.Width || prevH != metrics.Height);
+        bool dimsChanged = prev is not null &&
+            (prevW != metrics.Width || prevH != metrics.Height ||
+             !((prev.Monitors ?? []).AsSpan().SequenceEqual(metrics.Monitors ?? [])));
         bool moved = Layout.ResolveOverlapsWithNode(localNodeId, prevW, prevH);
         if (dimsChanged || moved)
         {

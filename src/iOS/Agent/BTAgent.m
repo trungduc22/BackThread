@@ -1141,7 +1141,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
 
     NSMutableDictionary *body = [@{
         @"agent": @"BackThread.Agent",
-        @"version": @"0.9.1",
+        @"version": @"0.10.0",
         @"simulated": @NO,
         @"deviceId": _deviceId ?: @"iphone",
         @"deviceName": self.deviceName ?: @"iPhone",

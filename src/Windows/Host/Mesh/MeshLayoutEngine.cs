@@ -142,7 +142,22 @@ public sealed class MeshLayoutEngine
             var active = new List<ScreenEdge>(4);
             foreach (ScreenEdge edge in new[] { ScreenEdge.Left, ScreenEdge.Right, ScreenEdge.Top, ScreenEdge.Bottom })
             {
-                if (FindNeighborLocked(src, edge, requireFileDrag: requireFileDrag).Count > 0)
+                bool found = FindNeighborLocked(src, edge, requireFileDrag).Count > 0;
+                if (!found && src.Monitors is { Length: > 0 } mons)
+                {
+                    int minX = mons.Min(m => m.X);
+                    int minY = mons.Min(m => m.Y);
+                    foreach (var m in mons)
+                    {
+                        if (FindNeighborForRectLocked(src, src.LayoutX + (m.X - minX), src.LayoutY + (m.Y - minY),
+                                Math.Max(m.Width, 1), Math.Max(m.Height, 1), edge, requireFileDrag).Count > 0)
+                        {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                if (found)
                     active.Add(edge);
             }
             return active.ToArray();
@@ -168,28 +183,36 @@ public sealed class MeshLayoutEngine
 
             int srcW = Math.Max(src.Width, 1);
             int srcH = Math.Max(src.Height, 1);
-            int deadZone = Math.Clamp(cornerDeadZonePx, 0, Math.Min(srcW, srcH) / 4);
+
+            // When per-monitor geometry exists, resolve using the exact monitor rect under the cursor.
+            var (rectLeft, rectTop, rectW, rectH, relX, relY) = ResolveActiveSourceRect(src, localX, localY);
+            int deadZone = Math.Clamp(cornerDeadZonePx, 0, Math.Min(rectW, rectH) / 4);
 
             // Corner dead-zone prevents accidental crossings at Start button, Close X, or macOS Hot Corners.
-            if (edge is ScreenEdge.Left or ScreenEdge.Right)
+            if (deadZone > 0)
             {
-                if (localY < deadZone || localY > srcH - deadZone)
-                    return null;
-            }
-            else
-            {
-                if (localX < deadZone || localX > srcW - deadZone)
-                    return null;
+                if (edge is ScreenEdge.Left or ScreenEdge.Right)
+                {
+                    if (relY < deadZone || relY > rectH - deadZone)
+                        return null;
+                }
+                else
+                {
+                    if (relX < deadZone || relX > rectW - deadZone)
+                        return null;
+                }
             }
 
-            var candidates = FindNeighborLocked(src, edge, requireFileDrag);
+            var candidates = FindNeighborForRectLocked(src, rectLeft, rectTop, rectW, rectH, edge, requireFileDrag);
+            if (candidates.Count == 0 && (rectW != srcW || rectH != srcH))
+                candidates = FindNeighborForRectLocked(src, src.LayoutX, src.LayoutY, srcW, srcH, edge, requireFileDrag);
             if (candidates.Count == 0)
                 return null;
 
             // Choose candidate whose perpendicular range covers the cursor's virtual coordinate (or closest overlap).
             double virtualCoord = edge is ScreenEdge.Left or ScreenEdge.Right
-                ? src.LayoutY + Math.Clamp(localY, 0, srcH)
-                : src.LayoutX + Math.Clamp(localX, 0, srcW);
+                ? rectTop + Math.Clamp(relY, 0, rectH)
+                : rectLeft + Math.Clamp(relX, 0, rectW);
 
             MeshNodeLayout? chosen = null;
             double bestDistance = double.MaxValue;
@@ -215,8 +238,8 @@ public sealed class MeshLayoutEngine
             double norm;
             if (edge is ScreenEdge.Left or ScreenEdge.Right)
             {
-                double overlapTop = Math.Max(src.LayoutY, chosen.LayoutY);
-                double overlapBottom = Math.Min(src.LayoutY + srcH, chosen.LayoutY + dstH);
+                double overlapTop = Math.Max(rectTop, chosen.LayoutY);
+                double overlapBottom = Math.Min(rectTop + rectH, chosen.LayoutY + dstH);
                 if (overlapBottom > overlapTop + 4)
                 {
                     double clampedVirtualY = Math.Clamp(virtualCoord, overlapTop, overlapBottom);
@@ -225,13 +248,13 @@ public sealed class MeshLayoutEngine
                 }
                 else
                 {
-                    norm = Math.Clamp((double)localY / srcH, 0.0, 1.0);
+                    norm = Math.Clamp((double)relY / rectH, 0.0, 1.0);
                 }
             }
             else
             {
-                double overlapLeft = Math.Max(src.LayoutX, chosen.LayoutX);
-                double overlapRight = Math.Min(src.LayoutX + srcW, chosen.LayoutX + dstW);
+                double overlapLeft = Math.Max(rectLeft, chosen.LayoutX);
+                double overlapRight = Math.Min(rectLeft + rectW, chosen.LayoutX + dstW);
                 if (overlapRight > overlapLeft + 4)
                 {
                     double clampedVirtualX = Math.Clamp(virtualCoord, overlapLeft, overlapRight);
@@ -240,7 +263,7 @@ public sealed class MeshLayoutEngine
                 }
                 else
                 {
-                    norm = Math.Clamp((double)localX / srcW, 0.0, 1.0);
+                    norm = Math.Clamp((double)relX / rectW, 0.0, 1.0);
                 }
             }
 
@@ -250,6 +273,92 @@ public sealed class MeshLayoutEngine
 
             return new EdgeCrossingDecision(src.NodeId, chosen.NodeId, edge, entryEdge, normInt, tx, ty);
         }
+    }
+
+    private static (int Left, int Top, int Width, int Height, int RelX, int RelY) ResolveActiveSourceRect(
+        MeshNodeLayout src, int localX, int localY)
+    {
+        if (src.Monitors is { Length: > 0 } mons)
+        {
+            int minX = mons.Min(m => m.X);
+            int minY = mons.Min(m => m.Y);
+            int absX = minX + localX;
+            int absY = minY + localY;
+            MonitorDisplayRect? hit = mons.FirstOrDefault(m =>
+                absX >= m.X && absX < m.X + Math.Max(m.Width, 1) &&
+                absY >= m.Y && absY < m.Y + Math.Max(m.Height, 1));
+            if (hit is null)
+            {
+                hit = mons.OrderBy(m =>
+                {
+                    int dx = absX < m.X ? m.X - absX : absX >= m.X + m.Width ? absX - (m.X + m.Width - 1) : 0;
+                    int dy = absY < m.Y ? m.Y - absY : absY >= m.Y + m.Height ? absY - (m.Y + m.Height - 1) : 0;
+                    return dx * dx + dy * dy;
+                }).First();
+            }
+            int mw = Math.Max(hit.Width, 1);
+            int mh = Math.Max(hit.Height, 1);
+            return (src.LayoutX + (hit.X - minX), src.LayoutY + (hit.Y - minY), mw, mh, absX - hit.X, absY - hit.Y);
+        }
+
+        return (src.LayoutX, src.LayoutY, Math.Max(src.Width, 1), Math.Max(src.Height, 1), localX, localY);
+    }
+
+    /// <summary>
+    /// Detects whether virtual screen coordinate (<paramref name="x"/>, <paramref name="y"/>) lies on
+    /// an outer perimeter edge of <paramref name="metrics"/> across all physical monitors, ignoring internal monitor seams.
+    /// </summary>
+    public static ScreenEdge? DetectOuterEdgeForMonitors(int x, int y, ScreenMetricsSnapshot metrics, int thresholdPx = 1)
+    {
+        var mons = metrics.Monitors;
+        if (mons is not { Length: > 0 })
+            return DetectVirtualOuterEdge(x, y, metrics, thresholdPx);
+
+        int thresh = Math.Max(0, thresholdPx);
+        MonitorDisplayRect? current = mons.FirstOrDefault(m =>
+            x >= m.X && x < m.X + Math.Max(m.Width, 1) &&
+            y >= m.Y && y < m.Y + Math.Max(m.Height, 1));
+        if (current is null)
+            return DetectVirtualOuterEdge(x, y, metrics, thresholdPx);
+
+        int mLeft = current.X;
+        int mTop = current.Y;
+        int mRight = current.X + Math.Max(current.Width, 1) - 1;
+        int mBottom = current.Y + Math.Max(current.Height, 1) - 1;
+
+        if (x <= mLeft + thresh && !HasAdjacentMonitorOnSide(mons, current, ScreenEdge.Left, y))
+            return ScreenEdge.Left;
+        if (x >= mRight - thresh && !HasAdjacentMonitorOnSide(mons, current, ScreenEdge.Right, y))
+            return ScreenEdge.Right;
+        if (y <= mTop + thresh && !HasAdjacentMonitorOnSide(mons, current, ScreenEdge.Top, x))
+            return ScreenEdge.Top;
+        if (y >= mBottom - thresh && !HasAdjacentMonitorOnSide(mons, current, ScreenEdge.Bottom, x))
+            return ScreenEdge.Bottom;
+
+        return null;
+    }
+
+    private static bool HasAdjacentMonitorOnSide(MonitorDisplayRect[] mons, MonitorDisplayRect cur, ScreenEdge side, int perpCoord)
+    {
+        int curRight = cur.X + Math.Max(cur.Width, 1);
+        int curBottom = cur.Y + Math.Max(cur.Height, 1);
+        foreach (var o in mons)
+        {
+            if (ReferenceEquals(o, cur) || (o.Index == cur.Index && o.X == cur.X && o.Y == cur.Y))
+                continue;
+            int oRight = o.X + Math.Max(o.Width, 1);
+            int oBottom = o.Y + Math.Max(o.Height, 1);
+            bool touches = side switch
+            {
+                ScreenEdge.Left => Math.Abs(oRight - cur.X) <= 4 && perpCoord >= o.Y && perpCoord < oBottom,
+                ScreenEdge.Right => Math.Abs(o.X - curRight) <= 4 && perpCoord >= o.Y && perpCoord < oBottom,
+                ScreenEdge.Top => Math.Abs(oBottom - cur.Y) <= 4 && perpCoord >= o.X && perpCoord < oRight,
+                ScreenEdge.Bottom => Math.Abs(o.Y - curBottom) <= 4 && perpCoord >= o.X && perpCoord < oRight,
+                _ => false
+            };
+            if (touches) return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -372,12 +481,20 @@ public sealed class MeshLayoutEngine
     }
 
     private List<MeshNodeLayout> FindNeighborLocked(MeshNodeLayout src, ScreenEdge edge, bool requireFileDrag)
+        => FindNeighborForRectLocked(src, src.LayoutX, src.LayoutY, Math.Max(src.Width, 1), Math.Max(src.Height, 1), edge, requireFileDrag);
+
+    private List<MeshNodeLayout> FindNeighborForRectLocked(
+        MeshNodeLayout src,
+        int srcLeft,
+        int srcTop,
+        int srcWidth,
+        int srcHeight,
+        ScreenEdge edge,
+        bool requireFileDrag)
     {
         var result = new List<MeshNodeLayout>();
-        int srcLeft = src.LayoutX;
-        int srcRight = src.LayoutX + Math.Max(src.Width, 1);
-        int srcTop = src.LayoutY;
-        int srcBottom = src.LayoutY + Math.Max(src.Height, 1);
+        int srcRight = srcLeft + Math.Max(srcWidth, 1);
+        int srcBottom = srcTop + Math.Max(srcHeight, 1);
 
         foreach (var cand in nodes.Values)
         {

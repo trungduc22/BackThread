@@ -1164,6 +1164,11 @@ public sealed partial class HostRuntime : IDisposable
         await Task.Delay(350, ct);
         while (true)
         {
+            if (!AudioSync.IsEnabled && !Surround.IsEnabled)
+            {
+                await Task.Delay(3000, ct);
+                continue;
+            }
             RegisterPeerInAudioSync(peer);
             try
             {
@@ -2741,7 +2746,15 @@ public sealed partial class HostRuntime : IDisposable
         {
             Surround.SetEnabled(en);
             if (en && !AudioSync.IsEnabled)
+            {
                 _ = AudioSync.SetEnabled(true);
+                SaveAudioSyncConfig(audioSyncConfigPath, AudioSync.Config);
+            }
+            else if (!en && AudioSync.IsEnabled)
+            {
+                _ = AudioSync.SetEnabled(false);
+                SaveAudioSyncConfig(audioSyncConfigPath, AudioSync.Config);
+            }
         }
         if (req.AudioSourceNodeId is not null)
             Surround.SetAudioSource(req.AudioSourceNodeId);

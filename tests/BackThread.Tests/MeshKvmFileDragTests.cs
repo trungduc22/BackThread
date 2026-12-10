@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using BackThread.Audio;
 using BackThread.Host;
 using BackThread.Host.Mesh;
 using BackThread.Transport;
@@ -686,5 +687,158 @@ internal static class MeshKvmFileDragTests
             Check.Equal(28, lx);
             return Task.CompletedTask;
         });
+
+        await test("audio.connection-priority-audio-over-input-and-media-portal", async () =>
+        {
+            await using var gateStream = new PriorityGateWriteStream();
+            await using var conn = new Connection(gateStream);
+
+            // Queue initial priming frame so WriteLoopAsync enters and blocks in WriteAsync
+            await conn.SendFrameAsync(LogicalChannel.Control, [0x01], 1, ct);
+            Check.True(gateStream.WaitForFirstWrite(TimeSpan.FromSeconds(3)));
+
+            // Enqueue Media, Input, Audio while writer is blocked on the priming frame
+            await conn.SendFrameAsync(LogicalChannel.Media, [0xAA], 10, ct);
+            await conn.SendFrameAsync(LogicalChannel.Media, [0xAB], 11, ct);
+            await conn.SendFrameAsync(LogicalChannel.Input, [0xBA], 20, ct);
+            await conn.SendFrameAsync(LogicalChannel.Input, [0xBB], 21, ct);
+            await conn.SendFrameAsync(LogicalChannel.Audio, [0xCA], 30, ct);
+            await conn.SendFrameAsync(LogicalChannel.Audio, [0xCB], 31, ct);
+            await conn.SendFrameAsync(LogicalChannel.Audio, [0xCC], 32, ct);
+
+            gateStream.ReleaseGate();
+
+            var decoded = new List<Frame>();
+            var deadline = Stopwatch.StartNew();
+            while (deadline.Elapsed < TimeSpan.FromSeconds(4))
+            {
+                decoded.Clear();
+                using var ms = new MemoryStream(gateStream.Snapshot());
+                try
+                {
+                    while (ms.Position < ms.Length)
+                        decoded.Add(await Wire.ReadAsync(ms, ct));
+                }
+                catch
+                {
+                    // Partial frame write in progress; retry
+                }
+                if (decoded.Count >= 8) break;
+                await Task.Delay(15, ct);
+            }
+
+            Check.Equal(8, decoded.Count);
+            Check.Equal(0L, conn.DroppedAudio);
+            Check.Equal(LogicalChannel.Control, decoded[0].Channel);
+            Check.Equal(LogicalChannel.Audio, decoded[1].Channel);
+            Check.Equal(LogicalChannel.Audio, decoded[2].Channel);
+            Check.Equal(LogicalChannel.Audio, decoded[3].Channel);
+            Check.Equal(LogicalChannel.Input, decoded[4].Channel);
+            Check.Equal(LogicalChannel.Input, decoded[5].Channel);
+            Check.Equal(LogicalChannel.Media, decoded[6].Channel);
+            Check.Equal(LogicalChannel.Media, decoded[7].Channel);
+        });
+
+        await test("audio.surround-off-clean-classic-fallback", async () =>
+        {
+            string dir = Path.Combine(root, "classic-fallback");
+            Directory.CreateDirectory(dir);
+            string keyPath = Path.Combine(dir, "session.key");
+            await File.WriteAllTextAsync(keyPath, Convert.ToHexString(key), ct);
+
+            using var rt = new HostRuntime(new HostConfig
+            {
+                KeyFile = keyPath,
+                Transport = "localhost",
+                EnableHttpApi = false,
+                StreamAudio = false,
+                Lan = new() { Enabled = false, AdvertiseMdns = false }
+            }, dataDirectory: dir);
+
+            Check.True(!rt.Surround.IsEnabled);
+            await rt.SetSurroundAsync(new SurroundSetRequest(Enabled: true), ct);
+            Check.True(rt.Surround.IsEnabled);
+            Check.True(rt.AudioSync.IsEnabled);
+
+            await rt.SetSurroundAsync(new SurroundSetRequest(Enabled: false), ct);
+            Check.True(!rt.Surround.IsEnabled);
+            Check.True(!rt.AudioSync.IsEnabled);
+        });
+
+        await test("kvm.per-monitor-outer-edges-and-corner-toggle", () =>
+        {
+            var monitors = new[]
+            {
+                new MonitorDisplayRect(1, "Màn 1", 0, 0, 1366, 768, true),
+                new MonitorDisplayRect(2, "Màn 2", 1366, 0, 1280, 720, false)
+            };
+            var metrics = new ScreenMetricsSnapshot(2646, 768, 1.0, 0, 0, monitors);
+
+            // Internal shared seam x=1365 at y=380 must NOT trigger an outer crossing
+            Check.True(MeshLayoutEngine.DetectOuterEdgeForMonitors(1365, 380, metrics) is null);
+            // Outer L-notch edges MUST resolve cleanly per monitor
+            Check.Equal(ScreenEdge.Bottom, MeshLayoutEngine.DetectOuterEdgeForMonitors(2000, 719, metrics));
+            Check.Equal(ScreenEdge.Right, MeshLayoutEngine.DetectOuterEdgeForMonitors(2645, 380, metrics));
+            Check.Equal(ScreenEdge.Right, MeshLayoutEngine.DetectOuterEdgeForMonitors(1365, 750, metrics));
+
+            var layout = new MeshLayoutEngine();
+            layout.UpsertNode("win", "Windows PC", "windows", 2646, 768, 0, 0, true);
+            layout.UpsertNode("ios", "iPhone 6", "ios", 750, 1334, 2646, 0, true);
+
+            // Corner guard (24px) blocks y=5 when AllowCornerCrossing=false, allows when cornerDeadZonePx=0
+            Check.True(layout.ResolveEdgeCrossing("win", ScreenEdge.Right, 2645, 5, cornerDeadZonePx: 24) is null);
+            var allowedCorner = layout.ResolveEdgeCrossing("win", ScreenEdge.Right, 2645, 5, cornerDeadZonePx: 0);
+            Check.True(allowedCorner is not null && allowedCorner.TargetNodeId == "ios");
+            return Task.CompletedTask;
+        });
+    }
+
+    private sealed class PriorityGateWriteStream : Stream
+    {
+        private readonly MemoryStream _buffer = new();
+        private readonly ManualResetEventSlim _firstWriteEntered = new(false);
+        private readonly ManualResetEventSlim _gateReleased = new(false);
+        private int _writeCount;
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => _buffer.Length;
+        public override long Position { get => _buffer.Position; set => throw new NotSupportedException(); }
+
+        public bool WaitForFirstWrite(TimeSpan timeout) => _firstWriteEntered.Wait(timeout);
+        public void ReleaseGate() => _gateReleased.Set();
+        public byte[] Snapshot() { lock (_buffer) return _buffer.ToArray(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => 0;
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (Interlocked.Increment(ref _writeCount) == 1)
+            {
+                _firstWriteEntered.Set();
+                _gateReleased.Wait(TimeSpan.FromSeconds(5));
+            }
+            lock (_buffer) _buffer.Write(buffer, offset, count);
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            Write(buffer, offset, count);
+            return Task.CompletedTask;
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _writeCount) == 1)
+            {
+                _firstWriteEntered.Set();
+                _gateReleased.Wait(TimeSpan.FromSeconds(5));
+            }
+            lock (_buffer) _buffer.Write(buffer.Span);
+            return ValueTask.CompletedTask;
+        }
     }
 }

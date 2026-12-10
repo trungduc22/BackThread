@@ -307,6 +307,13 @@ int main(void) {
     bt_mixer_render(&mixer, output, 480);
     assert(output[0] == 8192 && output[1] == 8192);
 
+    /* Minor target change while active must NOT flush buffered PCM */
+    assert(bt_mixer_push(&mixer, 0, frame, sizeof(frame)) == 480);
+    size_t buffered_before = bt_mixer_buffered(&mixer.peers[0]);
+    assert(buffered_before == 480);
+    bt_mixer_configure(&mixer.peers[0], 480, 960, 4800);
+    assert(bt_mixer_buffered(&mixer.peers[0]) == buffered_before);
+
     puts("PASS native protocol, input wire, spatial DSP, and PCM ring");
     return 0;
 }

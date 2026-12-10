@@ -131,9 +131,7 @@ static void BTOutput(void *ctx, AudioQueueRef queue, AudioQueueBufferRef buffer)
 }
 
 - (void)receive:(NSData *)data peer:(unsigned)slot {
-    [_lifecycle lock];
     if (self.running) bt_mixer_push(&_render.mixer, slot, data.bytes, data.length);
-    [_lifecycle unlock];
 }
 
 - (void)setGain:(float)gain muted:(BOOL)muted peer:(unsigned)slot {
@@ -191,6 +189,13 @@ static void BTOutput(void *ctx, AudioQueueRef queue, AudioQueueBufferRef buffer)
     if (slot >= BT_MAX_PEERS) return;
     [_lifecycle lock];
     unsigned frames = enabled ? (unsigned)MAX(0, MIN(delay, 800)) * 48u : 0u;
+    if (enabled && _delay[slot] > 0 && frames > 0) {
+        unsigned diff = frames > _delay[slot] ? (frames - _delay[slot]) : (_delay[slot] - frames);
+        if (diff <= 192u) { /* <= 4ms jitter wobble: ignore to prevent audible glitches */
+            [_lifecycle unlock];
+            return;
+        }
+    }
     if (frames != _delay[slot]) {
         _delay[slot] = frames;
         BTMixPeer *peer = &_render.mixer.peers[slot];

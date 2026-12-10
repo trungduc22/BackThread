@@ -581,13 +581,18 @@ public sealed partial class AudioPage : Page
             double targetMs = snap.Num("targetGroupLatencyMs") ?? 0;
 
             SurroundEnabledToggle.IsOn = enabled;
+            SurroundSweepButton.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+            SurroundPresetsBar.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+            SurroundStageBorder.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+            SurroundSpeakersPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
             if (sweepActive) surroundSweepTimer.Start();
             else surroundSweepTimer.Stop();
 
             SurroundStatusText.Text = enabled
                 ? L($"Surround Active · Preset: {preset.ToUpperInvariant()} · Group latency: {targetMs:0.0} ms",
                     $"Đang bật âm thanh vòm · Cấu hình: {preset.ToUpperInvariant()} · Độ trễ nhóm: {targetMs:0.0} ms")
-                : L("Surround sound is off (standard audio mode active)", "Chế độ âm thanh vòm đang tắt (đang chạy phát chuẩn)");
+                : L("Classic direct audio mode active (low-latency, Surround & AudioSync off)",
+                    "Đang chạy chế độ âm thanh Classic (ổn định, tắt Surround & AudioSync)");
 
             SurroundSourceCombo.Items.Clear();
             foreach (var src in snap.Items("availableSources"))

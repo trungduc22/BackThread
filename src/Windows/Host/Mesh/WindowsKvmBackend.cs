@@ -102,7 +102,11 @@ public sealed partial class WindowsKvmBackend : IDisposable
     private int parkY = 500;
     private int edgeDwellMs = 40;
     private int cornerDeadZonePx = 24;
+    private bool allowCornerCrossing;
     private InputModifiers localModifiers;
+
+    private static readonly Lock monitorEnumGate = new();
+    private static readonly List<MonitorDisplayRect> enumeratedMonitors = [];
 
     // Track remote controller info when this Windows PC is the target.
     private string? remoteControllerNodeId;
@@ -145,20 +149,72 @@ public sealed partial class WindowsKvmBackend : IDisposable
         if (!OperatingSystem.IsWindows())
             return new ScreenMetricsSnapshot(1920, 1080, 1.0, 0, 0);
 
+        var monitors = EnumeratePhysicalMonitors();
         int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
         int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
         if (vw > 0 && vh > 0)
         {
             int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
             int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            return new ScreenMetricsSnapshot(vw, vh, 1.0, vx, vy);
+            return new ScreenMetricsSnapshot(vw, vh, 1.0, vx, vy, monitors);
         }
 
         int w = GetSystemMetrics(SM_CXSCREEN);
         int h = GetSystemMetrics(SM_CYSCREEN);
         if (w <= 0) w = 1920;
         if (h <= 0) h = 1080;
-        return new ScreenMetricsSnapshot(w, h, 1.0, 0, 0);
+        return new ScreenMetricsSnapshot(w, h, 1.0, 0, 0, monitors);
+    }
+
+    private static unsafe MonitorDisplayRect[] EnumeratePhysicalMonitors()
+    {
+        lock (monitorEnumGate)
+        {
+            enumeratedMonitors.Clear();
+            delegate* unmanaged[Stdcall]<nint, nint, RECT*, nint, int> cb = &MonitorEnumCallback;
+            _ = EnumDisplayMonitors(nint.Zero, nint.Zero, (nint)cb, nint.Zero);
+            if (enumeratedMonitors.Count == 0)
+                return [];
+
+            var ordered = enumeratedMonitors
+                .OrderByDescending(m => m.IsPrimary)
+                .ThenBy(m => m.X)
+                .ThenBy(m => m.Y)
+                .ToArray();
+            for (int i = 0; i < ordered.Length; i++)
+            {
+                var m = ordered[i];
+                ordered[i] = m with
+                {
+                    Index = i + 1,
+                    Name = m.IsPrimary ? $"Màn {i + 1} (Chính)" : $"Màn {i + 1}"
+                };
+            }
+            return ordered;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static unsafe int MonitorEnumCallback(nint hMonitor, nint hdcMonitor, RECT* lprcMonitor, nint dwData)
+    {
+        var info = new MONITORINFO { CbSize = (uint)sizeof(MONITORINFO) };
+        if (GetMonitorInfoW(hMonitor, ref info))
+        {
+            int w = Math.Max(1, info.RcMonitor.Right - info.RcMonitor.Left);
+            int h = Math.Max(1, info.RcMonitor.Bottom - info.RcMonitor.Top);
+            bool primary = (info.DwFlags & 1u) != 0;
+            enumeratedMonitors.Add(new MonitorDisplayRect(0, "", info.RcMonitor.Left, info.RcMonitor.Top, w, h, primary));
+        }
+        return 1;
+    }
+
+    private static bool ScreenMetricsEqual(ScreenMetricsSnapshot a, ScreenMetricsSnapshot b)
+    {
+        if (a.Width != b.Width || a.Height != b.Height || a.OriginX != b.OriginX || a.OriginY != b.OriginY)
+            return false;
+        var ma = a.Monitors ?? [];
+        var mb = b.Monitors ?? [];
+        return ma.AsSpan().SequenceEqual(mb);
     }
 
     private static (int X, int Y) ReadPrimaryMonitorCenter()
@@ -198,10 +254,11 @@ public sealed partial class WindowsKvmBackend : IDisposable
         }
     }
 
-    public void UpdateSettings(int dwellMs, int deadZonePx)
+    public void UpdateSettings(int dwellMs, int deadZonePx, bool allowCornerCrossing = false)
     {
         edgeDwellMs = Math.Clamp(dwellMs, 0, 1000);
         cornerDeadZonePx = Math.Clamp(deadZonePx, 0, 200);
+        this.allowCornerCrossing = allowCornerCrossing;
     }
 
     public void Start()
@@ -433,7 +490,7 @@ public sealed partial class WindowsKvmBackend : IDisposable
         {
             var currentMetrics = ReadLocalScreenMetrics();
             var prev = lastObservedMetrics;
-            if (prev is null || prev != currentMetrics)
+            if (prev is null || !ScreenMetricsEqual(prev, currentMetrics))
             {
                 lastObservedMetrics = currentMetrics;
                 if (prev is not null)
@@ -458,14 +515,15 @@ public sealed partial class WindowsKvmBackend : IDisposable
         if (!ready || candidate is not { } edge || !GetCursorPos(out var pt)) return;
 
         var metrics = ReadLocalScreenMetrics();
-        if (MeshLayoutEngine.DetectVirtualOuterEdge(pt.X, pt.Y, metrics, thresholdPx: 1) != edge)
+        if (MeshLayoutEngine.DetectOuterEdgeForMonitors(pt.X, pt.Y, metrics, thresholdPx: 1) != edge)
         {
             lock (dwellGate) dwell.Reset();
             return;
         }
 
+        int effectiveDeadZone = allowCornerCrossing ? 0 : cornerDeadZonePx;
         var decision = layout.ResolveEdgeCrossing(
-            localNodeId, edge, pt.X - metrics.OriginX, pt.Y - metrics.OriginY, cornerDeadZonePx);
+            localNodeId, edge, pt.X - metrics.OriginX, pt.Y - metrics.OriginY, effectiveDeadZone);
         if (decision is not null && !capturingForRemote)
         {
             lock (dwellGate) dwell.Reset();
@@ -568,15 +626,16 @@ public sealed partial class WindowsKvmBackend : IDisposable
                 }
 
                 var metrics = ReadLocalScreenMetrics();
-                ScreenEdge? edge = MeshLayoutEngine.DetectVirtualOuterEdge(info.pt.X, info.pt.Y, metrics, thresholdPx: 1);
+                ScreenEdge? edge = MeshLayoutEngine.DetectOuterEdgeForMonitors(info.pt.X, info.pt.Y, metrics, thresholdPx: 1);
 
                 bool crossed;
                 lock (dwellGate)
                     crossed = dwell.Update(edge, nowMs, edgeDwellMs);
                 if (crossed && edge is not null)
                 {
+                    int effectiveDeadZone = allowCornerCrossing ? 0 : cornerDeadZonePx;
                     var decision = layout.ResolveEdgeCrossing(
-                        localNodeId, edge.Value, info.pt.X - metrics.OriginX, info.pt.Y - metrics.OriginY, cornerDeadZonePx);
+                        localNodeId, edge.Value, info.pt.X - metrics.OriginX, info.pt.Y - metrics.OriginY, effectiveDeadZone);
                     if (decision is not null)
                     {
                         lock (dwellGate) dwell.Reset();
@@ -972,6 +1031,10 @@ public sealed partial class WindowsKvmBackend : IDisposable
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetMonitorInfoW(nint hMonitor, ref MONITORINFO lpmi);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool EnumDisplayMonitors(nint hdc, nint lprcClip, nint lpfnEnum, nint dwData);
 
     [LibraryImport("user32.dll")]
     private static partial uint MapVirtualKeyW(uint uCode, uint uMapType);

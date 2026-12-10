@@ -6,12 +6,22 @@ public enum MeshRole
     Peer = 1
 }
 
+public sealed record MonitorDisplayRect(
+    int Index,
+    string Name,
+    int X,
+    int Y,
+    int Width,
+    int Height,
+    bool IsPrimary);
+
 public sealed record ScreenMetricsSnapshot(
     int Width,
     int Height,
     double Scale = 1.0,
     int OriginX = 0,
-    int OriginY = 0);
+    int OriginY = 0,
+    MonitorDisplayRect[]? Monitors = null);
 
 public sealed record MeshNodeLayout(
     string NodeId,
@@ -29,7 +39,8 @@ public sealed record MeshNodeLayout(
     bool SupportsFileDrag,
     int BulkPort = 0,
     string? HostAddress = null,
-    string? Fingerprint = null);
+    string? Fingerprint = null,
+    MonitorDisplayRect[]? Monitors = null);
 
 public sealed record MeshMasterProfile(
     string PcId,
@@ -47,6 +58,7 @@ public sealed record MeshKvmConfig
     public bool FileDragEnabled { get; set; } = true;
     public int EdgeDwellMs { get; set; } = 40;
     public int CornerDeadZonePx { get; set; } = 24;
+    public bool AllowCornerCrossing { get; set; }
     public bool SwapCtrlCmdForMac { get; set; } = true;
     public string? ActiveMasterPcId { get; set; }
     public MeshNodeLayout[] SavedLayout { get; set; } = [];
@@ -61,7 +73,8 @@ public sealed record MeshKvmSettingsRequest(
     bool? FileDragEnabled = null,
     int? EdgeDwellMs = null,
     int? CornerDeadZonePx = null,
-    bool? SwapCtrlCmdForMac = null);
+    bool? SwapCtrlCmdForMac = null,
+    bool? AllowCornerCrossing = null);
 
 public sealed record MeshActiveTransferSnapshot(
     string TransferId,
@@ -95,7 +108,8 @@ public sealed record MeshStatusSnapshot(
     MeshNodeLayout[] Nodes,
     BackThread.Transport.MdnsDiscoveredHost[] DiscoveredMasters,
     MeshMasterSummary[] SavedMasters,
-    MeshActiveTransferSnapshot[] Transfers);
+    MeshActiveTransferSnapshot[] Transfers,
+    bool AllowCornerCrossing = false);
 
 public sealed record MeshMasterSummary(
     string PcId,

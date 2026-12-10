@@ -86,8 +86,8 @@
                         BorderThickness="1"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                         Background="{ThemeResource LayerFillColorAltBrush}"
-                        Height="260">
-                        <Canvas x:Name="LayoutCanvas" Background="Transparent" />
+                        Height="290">
+                        <Canvas x:Name="LayoutCanvas" Background="Transparent" SizeChanged="OnLayoutCanvasSizeChanged" />
                     </Border>
                     <TextBlock x:Name="NodesSummaryText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
                 </StackPanel>
@@ -107,6 +107,18 @@
                             <TextBlock x:Name="KvmToggleDesc" Text="Fail-safe release: Ctrl+Alt+Home or double Scroll Lock. 500ms disconnect watchdog prevents stuck keys." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
                         </StackPanel>
                         <ToggleSwitch x:Name="KvmToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnKvmSettingsChanged" />
+                    </Grid>
+
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock x:Name="CornerCrossTitle" Text="Allow screen crossing at corners" Style="{StaticResource BodyTextBlockStyle}" />
+                            <TextBlock x:Name="CornerCrossDesc" Text="Off: keeps a 24 px corner guard so hitting Close X or Start doesn't jump screens. On: touching corners crosses immediately." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="AllowCornerCrossingToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnKvmSettingsChanged" />
                     </Grid>
 
                     <Grid ColumnSpacing="12">

@@ -1,7 +1,8 @@
 using System.Collections.Concurrent;
-using System.Threading.Channels;
 using System.Diagnostics;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Threading.Channels;
 
 namespace BackThread.Transport;
 
@@ -13,6 +14,7 @@ public sealed class Connection : IAsyncDisposable
     private readonly Channel<QueuedFrame> input = Channel.CreateBounded<QueuedFrame>(new BoundedChannelOptions(256) { FullMode = BoundedChannelFullMode.Wait });
     private readonly Channel<QueuedFrame> control = Channel.CreateBounded<QueuedFrame>(new BoundedChannelOptions(32) { FullMode = BoundedChannelFullMode.Wait });
     private readonly Channel<QueuedFrame> audio;
+    private readonly Channel<QueuedFrame> media = Channel.CreateBounded<QueuedFrame>(new BoundedChannelOptions(2) { FullMode = BoundedChannelFullMode.DropOldest });
     private readonly Channel<QueuedFrame> bulk = Channel.CreateBounded<QueuedFrame>(new BoundedChannelOptions(2) { FullMode = BoundedChannelFullMode.Wait });
     private readonly SemaphoreSlim ready = new(0);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<Message>> pending = new();
@@ -32,13 +34,16 @@ public sealed class Connection : IAsyncDisposable
     public Connection(Stream stream)
     {
         this.stream = stream;
-        audio = Channel.CreateBounded<QueuedFrame>(new BoundedChannelOptions(8) { FullMode = BoundedChannelFullMode.DropOldest }, _ => Interlocked.Increment(ref dropped));
-        if(stream is NetworkStream network)
+        audio = Channel.CreateBounded<QueuedFrame>(new BoundedChannelOptions(24) { FullMode = BoundedChannelFullMode.DropOldest }, _ => Interlocked.Increment(ref dropped));
+        if (stream is NetworkStream or SslStream)
         {
-            network.WriteTimeout=8000;
-            // Native socket writes have a bounded OS timeout. A dedicated writer avoids
-            // resuming every 10ms PCM packet on a busy UI/thread-pool scheduler.
-            writer=Task.Factory.StartNew(WriteNetworkLoop,CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+            if (stream.CanTimeout)
+            {
+                try { stream.WriteTimeout = 8000; } catch { }
+            }
+            // Dedicated AboveNormal writer thread for both USB NetworkStream and Wi-Fi TLS SslStream
+            // avoids ThreadPool jitter during high-rate KVM mouse / Window Portal bursts.
+            writer = Task.Factory.StartNew(WriteNetworkLoop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
         else writer = WriteLoopAsync();
     }
@@ -52,7 +57,15 @@ public sealed class Connection : IAsyncDisposable
         uint seq;
         lock (sequences) seq = ++sequences[(int)channel];
         var qf = new QueuedFrame(new Frame(channel, seq, timestampUs, payload), Stopwatch.GetTimestamp());
-        var queue = channel == LogicalChannel.Input ? input : channel == LogicalChannel.Audio ? audio : channel == LogicalChannel.Files ? bulk : control;
+        var queue = channel == LogicalChannel.Audio
+            ? audio
+            : channel == LogicalChannel.Input
+                ? input
+                : channel == LogicalChannel.Media
+                    ? media
+                    : channel == LogicalChannel.Files
+                        ? bulk
+                        : control;
         if (!queue.Writer.TryWrite(qf))
         {
             if (!ct.CanBeCanceled || ct == lifetime.Token)
@@ -129,7 +142,11 @@ public sealed class Connection : IAsyncDisposable
             while (true)
             {
                 await ready.WaitAsync(lifetime.Token);
-                while (input.Reader.TryRead(out var qf) || control.Reader.TryRead(out qf) || audio.Reader.TryRead(out qf) || bulk.Reader.TryRead(out qf))
+                while (audio.Reader.TryRead(out var qf) ||
+                       input.Reader.TryRead(out qf) ||
+                       control.Reader.TryRead(out qf) ||
+                       media.Reader.TryRead(out qf) ||
+                       bulk.Reader.TryRead(out qf))
                 {
                     timeout.CancelAfter(TimeSpan.FromSeconds(8));
                     long started = Stopwatch.GetTimestamp();
@@ -180,7 +197,7 @@ public sealed class Connection : IAsyncDisposable
         try {
             while(true){
                 ready.Wait(lifetime.Token);
-                while(input.Reader.TryRead(out var qf)||control.Reader.TryRead(out qf)||audio.Reader.TryRead(out qf)||bulk.Reader.TryRead(out qf)){
+                while(audio.Reader.TryRead(out var qf)||input.Reader.TryRead(out qf)||control.Reader.TryRead(out qf)||media.Reader.TryRead(out qf)||bulk.Reader.TryRead(out qf)){
                     lifetime.Token.ThrowIfCancellationRequested();
                     long started=Stopwatch.GetTimestamp();Wire.Write(stream,qf.Frame);RecordWrite(qf,started);
                 }
@@ -190,7 +207,7 @@ public sealed class Connection : IAsyncDisposable
     }
     public async ValueTask DisposeAsync()
     {
-        lifetime.Cancel(); stream.Dispose(); input.Writer.TryComplete(); control.Writer.TryComplete(); audio.Writer.TryComplete(); bulk.Writer.TryComplete();
+        lifetime.Cancel(); stream.Dispose(); input.Writer.TryComplete(); control.Writer.TryComplete(); audio.Writer.TryComplete(); media.Writer.TryComplete(); bulk.Writer.TryComplete();
         foreach (var p in pending.Values) p.TrySetException(new IOException("Connection disposed"));
         await writer;
         ready.Dispose(); lifetime.Dispose();

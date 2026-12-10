@@ -54,6 +54,8 @@ namespace BackThread.Host;
 [JsonSerializable(typeof(StreamDeck.StreamDeckActionDescriptor))]
 [JsonSerializable(typeof(StreamDeck.StreamDeckExecutionResult))]
 [JsonSerializable(typeof(StreamDeck.RemoteDeckSnapshot))]
+[JsonSerializable(typeof(Mesh.MonitorDisplayRect))]
+[JsonSerializable(typeof(Mesh.MonitorDisplayRect[]))]
 [JsonSerializable(typeof(Mesh.ScreenMetricsSnapshot))]
 [JsonSerializable(typeof(Mesh.MeshNodeLayout))]
 [JsonSerializable(typeof(Mesh.MeshNodeLayout[]))]
