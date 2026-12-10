@@ -639,9 +639,9 @@ if (OperatingSystem.IsWindows())
         for (int i = 0; i < 300; i++)
         {
             DateTimeOffset now = t0.AddMilliseconds(i * 110);
-            Check.True(router.Accept(new CompanionEvent($"evt-{i}", "src", "Title", "Body", 1, now.AddSeconds(2)), now) != null);
+            Check.True(router.Accept(new CompanionEvent($"evt-{i}", "src", "Title", $"Body {i}", 1, now.AddSeconds(2)), now) != null);
         }
-        Check.True(router.Accept(new CompanionEvent("evt-299", "src", "Title", "Body", 1, t0.AddSeconds(60)), t0.AddMilliseconds(299 * 110)) == null);
+        Check.True(router.Accept(new CompanionEvent("evt-299", "src", "Title", "Body 299", 1, t0.AddSeconds(60)), t0.AddMilliseconds(299 * 110)) == null);
         return Task.CompletedTask;
     });
 }

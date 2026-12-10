@@ -442,9 +442,9 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 
 - (void)bindAgent:(BTAgent *)agent {
     if (!agent) return;
+    __weak typeof(self) weakSelf = self;
     if (!_directPlayer) {
         _directPlayer = [[BTDirectMediaPlayer alloc] initWithAgent:agent];
-        __weak typeof(self) weakSelf = self;
         _directPlayer.stateUpdated = ^(NSDictionary *snapshot) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [weakSelf handleDirectPlayerSnapshot:snapshot];
@@ -753,6 +753,9 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     switch ((BTTabIndex)self.selectedIndex) {
         case BTTabMedia:
             tabName = _ambientDimmed ? @"ambient" : (_fullscreenVideo ? @"video" : @"now");
+            break;
+        case BTTabCompanion:
+            tabName = @"companion";
             break;
         case BTTabActions:
             tabName = @"actions";

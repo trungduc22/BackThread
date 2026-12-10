@@ -1534,7 +1534,7 @@ final class MacHostStore: BTHostServerDelegate, BTMeshPeerClientDelegate {
             client?.sendControl(type: "clipboard.sync", body: wire)
         }
         clip.onRegisterBulkImageOffer = { [weak bulk] transferId, fileUrl in
-            let manifest = bulk?.registerOffer(transferId: transferId, sourceNodeId: id.pcId, targetNodeId: "*", bulkHost: hostIp, urls: [fileUrl])
+            let manifest = try? bulk?.registerOffer(transferId: transferId, sourceNodeId: id.pcId, targetNodeId: "*", bulkHost: hostIp, urls: [fileUrl])
             guard let manifest else { return nil }
             return (hostIp, manifest.bulkPort, id.fingerprintHex)
         }
