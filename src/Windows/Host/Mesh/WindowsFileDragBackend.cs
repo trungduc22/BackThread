@@ -308,10 +308,10 @@ public sealed partial class WindowsFileDragBackend : IDisposable
         {
             var (x, y, w, h) = edge switch
             {
-                ScreenEdge.Left => (0, 24, EdgeThicknessPx, Math.Max(64, metrics.Height - 48)),
-                ScreenEdge.Right => (Math.Max(0, metrics.Width - EdgeThicknessPx), 24, EdgeThicknessPx, Math.Max(64, metrics.Height - 48)),
-                ScreenEdge.Top => (24, 0, Math.Max(64, metrics.Width - 48), EdgeThicknessPx),
-                ScreenEdge.Bottom => (24, Math.Max(0, metrics.Height - EdgeThicknessPx), Math.Max(64, metrics.Width - 48), EdgeThicknessPx),
+                ScreenEdge.Left => (metrics.OriginX, metrics.OriginY + 24, EdgeThicknessPx, Math.Max(64, metrics.Height - 48)),
+                ScreenEdge.Right => (metrics.OriginX + Math.Max(0, metrics.Width - EdgeThicknessPx), metrics.OriginY + 24, EdgeThicknessPx, Math.Max(64, metrics.Height - 48)),
+                ScreenEdge.Top => (metrics.OriginX + 24, metrics.OriginY, Math.Max(64, metrics.Width - 48), EdgeThicknessPx),
+                ScreenEdge.Bottom => (metrics.OriginX + 24, metrics.OriginY + Math.Max(0, metrics.Height - EdgeThicknessPx), Math.Max(64, metrics.Width - 48), EdgeThicknessPx),
                 _ => (0, 0, 0, 0)
             };
             if (w <= 0 || h <= 0) continue;

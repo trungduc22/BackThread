@@ -12,9 +12,9 @@ namespace BackThread.App.Pages;
 
 public sealed partial class MeshKvmPage : Page
 {
-    private const double CanvasScale = 0.085; // 1920px -> ~163 DIP on layout canvas
-    private const double CanvasOriginX = 120.0;
-    private const double CanvasOriginY = 70.0;
+    private double activeCanvasScale = 0.085;
+    private double activeCanvasOriginX = 120.0;
+    private double activeCanvasOriginY = 70.0;
 
     private sealed class DraggableNode
     {
@@ -378,12 +378,27 @@ public sealed partial class MeshKvmPage : Page
     private void RenderLayoutCanvas()
     {
         LayoutCanvas.Children.Clear();
+        if (nodes.Count > 0)
+        {
+            int minX = nodes.Min(n => n.LayoutX);
+            int minY = nodes.Min(n => n.LayoutY);
+            int maxX = nodes.Max(n => n.LayoutX + Math.Max(n.Width, 320));
+            int maxY = nodes.Max(n => n.LayoutY + Math.Max(n.Height, 240));
+            double spanX = Math.Max(400.0, maxX - minX);
+            double spanY = Math.Max(300.0, maxY - minY);
+            activeCanvasScale = Math.Clamp(Math.Min(640.0 / spanX, 170.0 / spanY), 0.045, 0.14);
+            double canvasW = LayoutCanvas.ActualWidth > 100 ? LayoutCanvas.ActualWidth : 740.0;
+            double canvasH = LayoutCanvas.ActualHeight > 100 ? LayoutCanvas.ActualHeight : 250.0;
+            activeCanvasOriginX = Math.Max(24.0, (canvasW - spanX * activeCanvasScale) * 0.5) - minX * activeCanvasScale;
+            activeCanvasOriginY = Math.Max(24.0, (canvasH - spanY * activeCanvasScale) * 0.5) - minY * activeCanvasScale;
+        }
+
         foreach (var node in nodes)
         {
-            double w = Math.Clamp(node.Width * CanvasScale, 92, 220);
-            double h = Math.Clamp(node.Height * CanvasScale, 72, 140);
-            double left = CanvasOriginX + node.LayoutX * CanvasScale;
-            double top = CanvasOriginY + node.LayoutY * CanvasScale;
+            double w = Math.Clamp(node.Width * activeCanvasScale, 84, 340);
+            double h = Math.Clamp(node.Height * activeCanvasScale, 60, 148);
+            double left = activeCanvasOriginX + node.LayoutX * activeCanvasScale;
+            double top = activeCanvasOriginY + node.LayoutY * activeCanvasScale;
 
             var coordLabel = new TextBlock
             {
@@ -451,8 +466,8 @@ public sealed partial class MeshKvmPage : Page
                 double nt = Math.Clamp(dragStartTop + (cur.Y - dragStartPointer.Y), 8, 190);
                 Canvas.SetLeft(border, nl);
                 Canvas.SetTop(border, nt);
-                node.LayoutX = (int)(Math.Round(((nl - CanvasOriginX) / CanvasScale) / 20.0) * 20);
-                node.LayoutY = (int)(Math.Round(((nt - CanvasOriginY) / CanvasScale) / 20.0) * 20);
+                node.LayoutX = (int)(Math.Round(((nl - activeCanvasOriginX) / activeCanvasScale) / 20.0) * 20);
+                node.LayoutY = (int)(Math.Round(((nt - activeCanvasOriginY) / activeCanvasScale) / 20.0) * 20);
                 if (node.CoordLabel is not null)
                     node.CoordLabel.Text = $"({node.LayoutX}, {node.LayoutY}) · {node.Width}×{node.Height}";
                 args.Handled = true;

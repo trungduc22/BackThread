@@ -370,7 +370,7 @@ public final class BTLocalSurfaceApiServer: @unchecked Sendable {
         }
 
         if method == "GET" && path == "/v1/health" {
-            Self.writeResponse(fd: fd, code: 200, reason: "OK", json: "{\"ok\":true,\"version\":\"0.9.0\"}")
+            Self.writeResponse(fd: fd, code: 200, reason: "OK", json: "{\"ok\":true,\"version\":\"0.9.1\"}")
             return
         }
 

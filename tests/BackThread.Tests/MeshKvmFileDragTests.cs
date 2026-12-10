@@ -643,5 +643,48 @@ internal static class MeshKvmFileDragTests
             Check.Equal("ios-6", cross!.TargetNodeId);
             Check.Equal(ScreenEdge.Left, cross.EntryEdge);
         });
+
+        await test("kvm.multimonitor-virtual-desktop-edges-and-overlap-eviction", () =>
+        {
+            // 1. Dual monitor {OriginX=0, OriginY=0, Width=2646, Height=768}: internal seam x=1365 MUST NOT trigger KVM!
+            var dualRight = new ScreenMetricsSnapshot(2646, 768, 1.0, 0, 0);
+            Check.True(MeshLayoutEngine.DetectVirtualOuterEdge(1365, 380, dualRight, 1) is null);
+            Check.True(MeshLayoutEngine.DetectVirtualOuterEdge(1366, 380, dualRight, 1) is null);
+            Check.Equal(ScreenEdge.Left, MeshLayoutEngine.DetectVirtualOuterEdge(0, 380, dualRight, 1));
+            Check.Equal(ScreenEdge.Right, MeshLayoutEngine.DetectVirtualOuterEdge(2645, 380, dualRight, 1));
+            Check.Equal(ScreenEdge.Top, MeshLayoutEngine.DetectVirtualOuterEdge(1400, 0, dualRight, 1));
+            Check.Equal(ScreenEdge.Bottom, MeshLayoutEngine.DetectVirtualOuterEdge(1400, 767, dualRight, 1));
+
+            // 2. External monitor positioned to the LEFT of primary (negative OriginX = -1280)
+            var dualLeft = new ScreenMetricsSnapshot(2646, 768, 1.0, -1280, 0);
+            Check.True(MeshLayoutEngine.DetectVirtualOuterEdge(0, 380, dualLeft, 1) is null);
+            Check.True(MeshLayoutEngine.DetectVirtualOuterEdge(-1, 380, dualLeft, 1) is null);
+            Check.Equal(ScreenEdge.Left, MeshLayoutEngine.DetectVirtualOuterEdge(-1280, 380, dualLeft, 1));
+            Check.Equal(ScreenEdge.Right, MeshLayoutEngine.DetectVirtualOuterEdge(1365, 380, dualLeft, 1));
+
+            // 3. Expanding local PC from 1366 -> 2646 automatically evicts overlapping iPhone (1380 -> 2646)
+            var layout = new MeshLayoutEngine();
+            layout.UpsertNode(new MeshNodeLayout("win", "Laptop", "windows", "Master", 1366, 768, 1.0, 0, 0, true, true, true, true), preserveSavedPosition: false);
+            layout.UpsertNode(new MeshNodeLayout("ios", "iPhone 6", "ios", "Peer", 667, 375, 2.0, 1380, 40, true, false, true, true), preserveSavedPosition: false);
+            layout.UpsertNode(new MeshNodeLayout("win", "Laptop", "windows", "Master", 2646, 768, 1.0, 0, 0, true, true, true, true), preserveSavedPosition: true);
+
+            bool moved = layout.ResolveOverlapsWithNode("win", previousWidth: 1366, previousHeight: 768);
+            Check.True(moved);
+            var ios = layout.GetNode("ios")!;
+            Check.Equal(2646, ios.LayoutX);
+            Check.Equal(40, ios.LayoutY);
+
+            // Crossing on outer right edge (local-relative x=2645) reaches iPhone cleanly
+            var crossing = layout.ResolveEdgeCrossing("win", ScreenEdge.Right, 2645, 200, cornerDeadZonePx: 24);
+            Check.True(crossing is not null);
+            Check.Equal("ios", crossing!.TargetNodeId);
+
+            // 4. Re-entry warp inset of 28px keeps cursor safely away from edge dwell zone
+            var (rx, _) = MeshLayoutEngine.MapEntryPoint(ScreenEdge.Right, 32768, 2646, 768, inset: 28);
+            Check.Equal(2646 - 1 - 28, rx);
+            var (lx, _) = MeshLayoutEngine.MapEntryPoint(ScreenEdge.Left, 32768, 2646, 768, inset: 28);
+            Check.Equal(28, lx);
+            return Task.CompletedTask;
+        });
     }
 }

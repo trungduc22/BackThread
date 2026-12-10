@@ -71,6 +71,8 @@ public sealed partial class WindowsKvmBackend : IDisposable
     private const int SM_CXVIRTUALSCREEN = 78;
     private const int SM_CYVIRTUALSCREEN = 79;
 
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+
     private static WindowsKvmBackend? activeInstance;
 
     private readonly MeshLayoutEngine layout;
@@ -91,6 +93,9 @@ public sealed partial class WindowsKvmBackend : IDisposable
 
     private volatile bool capturingForRemote;
     private long enterCaptureTickMs;
+    private long exitCaptureCooldownUntilTickMs;
+    private int metricsPollCounter;
+    private ScreenMetricsSnapshot? lastObservedMetrics;
     private string? activeTargetNodeId;
     private bool swapCtrlCmdForTarget;
     private int parkX = 500;
@@ -107,6 +112,7 @@ public sealed partial class WindowsKvmBackend : IDisposable
     public event Action<InputEvent, string?>? CapturedInput;
     public event Action? FailsafeReleased;
     public event Action<ScreenEdge, int>? ReturnEdgeHit;
+    public event Action<ScreenMetricsSnapshot>? ScreenMetricsChanged;
     public event Action<string>? Log;
 
     private volatile bool edgeDwellEnabled = true;
@@ -139,11 +145,48 @@ public sealed partial class WindowsKvmBackend : IDisposable
         if (!OperatingSystem.IsWindows())
             return new ScreenMetricsSnapshot(1920, 1080, 1.0, 0, 0);
 
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (vw > 0 && vh > 0)
+        {
+            int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            return new ScreenMetricsSnapshot(vw, vh, 1.0, vx, vy);
+        }
+
         int w = GetSystemMetrics(SM_CXSCREEN);
         int h = GetSystemMetrics(SM_CYSCREEN);
         if (w <= 0) w = 1920;
         if (h <= 0) h = 1080;
         return new ScreenMetricsSnapshot(w, h, 1.0, 0, 0);
+    }
+
+    private static (int X, int Y) ReadPrimaryMonitorCenter()
+    {
+        if (!OperatingSystem.IsWindows())
+            return (640, 360);
+        int pw = GetSystemMetrics(SM_CXSCREEN);
+        int ph = GetSystemMetrics(SM_CYSCREEN);
+        if (pw <= 0) pw = 1280;
+        if (ph <= 0) ph = 720;
+        return (Math.Max(10, pw / 2), Math.Max(10, ph / 2));
+    }
+
+    private static unsafe (int X, int Y) ClampPointToNearestMonitor(int x, int y)
+    {
+        if (!OperatingSystem.IsWindows())
+            return (x, y);
+        nint hMon = MonitorFromPoint(new POINT { X = x, Y = y }, MONITOR_DEFAULTTONEAREST);
+        if (hMon == nint.Zero)
+            return (x, y);
+        var info = new MONITORINFO { CbSize = (uint)sizeof(MONITORINFO) };
+        if (!GetMonitorInfoW(hMon, ref info))
+            return (x, y);
+        int minX = info.RcMonitor.Left + 8;
+        int maxX = Math.Max(minX, info.RcMonitor.Right - 9);
+        int minY = info.RcMonitor.Top + 8;
+        int maxY = Math.Max(minY, info.RcMonitor.Bottom - 9);
+        return (Math.Clamp(x, minX, maxX), Math.Clamp(y, minY, maxY));
     }
 
     public void SetEdgeDwellActive(bool enabled)
@@ -206,7 +249,7 @@ public sealed partial class WindowsKvmBackend : IDisposable
 
     public bool EnterRemoteCapture(string targetNodeId, bool swapCtrlCmd, bool cancelLocalDrag = false)
     {
-        var metrics = ReadLocalScreenMetrics();
+        var (cx, cy) = ReadPrimaryMonitorCenter();
         bool leftHeld = IsLeftMouseButtonDown();
         Volatile.Write(ref enterCaptureTickMs, Environment.TickCount64);
         lock (dwellGate) dwell.Reset();
@@ -214,8 +257,8 @@ public sealed partial class WindowsKvmBackend : IDisposable
         {
             activeTargetNodeId = targetNodeId;
             swapCtrlCmdForTarget = swapCtrlCmd;
-            parkX = Math.Max(10, metrics.Width / 2);
-            parkY = Math.Max(10, metrics.Height / 2);
+            parkX = cx;
+            parkY = cy;
             localModifiers = InputModifiers.None;
             failsafe.Reset();
             capturingForRemote = true;
@@ -232,16 +275,6 @@ public sealed partial class WindowsKvmBackend : IDisposable
             }
 
             SetCursorPos(parkX, parkY);
-            // Clip to a generous centered box rather than 1x1! A 1x1 ClipCursor clamps MSLLHOOKSTRUCT.pt
-            // BEFORE WH_MOUSE_LL runs, zeroing every relative delta (dx=0, dy=0). Returning 1 from WH_MOUSE_LL
-            // keeps the OS cursor anchored at (parkX, parkY) while preserving full relative movement deltas.
-            const int halfBox = 250;
-            int left = Math.Max(0, parkX - halfBox);
-            int top = Math.Max(0, parkY - halfBox);
-            int right = Math.Min(Math.Max(left + 2, metrics.Width), parkX + halfBox);
-            int bottom = Math.Min(Math.Max(top + 2, metrics.Height), parkY + halfBox);
-            var clip = new RECT { Left = left, Top = top, Right = right, Bottom = bottom };
-            ClipCursor(in clip);
         }
 
         return leftHeld;
@@ -250,6 +283,7 @@ public sealed partial class WindowsKvmBackend : IDisposable
     public void ExitRemoteCapture((int X, int Y)? warpPoint)
     {
         bool wasCapturing;
+        Volatile.Write(ref exitCaptureCooldownUntilTickMs, Environment.TickCount64 + 350);
         lock (dwellGate) dwell.Reset();
         lock (stateGate)
         {
@@ -263,14 +297,18 @@ public sealed partial class WindowsKvmBackend : IDisposable
         {
             ClipCursorNull(nint.Zero);
             if (wasCapturing && warpPoint is { } pt)
-                SetCursorPos(pt.X, pt.Y);
+            {
+                var safePt = ClampPointToNearestMonitor(pt.X, pt.Y);
+                SetCursorPos(safePt.X, safePt.Y);
+            }
         }
     }
 
     public void BeginRemoteTargetSession(string controllerNodeId, ScreenEdge entryEdge, int normalizedCoord)
     {
         var metrics = ReadLocalScreenMetrics();
-        var (tx, ty) = MeshLayoutEngine.MapEntryPoint(entryEdge, normalizedCoord, metrics.Width, metrics.Height);
+        var (tx, ty) = MeshLayoutEngine.MapEntryPoint(entryEdge, normalizedCoord, metrics.Width, metrics.Height, inset: 28);
+        var safePt = ClampPointToNearestMonitor(metrics.OriginX + tx, metrics.OriginY + ty);
         lock (stateGate)
         {
             remoteControllerNodeId = controllerNodeId;
@@ -278,7 +316,7 @@ public sealed partial class WindowsKvmBackend : IDisposable
         }
         watchdog.RecordActivity(Environment.TickCount64);
         if (OperatingSystem.IsWindows())
-            SetCursorPos(tx, ty);
+            SetCursorPos(safePt.X, safePt.Y);
     }
 
     public void InjectInputEvent(in InputEvent ev, string? unicodeText)
@@ -389,7 +427,26 @@ public sealed partial class WindowsKvmBackend : IDisposable
 
     private void PollEdgeDwell()
     {
-        if (!running || !edgeDwellEnabled || capturingForRemote || disposed) return;
+        if (!running || disposed) return;
+
+        if ((++metricsPollCounter % 33) == 0)
+        {
+            var currentMetrics = ReadLocalScreenMetrics();
+            if (lastObservedMetrics is not { } prev || prev != currentMetrics)
+            {
+                lastObservedMetrics = currentMetrics;
+                if (prev != default && prev != currentMetrics)
+                    ScreenMetricsChanged?.Invoke(currentMetrics);
+            }
+        }
+
+        if (!edgeDwellEnabled || capturingForRemote) return;
+        if (Environment.TickCount64 < Volatile.Read(ref exitCaptureCooldownUntilTickMs))
+        {
+            lock (dwellGate) dwell.Reset();
+            return;
+        }
+
         ScreenEdge? candidate;
         bool ready;
         lock (dwellGate)
@@ -400,21 +457,14 @@ public sealed partial class WindowsKvmBackend : IDisposable
         if (!ready || candidate is not { } edge || !GetCursorPos(out var pt)) return;
 
         var metrics = ReadLocalScreenMetrics();
-        bool stillAtEdge = edge switch
-        {
-            ScreenEdge.Left => pt.X <= 1,
-            ScreenEdge.Right => pt.X >= metrics.Width - 2,
-            ScreenEdge.Top => pt.Y <= 1,
-            ScreenEdge.Bottom => pt.Y >= metrics.Height - 2,
-            _ => false
-        };
-        if (!stillAtEdge)
+        if (MeshLayoutEngine.DetectVirtualOuterEdge(pt.X, pt.Y, metrics, thresholdPx: 1) != edge)
         {
             lock (dwellGate) dwell.Reset();
             return;
         }
 
-        var decision = layout.ResolveEdgeCrossing(localNodeId, edge, pt.X, pt.Y, cornerDeadZonePx);
+        var decision = layout.ResolveEdgeCrossing(
+            localNodeId, edge, pt.X - metrics.OriginX, pt.Y - metrics.OriginY, cornerDeadZonePx);
         if (decision is not null && !capturingForRemote)
         {
             lock (dwellGate) dwell.Reset();
@@ -429,19 +479,23 @@ public sealed partial class WindowsKvmBackend : IDisposable
         if (expectedEdge is null || !GetCursorPos(out var pt)) return;
 
         var metrics = ReadLocalScreenMetrics();
+        int left = metrics.OriginX;
+        int top = metrics.OriginY;
+        int right = metrics.OriginX + Math.Max(metrics.Width, 1) - 1;
+        int bottom = metrics.OriginY + Math.Max(metrics.Height, 1) - 1;
         bool hit = expectedEdge switch
         {
-            ScreenEdge.Left => pt.X <= 0,
-            ScreenEdge.Right => pt.X >= metrics.Width - 1,
-            ScreenEdge.Top => pt.Y <= 0,
-            ScreenEdge.Bottom => pt.Y >= metrics.Height - 1,
+            ScreenEdge.Left => pt.X <= left,
+            ScreenEdge.Right => pt.X >= right,
+            ScreenEdge.Top => pt.Y <= top,
+            ScreenEdge.Bottom => pt.Y >= bottom,
             _ => false
         };
         if (!hit) return;
 
         double frac = expectedEdge is ScreenEdge.Left or ScreenEdge.Right
-            ? Math.Clamp((double)pt.Y / Math.Max(metrics.Height - 1, 1), 0.0, 1.0)
-            : Math.Clamp((double)pt.X / Math.Max(metrics.Width - 1, 1), 0.0, 1.0);
+            ? Math.Clamp((double)(pt.Y - metrics.OriginY) / Math.Max(metrics.Height - 1, 1), 0.0, 1.0)
+            : Math.Clamp((double)(pt.X - metrics.OriginX) / Math.Max(metrics.Width - 1, 1), 0.0, 1.0);
         int norm = (int)Math.Round(frac * 65535.0);
         ForceReleaseAllInjected();
         ReturnEdgeHit?.Invoke(expectedEdge.Value, norm);
@@ -505,19 +559,23 @@ public sealed partial class WindowsKvmBackend : IDisposable
         {
             if (msg == WM_MOUSEMOVE)
             {
+                long nowMs = Environment.TickCount64;
+                if (nowMs < Volatile.Read(ref exitCaptureCooldownUntilTickMs))
+                {
+                    lock (dwellGate) dwell.Reset();
+                    return false;
+                }
+
                 var metrics = ReadLocalScreenMetrics();
-                ScreenEdge? edge = null;
-                if (info.pt.X <= 1) edge = ScreenEdge.Left;
-                else if (info.pt.X >= metrics.Width - 2) edge = ScreenEdge.Right;
-                else if (info.pt.Y <= 1) edge = ScreenEdge.Top;
-                else if (info.pt.Y >= metrics.Height - 2) edge = ScreenEdge.Bottom;
+                ScreenEdge? edge = MeshLayoutEngine.DetectVirtualOuterEdge(info.pt.X, info.pt.Y, metrics, thresholdPx: 1);
 
                 bool crossed;
                 lock (dwellGate)
-                    crossed = dwell.Update(edge, Environment.TickCount64, edgeDwellMs);
+                    crossed = dwell.Update(edge, nowMs, edgeDwellMs);
                 if (crossed && edge is not null)
                 {
-                    var decision = layout.ResolveEdgeCrossing(localNodeId, edge.Value, info.pt.X, info.pt.Y, cornerDeadZonePx);
+                    var decision = layout.ResolveEdgeCrossing(
+                        localNodeId, edge.Value, info.pt.X - metrics.OriginX, info.pt.Y - metrics.OriginY, cornerDeadZonePx);
                     if (decision is not null)
                     {
                         lock (dwellGate) dwell.Reset();
@@ -533,11 +591,17 @@ public sealed partial class WindowsKvmBackend : IDisposable
         {
             case WM_MOUSEMOVE:
             {
-                int dx = info.pt.X - parkX;
-                int dy = info.pt.Y - parkY;
+                // Measure delta relative to actual OS cursor position rather than assuming SetCursorPos
+                // already relocated it on the very first hook tick after edge entry.
+                var anchor = GetCursorPos(out var curPt) ? curPt : new POINT { X = parkX, Y = parkY };
+                int dx = info.pt.X - anchor.X;
+                int dy = info.pt.Y - anchor.Y;
+                if (Math.Abs(anchor.X - parkX) > 32 || Math.Abs(anchor.Y - parkY) > 32)
+                    SetCursorPos(parkX, parkY);
+
                 if (dx != 0 || dy != 0)
                 {
-                    if ((Environment.TickCount64 - Volatile.Read(ref enterCaptureTickMs)) < 35 &&
+                    if ((Environment.TickCount64 - Volatile.Read(ref enterCaptureTickMs)) < 80 &&
                         (Math.Abs(dx) > 180 || Math.Abs(dy) > 180))
                     {
                         return true;
@@ -810,6 +874,9 @@ public sealed partial class WindowsKvmBackend : IDisposable
     private struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO { public uint CbSize; public RECT RcMonitor; public RECT RcWork; public uint DwFlags; }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct MSG { public nint hwnd; public uint message; public nint wParam; public nint lParam; public uint time; public POINT pt; public uint lPrivate; }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -897,6 +964,13 @@ public sealed partial class WindowsKvmBackend : IDisposable
 
     [LibraryImport("user32.dll")]
     private static partial short GetAsyncKeyState(int vKey);
+
+    [LibraryImport("user32.dll")]
+    private static partial nint MonitorFromPoint(POINT pt, uint dwFlags);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetMonitorInfoW(nint hMonitor, ref MONITORINFO lpmi);
 
     [LibraryImport("user32.dll")]
     private static partial uint MapVirtualKeyW(uint uCode, uint uMapType);

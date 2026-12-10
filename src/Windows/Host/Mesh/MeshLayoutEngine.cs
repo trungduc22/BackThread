@@ -252,6 +252,100 @@ public sealed class MeshLayoutEngine
         }
     }
 
+    /// <summary>
+    /// Detects whether virtual screen coordinate (<paramref name="x"/>, <paramref name="y"/>) lies on
+    /// an outer perimeter edge of <paramref name="metrics"/> (ignoring internal seams between monitors).
+    /// </summary>
+    public static ScreenEdge? DetectVirtualOuterEdge(int x, int y, ScreenMetricsSnapshot metrics, int thresholdPx = 1)
+    {
+        int thresh = Math.Max(0, thresholdPx);
+        int left = metrics.OriginX;
+        int top = metrics.OriginY;
+        int right = metrics.OriginX + Math.Max(metrics.Width, 1) - 1;
+        int bottom = metrics.OriginY + Math.Max(metrics.Height, 1) - 1;
+
+        if (x <= left + thresh) return ScreenEdge.Left;
+        if (x >= right - thresh) return ScreenEdge.Right;
+        if (y <= top + thresh) return ScreenEdge.Top;
+        if (y >= bottom - thresh) return ScreenEdge.Bottom;
+        return null;
+    }
+
+    /// <summary>
+    /// Shifts any nodes overlapping <paramref name="anchorNodeId"/> out to its nearest outer edge
+    /// (for example when plugging in an external HDMI monitor widens the local Virtual Desktop).
+    /// </summary>
+    public bool ResolveOverlapsWithNode(string anchorNodeId, int previousWidth = 0, int previousHeight = 0)
+    {
+        lock (gate)
+        {
+            if (!nodes.TryGetValue(anchorNodeId, out var anchor))
+                return false;
+
+            int aW = Math.Max(anchor.Width, 1);
+            int aH = Math.Max(anchor.Height, 1);
+            int aLeft = anchor.LayoutX;
+            int aRight = aLeft + aW;
+            int aTop = anchor.LayoutY;
+            int aBottom = aTop + aH;
+            bool movedAny = false;
+
+            foreach (string key in nodes.Keys.ToArray())
+            {
+                if (string.Equals(key, anchorNodeId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var cand = nodes[key];
+                int cW = Math.Max(cand.Width, 1);
+                int cH = Math.Max(cand.Height, 1);
+                int cLeft = cand.LayoutX;
+                int cRight = cLeft + cW;
+                int cTop = cand.LayoutY;
+                int cBottom = cTop + cH;
+
+                if (!RangesOverlap(aLeft, aRight, cLeft, cRight) || !RangesOverlap(aTop, aBottom, cTop, cBottom))
+                    continue;
+
+                int newX = cLeft;
+                int newY = cTop;
+
+                if (previousWidth > 0 && aW > previousWidth && cLeft >= aLeft + previousWidth - 160)
+                {
+                    newX = aRight;
+                }
+                else if (previousHeight > 0 && aH > previousHeight && cTop >= aTop + previousHeight - 160)
+                {
+                    newY = aBottom;
+                }
+                else if (cLeft >= aLeft + aW / 2 && cTop >= aTop - 40 && cBottom <= aBottom + 40)
+                {
+                    newX = aRight;
+                }
+                else
+                {
+                    int dRight = Math.Abs(aRight - cLeft);
+                    int dLeft = Math.Abs((aLeft - cW) - cLeft);
+                    int dBottom = Math.Abs(aBottom - cTop);
+                    int dTop = Math.Abs((aTop - cH) - cTop);
+                    int best = Math.Min(Math.Min(dRight, dLeft), Math.Min(dBottom, dTop));
+                    if (best == dRight) newX = aRight;
+                    else if (best == dLeft) newX = aLeft - cW;
+                    else if (best == dBottom) newY = aBottom;
+                    else newY = aTop - cH;
+                }
+
+                nodes[key] = cand with
+                {
+                    LayoutX = Math.Clamp(newX, -16384, 16384),
+                    LayoutY = Math.Clamp(newY, -16384, 16384)
+                };
+                movedAny = true;
+            }
+
+            return movedAny;
+        }
+    }
+
     public static ScreenEdge Opposite(ScreenEdge edge) => edge switch
     {
         ScreenEdge.Left => ScreenEdge.Right,
@@ -261,18 +355,18 @@ public sealed class MeshLayoutEngine
         _ => ScreenEdge.Left
     };
 
-    public static (int X, int Y) MapEntryPoint(ScreenEdge entryEdge, int normalizedCoord, int width, int height)
+    public static (int X, int Y) MapEntryPoint(ScreenEdge entryEdge, int normalizedCoord, int width, int height, int inset = 4)
     {
         int w = Math.Max(width, 2);
         int h = Math.Max(height, 2);
         double frac = Math.Clamp(normalizedCoord / 65535.0, 0.0, 1.0);
-        const int inset = 4;
+        int clampedInset = Math.Clamp(inset, 1, Math.Max(1, Math.Min(w, h) / 4));
         return entryEdge switch
         {
-            ScreenEdge.Left => (inset, Math.Clamp((int)Math.Round(frac * (h - 1)), inset, h - 1 - inset)),
-            ScreenEdge.Right => (w - 1 - inset, Math.Clamp((int)Math.Round(frac * (h - 1)), inset, h - 1 - inset)),
-            ScreenEdge.Top => (Math.Clamp((int)Math.Round(frac * (w - 1)), inset, w - 1 - inset), inset),
-            ScreenEdge.Bottom => (Math.Clamp((int)Math.Round(frac * (w - 1)), inset, w - 1 - inset), h - 1 - inset),
+            ScreenEdge.Left => (clampedInset, Math.Clamp((int)Math.Round(frac * (h - 1)), clampedInset, h - 1 - clampedInset)),
+            ScreenEdge.Right => (w - 1 - clampedInset, Math.Clamp((int)Math.Round(frac * (h - 1)), clampedInset, h - 1 - clampedInset)),
+            ScreenEdge.Top => (Math.Clamp((int)Math.Round(frac * (w - 1)), clampedInset, w - 1 - clampedInset), clampedInset),
+            ScreenEdge.Bottom => (Math.Clamp((int)Math.Round(frac * (w - 1)), clampedInset, w - 1 - clampedInset), h - 1 - clampedInset),
             _ => (w / 2, h / 2)
         };
     }

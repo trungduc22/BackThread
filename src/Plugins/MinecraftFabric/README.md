@@ -10,8 +10,8 @@ Projects your **live Minecraft Inventory (27 main slots), 9 Hotbar slots, 4 Armo
 
 ## Supported Versions & Artifacts
 GitHub Actions builds ready-to-drop `.jar` files for both versions:
-- `BackThreadMC-fabric-1.20.1-0.9.0.jar` (Minecraft `1.20.1` + Fabric Loader `>= 0.16.0` + Fabric API)
-- `BackThreadMC-fabric-1.21.1-0.9.0.jar` (Minecraft `1.21.1` + Fabric Loader `>= 0.16.0` + Fabric API)
+- `BackThreadMC-fabric-1.20.1-0.9.1.jar` (Minecraft `1.20.1` + Fabric Loader `>= 0.16.0` + Fabric API)
+- `BackThreadMC-fabric-1.21.1-0.9.1.jar` (Minecraft `1.21.1` + Fabric Loader `>= 0.16.0` + Fabric API)
 
 ## Setup
 1. Start **BackThread** on Windows (`BackThread.Daemon` + `BackThread.App`) or macOS (`BackThread.app`) and connect your iPhone.

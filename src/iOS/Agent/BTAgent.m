@@ -241,6 +241,20 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
                 [weakSelfInit broadcastMeshCapabilitiesUpdate];
             }
         }];
+        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                          object:nil
+                                                           queue:nil
+                                                      usingBlock:^(__unused NSNotification *note) {
+            BTAgent *strong = weakSelfInit;
+            if (!strong) return;
+            if (![BTHidBridgeClient shared].tweakConnected) {
+                [[BTHidBridgeClient shared] probeWithCompletion:^(BOOL tweakOk, BOOL hidOk) {
+                    if (tweakOk || hidOk) {
+                        [strong broadcastMeshCapabilitiesUpdate];
+                    }
+                }];
+            }
+        }];
 #endif
         _wifiWakeSem = dispatch_semaphore_create(0);
         _network = dispatch_queue_create("app.backthread.network", DISPATCH_QUEUE_SERIAL);
@@ -1127,7 +1141,7 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
 
     NSMutableDictionary *body = [@{
         @"agent": @"BackThread.Agent",
-        @"version": @"0.9.0",
+        @"version": @"0.9.1",
         @"simulated": @NO,
         @"deviceId": _deviceId ?: @"iphone",
         @"deviceName": self.deviceName ?: @"iPhone",

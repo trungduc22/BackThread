@@ -193,6 +193,9 @@ public sealed class MeshCoordinator : IAsyncDisposable
 
     public MeshStatusSnapshot GetStatusSnapshot()
     {
+        if (enableOsHooks)
+            RefreshLocalLayoutNode(broadcastIfChanged: true);
+
         lock (stateGate)
         {
             var masters = savedMasters.Select(m => new MeshMasterSummary(
@@ -527,7 +530,8 @@ public sealed class MeshCoordinator : IAsyncDisposable
                 var exitEdge = (ScreenEdge)ev.Flags;
                 ScreenEdge reentryEdge = MeshLayoutEngine.Opposite(exitEdge);
                 int norm = exitEdge is ScreenEdge.Left or ScreenEdge.Right ? ev.Dy : ev.Dx;
-                var warpPt = MeshLayoutEngine.MapEntryPoint(reentryEdge, norm, localMetrics.Width, localMetrics.Height);
+                var warpRel = MeshLayoutEngine.MapEntryPoint(reentryEdge, norm, localMetrics.Width, localMetrics.Height, inset: 28);
+                var warpPt = (localMetrics.OriginX + warpRel.X, localMetrics.OriginY + warpRel.Y);
                 lock (stateGate) activeKvmTargetNodeId = null;
                 kvmHeartbeatTimer?.Dispose();
                 kvmHeartbeatTimer = null;
@@ -762,6 +766,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
         kvmBackend.CapturedInput += OnLocalCapturedInput;
         kvmBackend.FailsafeReleased += OnLocalFailsafeReleased;
         kvmBackend.ReturnEdgeHit += OnRemoteTargetReturnEdgeHit;
+        kvmBackend.ScreenMetricsChanged += _ => RefreshLocalLayoutNode(broadcastIfChanged: true);
         kvmBackend.Start();
 
         fileDragBackend = new WindowsFileDragBackend();
@@ -958,7 +963,9 @@ public sealed class MeshCoordinator : IAsyncDisposable
 
     private void OnLocalEdgeFilesDragged(ScreenEdge edge, string[] paths, int cursorX, int cursorY)
     {
-        var decision = Layout.ResolveEdgeCrossing(localNodeId, edge, cursorX, cursorY, cornerDeadZonePx: 0, requireFileDrag: true);
+        var metrics = GetLocalScreenMetrics();
+        var decision = Layout.ResolveEdgeCrossing(
+            localNodeId, edge, cursorX - metrics.OriginX, cursorY - metrics.OriginY, cornerDeadZonePx: 0, requireFileDrag: true);
         if (decision is null) return;
         Interlocked.Exchange(ref lastLocalEdgeDragTickMs, Environment.TickCount64);
         _ = Task.Run(async () =>
@@ -1633,8 +1640,11 @@ public sealed class MeshCoordinator : IAsyncDisposable
         }
     }
 
-    private void RefreshLocalLayoutNode()
+    private void RefreshLocalLayoutNode(bool broadcastIfChanged = false)
     {
+        var prev = Layout.GetNode(localNodeId);
+        int prevW = prev?.Width ?? 0;
+        int prevH = prev?.Height ?? 0;
         var metrics = GetLocalScreenMetrics();
         Layout.UpsertNode(new MeshNodeLayout(
             NodeId: localNodeId,
@@ -1652,6 +1662,20 @@ public sealed class MeshCoordinator : IAsyncDisposable
             SupportsFileDrag: config.FileDragEnabled,
             BulkPort: BulkPort,
             Fingerprint: localFingerprint), preserveSavedPosition: true);
+
+        bool dimsChanged = prev is not null && (prevW != metrics.Width || prevH != metrics.Height);
+        bool moved = Layout.ResolveOverlapsWithNode(localNodeId, prevW, prevH);
+        if (dimsChanged || moved)
+        {
+            lock (stateGate)
+            {
+                config.SavedLayout = Layout.Snapshot();
+                SaveConfig();
+            }
+            SyncEdgeDragWindows();
+            if (broadcastIfChanged)
+                _ = BroadcastLayoutSyncAsync(CancellationToken.None);
+        }
     }
 
     private static ScreenMetricsSnapshot ParseScreenMetrics(JsonElement body)

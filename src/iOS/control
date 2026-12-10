@@ -1,6 +1,6 @@
 Package: app.backthread.companion
 Name: BackThread
-Version: 0.9.0
+Version: 0.9.1
 Architecture: iphoneos-arm
 Description: USB & Wi-Fi TLS PCM audio, media controls, Mesh KVM (Rootful HID), 2-way file drop, Shared Clipboard, Companion Surface (Minecraft HUD & Window Portal), and background jobs.
 Maintainer: BackThread contributors
