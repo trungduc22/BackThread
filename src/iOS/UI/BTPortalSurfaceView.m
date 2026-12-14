@@ -72,6 +72,11 @@
     _emptyLabel.hidden = NO;
 }
 
+- (void)setFullBleed:(BOOL)fullBleed {
+    self.layer.cornerRadius = fullBleed ? 0.0 : 12.0;
+    self.layer.borderWidth = fullBleed ? 0.0 : 1.0;
+}
+
 - (CGPoint)normalizedPointForViewPoint:(CGPoint)pt {
     CGRect bounds = self.bounds;
     if (bounds.size.width <= 1.0 || bounds.size.height <= 1.0) return CGPointMake(0.5, 0.5);

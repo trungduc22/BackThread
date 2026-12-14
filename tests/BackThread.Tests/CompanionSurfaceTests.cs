@@ -122,8 +122,22 @@ internal static class CompanionSurfaceTests
             coord.Start();
 
             Check.Equal("minecraft", CompanionSurfaceCoordinator.ResolveAutoProfileId("javaw", "Minecraft 1.21.1 - Singleplayer"));
+            Check.Equal("game", CompanionSurfaceCoordinator.ResolveAutoProfileId("eldenring", "ELDEN RING"));
             Check.Equal("vscode", CompanionSurfaceCoordinator.ResolveAutoProfileId("Code", "Program.cs - BackThread"));
+            Check.Equal("browser", CompanionSurfaceCoordinator.ResolveAutoProfileId("chrome", "YouTube - Google Chrome"));
+            Check.Equal("creative", CompanionSurfaceCoordinator.ResolveAutoProfileId("Photoshop", "Canvas.psd"));
+            Check.Equal("chat", CompanionSurfaceCoordinator.ResolveAutoProfileId("Discord", "#general - Discord"));
             Check.Equal("default", CompanionSurfaceCoordinator.ResolveAutoProfileId("explorer", "Desktop"));
+
+            Check.Equal(1280, Win32WindowPortalCapture.DefaultMaxWidth);
+            Check.Equal(720, Win32WindowPortalCapture.DefaultMaxHeight);
+            Check.Equal(88, Win32WindowPortalCapture.DefaultJpegQuality);
+
+            foreach (string prof in new[] { "minecraft", "game", "vscode", "browser", "creative", "chat", "default" })
+            {
+                var built = coord.BuildSurfaceDocumentForProfile(prof);
+                Check.True(built.Widgets.Length > 0);
+            }
 
             coord.RegisterOrUpdatePeer("iphone-7", "iPhone 7", supportsCompanion: true, supportsPortal: true);
             coord.RegisterOrUpdatePeer("iphone-6", "iPhone 6", supportsCompanion: true, supportsPortal: true);
@@ -137,6 +151,51 @@ internal static class CompanionSurfaceTests
             Check.Equal("minecraft", dev7.ActiveProfileId);
             Check.Equal("window_portal", dev6.Mode);
             Check.Equal("99999", dev6.PortalWindowId);
+        });
+
+        await test("stage5.quick-test-push-and-trigger-deck-action", async () =>
+        {
+            string dir = Path.Combine(root, "companion-stage-b");
+            await using var coord = new CompanionSurfaceCoordinator(dir, enableOsHooks: false, preferredApiPort: 0);
+            var pushedDocs = new List<(string DeviceId, CompanionSurfaceDocument Doc)>();
+            var triggered = new List<string>();
+            coord.SendSurfaceToPeerAsync = (devId, doc, _) =>
+            {
+                pushedDocs.Add((devId, doc));
+                return Task.CompletedTask;
+            };
+            coord.TriggerDeckAction = cmd =>
+            {
+                triggered.Add(cmd);
+                return true;
+            };
+            coord.Start();
+            coord.RegisterOrUpdatePeer("iphone-6", "iPhone 6", supportsCompanion: true, supportsPortal: true);
+
+            var mcSnap = await coord.PushTestSurfaceAsync("iphone-6", "minecraft_demo", null, ct);
+            Check.Equal("minecraft", mcSnap.Devices.Single().ActiveProfileId);
+            Check.Equal("backthread.demo", pushedDocs[^1].Doc.Source);
+            Check.True(pushedDocs[^1].Doc.Widgets.Any(w => w.Type == "slot_grid"));
+
+            var portalSnap = await coord.PushTestSurfaceAsync("iphone-6", "window_portal", "77777", ct);
+            Check.Equal("window_portal", portalSnap.Devices.Single().Mode);
+            Check.Equal("77777", portalSnap.Devices.Single().PortalWindowId);
+            Check.Equal("window_portal", pushedDocs[^1].Doc.ProfileId);
+
+            var autoSnap = await coord.PushTestSurfaceAsync("iphone-6", "auto", null, ct);
+            Check.Equal("auto", autoSnap.Devices.Single().Mode);
+
+            await coord.HandleIncomingSurfaceEventAsync("iphone-6",
+                new CompanionSurfaceEvent("iphone-6", "vscode", "vs_build", "deck:vs_build", Payload: "deck:vs_build"), ct);
+            await coord.HandleIncomingSurfaceEventAsync("iphone-6",
+                new CompanionSurfaceEvent("iphone-6", "creative", "cr_zoom", "dial_change", Value: 75.0), ct);
+            await coord.HandleIncomingSurfaceEventAsync("iphone-6",
+                new CompanionSurfaceEvent("iphone-6", "creative", "cr_zoom", "dial_change", Value: 25.0), ct);
+
+            Check.Equal(3, triggered.Count);
+            Check.Equal("deck:vs_build", triggered[0]);
+            Check.Equal("deck:creative_dial_up", triggered[1]);
+            Check.Equal("deck:creative_dial_down", triggered[2]);
         });
     }
 }

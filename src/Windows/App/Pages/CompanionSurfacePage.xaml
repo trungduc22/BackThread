@@ -16,6 +16,19 @@
         </ds:SettingsPageLayout.BannerContent>
 
         <StackPanel Spacing="12">
+            <!-- Quick Test on iPhone -->
+            <TextBlock x:Name="QuickTestHeaderText" Text="Quick Test on iPhone" Style="{StaticResource SettingsSectionHeaderStyle}" />
+            <Border Style="{StaticResource SettingsRowBorderStyle}">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="QuickTestDescText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="TestMinecraftButton" Content="Test Minecraft Inventory (Demo)" Style="{StaticResource AccentButtonStyle}" Click="OnTestMinecraftClick" />
+                        <Button x:Name="TestPortalButton" Content="Project Background Window Now (Portal HD)" Click="OnTestPortalClick" />
+                        <Button x:Name="TestAutoButton" Content="Return to Auto by App" Click="OnTestAutoClick" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
             <!-- Local Plugin API & Active Context -->
             <TextBlock x:Name="ApiHeaderText" Text="Local Plugin API &amp; Foreground Context" Style="{StaticResource SettingsSectionHeaderStyle}" />
             <Border Style="{StaticResource SettingsRowBorderStyle}">

@@ -15,6 +15,10 @@ namespace BackThread.Host.Companion;
 [SupportedOSPlatform("windows")]
 public static class Win32WindowPortalCapture
 {
+    public const int DefaultMaxWidth = 1280;
+    public const int DefaultMaxHeight = 720;
+    public const int DefaultJpegQuality = 88;
+
     private const int GWL_EXSTYLE = -20;
     private const nint WS_EX_TOOLWINDOW = 0x00000080;
     private const uint PW_RENDERFULLCONTENT = 0x00000002;
@@ -87,9 +91,9 @@ public static class Win32WindowPortalCapture
         uint seq,
         bool forceKeyframe,
         ref ulong lastFingerprint,
-        int maxWidth = 640,
-        int maxHeight = 480,
-        int jpegQuality = 72)
+        int maxWidth = DefaultMaxWidth,
+        int maxHeight = DefaultMaxHeight,
+        int jpegQuality = DefaultJpegQuality)
     {
         if (!OperatingSystem.IsWindows()) return null;
         if (!long.TryParse(windowId, NumberStyles.Integer, CultureInfo.InvariantCulture, out long handleVal) || handleVal == 0)

@@ -115,6 +115,7 @@ public static class DaemonOperations
     public const string CompanionWindowsList = "companion.windows.list";
     public const string CompanionCameraRequest = "companion.camera.request";
     public const string CompanionSurfacePush = "companion.surface.push";
+    public const string CompanionTestPush = "companion.test.push";
 
     public static readonly IReadOnlyList<string> All =
     (string[])[
@@ -132,7 +133,7 @@ public static class DaemonOperations
         DiagnosticsSnapshot, LogsTail, DaemonShutdown, LiveActivityQuery, CompatibilityProbe,
         MeshStatus, MeshRoleSet, MeshPairMaster, MeshLayoutSet, MeshKvmSettingsSet, MeshKvmRelease, MeshTransferCancel,
         MeshClipboardStatus, MeshClipboardSet, MeshClipboardPush,
-        CompanionStatus, CompanionAssign, CompanionWindowsList, CompanionCameraRequest, CompanionSurfacePush,
+        CompanionStatus, CompanionAssign, CompanionWindowsList, CompanionCameraRequest, CompanionSurfacePush, CompanionTestPush,
         InterAppOperations.SenseSnapshotQuery, InterAppOperations.SenseCapabilitiesQuery, InterAppOperations.GestureSnapshotQuery
     ];
 

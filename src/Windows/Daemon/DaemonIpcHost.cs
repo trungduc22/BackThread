@@ -439,6 +439,12 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             await runtime.Companion.HandlePluginSurfacePushAsync(doc, ct).ConfigureAwait(false);
             return WireJson.Object(("accepted", true), ("profileId", doc.ProfileId));
         });
+        Register(DaemonOperations.CompanionTestPush, async (p, ct) =>
+        {
+            var req = WireJson.Read<CompanionTestRequest>(p, Json)
+                ?? throw new InvalidDataException("Invalid companion test payload");
+            return Done(await runtime.Companion.PushTestSurfaceAsync(req.DeviceId, req.Preset, req.PortalWindowId, ct).ConfigureAwait(false));
+        });
         Register(DaemonOperations.LiveActivityQuery, (_, _) =>
         {
             var now = DateTimeOffset.UtcNow;

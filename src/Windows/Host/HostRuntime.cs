@@ -177,6 +177,7 @@ public sealed partial class HostRuntime : IDisposable
                     await SendIfConnectedAsync(p, LogicalChannel.Control, Message.Create("companion.camera.request", WireJson.Object(("reason", "continuity"))), token).ConfigureAwait(false);
             }
         };
+        Companion.TriggerDeckAction = ExecuteCompanionDeckAction;
 
         string defaultRegistryName = string.Equals(config.Transport, "localhost", StringComparison.OrdinalIgnoreCase)
             ? "devices-simulator.json"
@@ -3076,6 +3077,134 @@ public sealed partial class HostRuntime : IDisposable
         }
         catch { }
     }
+
+    private bool ExecuteCompanionDeckAction(string command)
+    {
+        if (string.IsNullOrWhiteSpace(command))
+            return false;
+
+        string norm = command.Trim().ToLowerInvariant();
+        bool allowOs = OperatingSystem.IsWindows() &&
+                       !string.Equals(config.Transport, "localhost", StringComparison.OrdinalIgnoreCase);
+
+        switch (norm)
+        {
+            case "deck:media_toggle":
+            case "media.toggle":
+                _ = ExecuteCommandDirectAsync("toggle", 0, null, CancellationToken.None);
+                return true;
+            case "deck:media_next":
+                _ = ExecuteCommandDirectAsync("next", 0, null, CancellationToken.None);
+                return true;
+            case "deck:media_prev":
+                _ = ExecuteCommandDirectAsync("previous", 0, null, CancellationToken.None);
+                return true;
+            case "deck:video_offload":
+                _ = ExecuteCommandDirectAsync("pause", 0, null, CancellationToken.None);
+                return true;
+            case "deck:video_return":
+                _ = ExecuteCommandDirectAsync("play", 0, null, CancellationToken.None);
+                return true;
+            case "lock":
+            case "deck:lock":
+                if (allowOs) _ = LockWorkStation();
+                return true;
+            case "deck:mic_mute":
+                if (allowOs) _ = WindowsEndpointAudio.ToggleDefaultMicrophoneMute();
+                return true;
+        }
+
+        ushort[] keys = norm switch
+        {
+            "build" or "deck:vs_build" => [0x11, 0x10, 0x42],
+            "terminal" or "deck:vs_terminal" => [0x11, 0xC0],
+            "deck:vs_run" => [0x74],
+            "deck:vs_format" => [0x10, 0x12, 0x46],
+            "deck:vs_comment" => [0x11, 0xBF],
+            "deck:vs_search" => [0x11, 0x10, 0x46],
+            "deck:undo" => [0x11, 0x5A],
+            "deck:redo" => [0x11, 0x59],
+            "deck:creative_fit" => [0x11, 0x30],
+            "deck:creative_export" => [0x11, 0x10, 0x45],
+            "deck:creative_dial_up" => [0xDD],
+            "deck:creative_dial_down" => [0xDB],
+            "deck:screenshot" => [0x5B, 0x10, 0x53],
+            "deck:browser_back10" => [0x4A],
+            "deck:browser_fwd10" => [0x4C],
+            "deck:browser_newtab" => [0x11, 0x54],
+            "deck:browser_closetab" => [0x11, 0x57],
+            "deck:audio_mute" => [0xAD],
+            _ => []
+        };
+        if (keys.Length == 0)
+            return false;
+
+        if (allowOs)
+            SendHotkeyChord(keys);
+        return true;
+    }
+
+    private static unsafe void SendHotkeyChord(ushort[] keys)
+    {
+        if (keys.Length == 0) return;
+        Span<CompanionInput> inputs = stackalloc CompanionInput[keys.Length * 2];
+        int idx = 0;
+        foreach (ushort vk in keys)
+        {
+            inputs[idx++] = new CompanionInput
+            {
+                Type = 1,
+                Data = new CompanionInputUnion
+                {
+                    Keyboard = new CompanionKeybdInput { WVk = vk, DwFlags = 0 }
+                }
+            };
+        }
+        for (int i = keys.Length - 1; i >= 0; i--)
+        {
+            inputs[idx++] = new CompanionInput
+            {
+                Type = 1,
+                Data = new CompanionInputUnion
+                {
+                    Keyboard = new CompanionKeybdInput { WVk = keys[i], DwFlags = 0x0002 }
+                }
+            };
+        }
+        fixed (CompanionInput* ptr = inputs)
+            _ = SendInput((uint)inputs.Length, ptr, sizeof(CompanionInput));
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CompanionMouseInput { public int Dx; public int Dy; public uint MouseData; public uint DwFlags; public uint Time; public nuint DwExtraInfo; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CompanionKeybdInput { public ushort WVk; public ushort WScan; public uint DwFlags; public uint Time; public nuint DwExtraInfo; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CompanionHardwareInput { public uint UMsg; public ushort WParamL; public ushort WParamH; }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct CompanionInputUnion
+    {
+        [FieldOffset(0)] public CompanionMouseInput Mouse;
+        [FieldOffset(0)] public CompanionKeybdInput Keyboard;
+        [FieldOffset(0)] public CompanionHardwareInput Hardware;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CompanionInput
+    {
+        public uint Type;
+        public CompanionInputUnion Data;
+    }
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool LockWorkStation();
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    private static unsafe partial uint SendInput(uint cInputs, CompanionInput* pInputs, int cbSize);
 
     public void Dispose()
     {

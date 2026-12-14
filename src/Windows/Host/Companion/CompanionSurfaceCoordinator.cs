@@ -19,6 +19,7 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
     private readonly ConcurrentDictionary<string, CompanionSurfaceDocument> pluginProfiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CompanionDeviceAssignment> deviceAssignments = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTimeOffset> pluginTimestamps = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, double> dialValues = new(StringComparer.OrdinalIgnoreCase);
 
     private ForegroundWindowWatcher? foregroundWatcher;
     private LocalSurfaceApiServer? apiServer;
@@ -191,10 +192,158 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
             return;
         }
 
-        if (!string.IsNullOrWhiteSpace(ev.Payload) && TriggerDeckAction is not null)
+        if (TriggerDeckAction is not null)
         {
-            _ = TriggerDeckAction(ev.Payload);
+            if (ev.Action is "dial_change" or "dial_step")
+            {
+                string dialKey = $"{deviceId}:{ev.WidgetId}";
+                double prev = dialValues.TryGetValue(dialKey, out double existingVal) ? existingVal : 50.0;
+                double next = ev.Value ?? prev;
+                dialValues[dialKey] = next;
+
+                if (!string.IsNullOrWhiteSpace(ev.Payload))
+                {
+                    _ = TriggerDeckAction(ev.Payload);
+                    return;
+                }
+
+                if (Math.Abs(next - prev) >= 1.0)
+                {
+                    _ = TriggerDeckAction(next >= prev ? "deck:creative_dial_up" : "deck:creative_dial_down");
+                }
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(ev.Payload))
+            {
+                _ = TriggerDeckAction(ev.Payload);
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(ev.Action) &&
+                ev.Action.StartsWith("deck:", StringComparison.OrdinalIgnoreCase))
+            {
+                _ = TriggerDeckAction(ev.Action);
+            }
         }
+    }
+
+    public static CompanionSurfaceDocument BuildMinecraftDemoDocument()
+    {
+        long rev = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var hotbar = new CompanionSlotItem[]
+        {
+            new(0, "minecraft:netherite_sword", "Netherite Sword", 1, Durability: 210, MaxDurability: 2031, ColorHex: "#5E5CE6", Selected: true, Enchanted: true, Category: "weapon"),
+            new(1, "minecraft:diamond_pickaxe", "Fortune Pick", 1, Durability: 340, MaxDurability: 1561, ColorHex: "#0A84FF", Enchanted: true, Category: "tool"),
+            new(2, "minecraft:diamond_axe", "Silk Axe", 1, Durability: 95, MaxDurability: 1561, ColorHex: "#0A84FF", Enchanted: true, Category: "tool"),
+            new(3, "minecraft:bow", "Power V Bow", 1, Durability: 44, MaxDurability: 384, ColorHex: "#FF9F0A", Enchanted: true, Category: "weapon"),
+            new(4, "minecraft:golden_apple", "Golden Apple", 6, ColorHex: "#FFD60A", Enchanted: true, Category: "food"),
+            new(5, "minecraft:cooked_beef", "Steak", 32, ColorHex: "#AC8E68", Category: "food"),
+            new(6, "minecraft:ender_pearl", "Ender Pearl", 12, ColorHex: "#30D158", Category: "utility"),
+            new(7, "minecraft:torch", "Torch", 48, ColorHex: "#FF9F0A", Category: "block"),
+            new(8, "minecraft:water_bucket", "Water Bucket", 1, ColorHex: "#32ADE6", Category: "utility"),
+        };
+
+        var inventory = new CompanionSlotItem[27];
+        for (int i = 0; i < inventory.Length; i++)
+        {
+            int slotIndex = 9 + i;
+            inventory[i] = i switch
+            {
+                0 => new CompanionSlotItem(slotIndex, "minecraft:diamond", "Diamond", 18, ColorHex: "#32ADE6", Category: "ore"),
+                1 => new CompanionSlotItem(slotIndex, "minecraft:netherite_ingot", "Netherite", 3, ColorHex: "#636366", Category: "ore"),
+                2 => new CompanionSlotItem(slotIndex, "minecraft:totem_of_undying", "Totem", 1, ColorHex: "#FFD60A", Enchanted: true, Category: "utility"),
+                3 => new CompanionSlotItem(slotIndex, "minecraft:cobblestone", "Cobble", 64, ColorHex: "#8E8E93", Category: "block"),
+                4 => new CompanionSlotItem(slotIndex, "minecraft:oak_planks", "Oak Planks", 42, ColorHex: "#AC8E68", Category: "block"),
+                5 => new CompanionSlotItem(slotIndex, "minecraft:arrow", "Arrow", 64, ColorHex: "#8E8E93", Category: "ammo"),
+                6 => new CompanionSlotItem(slotIndex, "minecraft:elytra", "Elytra", 1, Durability: 88, MaxDurability: 432, ColorHex: "#BF5AF2", Enchanted: true, Category: "armor"),
+                7 => new CompanionSlotItem(slotIndex, "minecraft:firework_rocket", "Firework", 28, ColorHex: "#FF453A", Category: "utility"),
+                _ => new CompanionSlotItem(slotIndex)
+            };
+        }
+
+        return new CompanionSurfaceDocument(
+            ProfileId: "minecraft",
+            Title: "Minecraft Dual-Screen HUD (Demo)",
+            Subtitle: "Overworld · XYZ 124 68 -310 · Always-On Inventory",
+            Source: "backthread.demo",
+            Revision: rev,
+            Columns: 9,
+            Widgets:
+            [
+                new CompanionWidget(Id: "mc_hp", Type: "gauge", Label: "Health", Value: 20, MaxValue: 20, Unit: "HP", ColorHex: "#FF453A"),
+                new CompanionWidget(Id: "mc_food", Type: "gauge", Label: "Hunger", Value: 18, MaxValue: 20, Unit: "Food", ColorHex: "#FF9F0A"),
+                new CompanionWidget(Id: "mc_hotbar", Type: "slot_grid", Label: "Hotbar (1-9 · Tap to Equip)", Slots: hotbar),
+                new CompanionWidget(Id: "mc_inv", Type: "slot_grid", Label: "Backpack (27 Slots · No E Key Needed)", Slots: inventory),
+                new CompanionWidget(Id: "mc_cam", Type: "button_pad", Label: "Snap Screenshot", Sublabel: "Win+Shift+S", ActionId: "deck:screenshot", Payload: "deck:screenshot", ColorHex: "#30D158"),
+            ]);
+    }
+
+    public async Task<CompanionStatusSnapshot> PushTestSurfaceAsync(
+        string deviceId,
+        string preset,
+        string? portalWindowId = null,
+        CancellationToken ct = default)
+    {
+        string normPreset = (preset ?? "auto").Trim().ToLowerInvariant();
+        var targets = string.IsNullOrWhiteSpace(deviceId) || deviceId == "*"
+            ? deviceAssignments.Keys.ToArray()
+            : [deviceId.Trim()];
+
+        if (normPreset == "minecraft_demo")
+        {
+            var demoDoc = BuildMinecraftDemoDocument();
+            pluginProfiles["minecraft"] = demoDoc;
+            pluginTimestamps["minecraft"] = DateTimeOffset.UtcNow;
+
+            foreach (string id in targets)
+            {
+                var updated = deviceAssignments.AddOrUpdate(
+                    id,
+                    k => new CompanionDeviceAssignment(k, k, "locked_profile", "minecraft", null),
+                    (_, existing) => existing with { Mode = "locked_profile", ActiveProfileId = "minecraft", PortalWindowId = null });
+                await PushSurfaceForDeviceAsync(updated, ct).ConfigureAwait(false);
+            }
+        }
+        else if (normPreset == "window_portal")
+        {
+            string? resolvedWinId = portalWindowId;
+            if (string.IsNullOrWhiteSpace(resolvedWinId))
+            {
+                var windows = ListWindows();
+                resolvedWinId = (windows.FirstOrDefault(w => w.IsOccluded) ?? windows.FirstOrDefault())?.WindowId;
+            }
+
+            foreach (string id in targets)
+            {
+                var updated = deviceAssignments.AddOrUpdate(
+                    id,
+                    k => new CompanionDeviceAssignment(k, k, "window_portal", "window_portal", resolvedWinId),
+                    (_, existing) => existing with { Mode = "window_portal", ActiveProfileId = "window_portal", PortalWindowId = resolvedWinId });
+                await PushSurfaceForDeviceAsync(updated, ct).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            if (pluginProfiles.TryGetValue("minecraft", out var existingDemo) &&
+                string.Equals(existingDemo.Source, "backthread.demo", StringComparison.OrdinalIgnoreCase))
+            {
+                pluginProfiles.TryRemove("minecraft", out _);
+                pluginTimestamps.TryRemove("minecraft", out _);
+            }
+
+            string autoProfile = ResolveAutoProfileId(Volatile.Read(ref activeForegroundProcess), Volatile.Read(ref activeForegroundTitle));
+            foreach (string id in targets)
+            {
+                var updated = deviceAssignments.AddOrUpdate(
+                    id,
+                    k => new CompanionDeviceAssignment(k, k, "auto", autoProfile, null),
+                    (_, existing) => existing with { Mode = "auto", ActiveProfileId = autoProfile, PortalWindowId = null });
+                await PushSurfaceForDeviceAsync(updated, ct).ConfigureAwait(false);
+            }
+        }
+
+        return GetStatusSnapshot();
     }
 
     public void HandleIncomingPortalTouch(PortalTouchRequest req)
@@ -274,7 +423,26 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
                         [
                             new CompanionFeedEntry("mc_info", "Waiting for BackThreadMC Fabric Mod", "Local API active on 127.0.0.1:" + ApiPort)
                         ]),
+                        new CompanionWidget(Id: "mc_shot", Type: "button_pad", Label: "Quick Screenshot", Sublabel: "Win+Shift+S", ActionId: "deck:screenshot", Payload: "deck:screenshot", ColorHex: "#0A84FF"),
                         new CompanionWidget(Id: "mc_cam", Type: "button_pad", Label: "Continuity Camera", ActionId: "camera_request", ColorHex: "#30D158")
+                    ]);
+
+            case "game":
+                return new CompanionSurfaceDocument(
+                    ProfileId: "game",
+                    Title: "Game Macro & Command HUD",
+                    Subtitle: Volatile.Read(ref activeForegroundTitle),
+                    Source: "backthread.builtin",
+                    Revision: rev,
+                    Columns: 2,
+                    Widgets:
+                    [
+                        new CompanionWidget(Id: "gm_shot", Type: "button_pad", Label: "Quick Capture", Sublabel: "Win+Shift+S", ColorHex: "#0A84FF", ActionId: "deck:screenshot", Payload: "deck:screenshot"),
+                        new CompanionWidget(Id: "gm_mic", Type: "button_pad", Label: "Mute Mic", Sublabel: "Toggle", ColorHex: "#FF453A", ActionId: "deck:mic_mute", Payload: "deck:mic_mute"),
+                        new CompanionWidget(Id: "gm_mute", Type: "button_pad", Label: "Mute PC Audio", Sublabel: "System", ColorHex: "#FF9F0A", ActionId: "deck:audio_mute", Payload: "deck:audio_mute"),
+                        new CompanionWidget(Id: "gm_play", Type: "button_pad", Label: "Play / Pause", Sublabel: "Media", ColorHex: "#5E5CE6", ActionId: "deck:media_toggle", Payload: "deck:media_toggle"),
+                        new CompanionWidget(Id: "gm_next", Type: "button_pad", Label: "Next Track", Sublabel: "Music", ColorHex: "#32ADE6", ActionId: "deck:media_next", Payload: "deck:media_next"),
+                        new CompanionWidget(Id: "gm_cam", Type: "button_pad", Label: "Snap Photo -> PC", Sublabel: "Clipboard", ColorHex: "#30D158", ActionId: "camera_request")
                     ]);
 
             case "vscode":
@@ -287,9 +455,32 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
                     Columns: 2,
                     Widgets:
                     [
-                        new CompanionWidget(Id: "vs_build", Type: "button_pad", Label: "Build", Sublabel: "Ctrl+Shift+B", ColorHex: "#0A84FF", ActionId: "media.play", Payload: "build"),
-                        new CompanionWidget(Id: "vs_term", Type: "button_pad", Label: "Terminal", Sublabel: "Toggle", ColorHex: "#5E5CE6", ActionId: "media.next", Payload: "terminal"),
+                        new CompanionWidget(Id: "vs_build", Type: "button_pad", Label: "Build", Sublabel: "Ctrl+Shift+B", ColorHex: "#0A84FF", ActionId: "deck:vs_build", Payload: "deck:vs_build"),
+                        new CompanionWidget(Id: "vs_run", Type: "button_pad", Label: "Run / Debug", Sublabel: "F5", ColorHex: "#30D158", ActionId: "deck:vs_run", Payload: "deck:vs_run"),
+                        new CompanionWidget(Id: "vs_term", Type: "button_pad", Label: "Terminal", Sublabel: "Ctrl+`", ColorHex: "#5E5CE6", ActionId: "deck:vs_terminal", Payload: "deck:vs_terminal"),
+                        new CompanionWidget(Id: "vs_fmt", Type: "button_pad", Label: "Format Doc", Sublabel: "Shift+Alt+F", ColorHex: "#FF9F0A", ActionId: "deck:vs_format", Payload: "deck:vs_format"),
+                        new CompanionWidget(Id: "vs_cmt", Type: "button_pad", Label: "Toggle Comment", Sublabel: "Ctrl+/", ColorHex: "#32ADE6", ActionId: "deck:vs_comment", Payload: "deck:vs_comment"),
+                        new CompanionWidget(Id: "vs_find", Type: "button_pad", Label: "Find in Files", Sublabel: "Ctrl+Shift+F", ColorHex: "#BF5AF2", ActionId: "deck:vs_search", Payload: "deck:vs_search"),
                         new CompanionWidget(Id: "vs_cam", Type: "button_pad", Label: "Quick Photo", Sublabel: "-> Clipboard", ColorHex: "#30D158", ActionId: "camera_request", Payload: "camera")
+                    ]);
+
+            case "browser":
+                return new CompanionSurfaceDocument(
+                    ProfileId: "browser",
+                    Title: "Browser & Video Control",
+                    Subtitle: Volatile.Read(ref activeForegroundTitle),
+                    Source: "backthread.builtin",
+                    Revision: rev,
+                    Columns: 2,
+                    Widgets:
+                    [
+                        new CompanionWidget(Id: "br_offload", Type: "button_pad", Label: "Offload Video -> iPhone", Sublabel: "Pause PC & Switch", ColorHex: "#FF453A", ActionId: "deck:video_offload", Payload: "deck:video_offload"),
+                        new CompanionWidget(Id: "br_return", Type: "button_pad", Label: "Return Video -> PC", Sublabel: "Resume PC", ColorHex: "#30D158", ActionId: "deck:video_return", Payload: "deck:video_return"),
+                        new CompanionWidget(Id: "br_back10", Type: "button_pad", Label: "-10s Rewind", Sublabel: "J", ColorHex: "#0A84FF", ActionId: "deck:browser_back10", Payload: "deck:browser_back10"),
+                        new CompanionWidget(Id: "br_fwd10", Type: "button_pad", Label: "+10s Forward", Sublabel: "L", ColorHex: "#0A84FF", ActionId: "deck:browser_fwd10", Payload: "deck:browser_fwd10"),
+                        new CompanionWidget(Id: "br_newtab", Type: "button_pad", Label: "New Tab", Sublabel: "Ctrl+T", ColorHex: "#5E5CE6", ActionId: "deck:browser_newtab", Payload: "deck:browser_newtab"),
+                        new CompanionWidget(Id: "br_close", Type: "button_pad", Label: "Close Tab", Sublabel: "Ctrl+W", ColorHex: "#FF9F0A", ActionId: "deck:browser_closetab", Payload: "deck:browser_closetab"),
+                        new CompanionWidget(Id: "br_cam", Type: "button_pad", Label: "Scan Note / Document", Sublabel: "Camera -> PC", ColorHex: "#30D158", ActionId: "camera_request")
                     ]);
 
             case "creative":
@@ -302,9 +493,36 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
                     Columns: 2,
                     Widgets:
                     [
-                        new CompanionWidget(Id: "cr_zoom", Type: "dial", Label: "Brush / Zoom", Value: 50, MaxValue: 100, Unit: "%", ColorHex: "#FF9F0A"),
+                        new CompanionWidget(Id: "cr_zoom", Type: "dial", Label: "Brush / Timeline Size", Value: 50, MaxValue: 100, Unit: "%", ColorHex: "#FF9F0A"),
+                        new CompanionWidget(Id: "cr_undo", Type: "button_pad", Label: "Undo", Sublabel: "Ctrl+Z", ColorHex: "#0A84FF", ActionId: "deck:undo", Payload: "deck:undo"),
+                        new CompanionWidget(Id: "cr_redo", Type: "button_pad", Label: "Redo", Sublabel: "Ctrl+Y", ColorHex: "#5E5CE6", ActionId: "deck:redo", Payload: "deck:redo"),
+                        new CompanionWidget(Id: "cr_fit", Type: "button_pad", Label: "Fit Screen", Sublabel: "Ctrl+0", ColorHex: "#32ADE6", ActionId: "deck:creative_fit", Payload: "deck:creative_fit"),
+                        new CompanionWidget(Id: "cr_export", Type: "button_pad", Label: "Quick Export", Sublabel: "Ctrl+Shift+E", ColorHex: "#FF9F0A", ActionId: "deck:creative_export", Payload: "deck:creative_export"),
                         new CompanionWidget(Id: "cr_cam", Type: "button_pad", Label: "Snap Reference", Sublabel: "Camera -> PC", ColorHex: "#30D158", ActionId: "camera_request")
                     ]);
+
+            case "chat":
+            {
+                var clips = (GetClipboardHistory?.Invoke() ?? [])
+                    .Take(4)
+                    .Select(c => new CompanionFeedEntry(c.Id, c.OriginName, c.Preview, "clip_paste", c.Id))
+                    .ToArray();
+                return new CompanionSurfaceDocument(
+                    ProfileId: "chat",
+                    Title: "Chat & Voice Companion",
+                    Subtitle: Volatile.Read(ref activeForegroundTitle),
+                    Source: "backthread.builtin",
+                    Revision: rev,
+                    Columns: 2,
+                    Widgets:
+                    [
+                        new CompanionWidget(Id: "ch_mic", Type: "button_pad", Label: "Mute Microphone", Sublabel: "Toggle Mic", ColorHex: "#FF453A", ActionId: "deck:mic_mute", Payload: "deck:mic_mute"),
+                        new CompanionWidget(Id: "ch_deaf", Type: "button_pad", Label: "Mute PC Audio", Sublabel: "Quick Deafen", ColorHex: "#FF9F0A", ActionId: "deck:audio_mute", Payload: "deck:audio_mute"),
+                        new CompanionWidget(Id: "ch_shot", Type: "button_pad", Label: "Capture Region", Sublabel: "Win+Shift+S", ColorHex: "#0A84FF", ActionId: "deck:screenshot", Payload: "deck:screenshot"),
+                        new CompanionWidget(Id: "ch_cam", Type: "button_pad", Label: "Instant Photo", Sublabel: "Camera -> Clipboard", ColorHex: "#30D158", ActionId: "camera_request"),
+                        new CompanionWidget(Id: "clip_feed", Type: "feed", Label: "Quick Reply Snippets & Clipboard", SpanCols: 2, Feed: clips)
+                    ]);
+            }
 
             default:
             {
@@ -323,7 +541,8 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
                     [
                         new CompanionWidget(Id: "clip_feed", Type: "feed", Label: "Shared Clipboard History", SpanCols: 2, Feed: clips),
                         new CompanionWidget(Id: "btn_cam", Type: "button_pad", Label: "Continuity Camera", Sublabel: "Shoot -> Clipboard", ColorHex: "#30D158", ActionId: "camera_request"),
-                        new CompanionWidget(Id: "btn_portal", Type: "button_pad", Label: "Desktop Lock", Sublabel: "Screen Saver / Lock", ColorHex: "#FF9F0A", ActionId: "media.toggle", Payload: "lock")
+                        new CompanionWidget(Id: "btn_shot", Type: "button_pad", Label: "Quick Screenshot", Sublabel: "Win+Shift+S", ColorHex: "#0A84FF", ActionId: "deck:screenshot", Payload: "deck:screenshot"),
+                        new CompanionWidget(Id: "btn_portal", Type: "button_pad", Label: "Desktop Lock", Sublabel: "Lock Screen", ColorHex: "#FF9F0A", ActionId: "deck:lock", Payload: "deck:lock")
                     ]);
             }
         }
@@ -335,10 +554,16 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
             return "minecraft";
 
         string proc = (processName ?? "").Trim().ToLowerInvariant();
-        if (proc is "code" or "devenv" or "rider64" or "idea64" or "windowsterminal" or "wt")
+        if (proc is "code" or "devenv" or "rider64" or "idea64" or "windowsterminal" or "wt" or "cursor" or "windsurf")
             return "vscode";
-        if (proc is "photoshop" or "illustrator" or "premiere" or "resolve" or "blender" or "figma" or "krita")
+        if (proc is "photoshop" or "illustrator" or "premiere" or "adobe premiere pro" or "resolve" or "blender" or "capcut" or "figma" or "krita" or "afterfx")
             return "creative";
+        if (proc is "discord" or "zalo" or "telegram" or "slack" or "messenger" or "teams" or "ms-teams")
+            return "chat";
+        if (proc is "chrome" or "msedge" or "firefox" or "brave" or "opera" or "vivaldi" or "arc" or "notion" or "obsidian")
+            return "browser";
+        if (proc is "league of legends" or "valorant-win64-shipping" or "eldenring" or "genshinimpact" or "cs2" or "dota2" or "overwatch" or "cyberpunk2077" or "gta5" or "r5apex" or "fortniteclient-win64-shipping" or "starrail" or "terraria" or "stardew valley" or "robloxplayerbeta")
+            return "game";
         return "default";
     }
 

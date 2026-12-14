@@ -12,6 +12,9 @@ public sealed partial class CompanionSurfacePage : Page
     private readonly LocalizationService text;
     private bool suppressEvents;
 
+    private JsonElement[] lastWindows = [];
+    private string? lastDeviceId;
+
     public CompanionSurfacePage(DaemonClient daemon, LocalizationService localization)
     {
         this.daemon = daemon;
@@ -30,12 +33,76 @@ public sealed partial class CompanionSurfacePage : Page
             "Adaptive second screen (Minecraft Inventory without E, VS Code, Desktop), Off-Screen Window Portal, and Continuity Camera.",
             "Màn hình phụ thích ứng (túi đồ Minecraft không cần ấn E, VS Code, Desktop), Chiếu cửa sổ ẩn nền và Continuity Camera.");
         RefreshButton.Content = L("Refresh", "Làm mới");
+        QuickTestHeaderText.Text = L("Quick Test on iPhone", "Test nhanh trên iPhone");
+        QuickTestDescText.Text = L(
+            "Trigger an instant Full-Screen Companion pop-over on connected iPhones without launching a game first.",
+            "Đẩy ngay giao diện Companion toàn màn hình sang iPhone để thử nghiệm tức thì.");
+        TestMinecraftButton.Content = L("Test Minecraft Inventory (Demo)", "Test Túi đồ Minecraft (Demo)");
+        TestPortalButton.Content = L("Project Background Window Now (Portal HD)", "Chiếu cửa sổ nền ngay (Portal HD)");
+        TestAutoButton.Content = L("Return to Auto by App", "Về chế độ Tự động theo App");
         ApiHeaderText.Text = L("Local Plugin API & Foreground Context", "API Plugin cục bộ & Ứng dụng đang mở");
         DevicesHeaderText.Text = L("Per-Device Surface & Off-Screen Portal Assignment", "Gán chế độ hiển thị riêng cho từng iPhone");
         WindowsHeaderText.Text = L("Capturable Background Windows (PrintWindow Off-Screen Projection)", "Danh sách cửa sổ nền có thể chiếu ngầm");
     }
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
+
+    private async void OnTestMinecraftClick(object sender, RoutedEventArgs e)
+        => await PushQuickTestAsync("minecraft_demo", null,
+            L("Minecraft Demo HUD pushed to iPhone.", "Đã đẩy Túi đồ Minecraft Demo lên iPhone."));
+
+    private async void OnTestPortalClick(object sender, RoutedEventArgs e)
+    {
+        string? pickWin = null;
+        foreach (var w in lastWindows)
+        {
+            if (w.Bool("isOccluded"))
+            {
+                pickWin = w.Str("windowId", "");
+                break;
+            }
+        }
+        if (string.IsNullOrWhiteSpace(pickWin) && lastWindows.Length > 0)
+            pickWin = lastWindows[0].Str("windowId", "");
+
+        if (string.IsNullOrWhiteSpace(pickWin))
+        {
+            StatusInfoBar.Severity = InfoBarSeverity.Warning;
+            StatusInfoBar.Title = L("No capturable window found", "Không tìm thấy cửa sổ nền");
+            StatusInfoBar.Message = L("Open another desktop window (Discord, Browser, Terminal) then Refresh.", "Hãy mở thêm 1 cửa sổ khác (Discord, Trình duyệt, Terminal) rồi bấm Làm mới.");
+            StatusInfoBar.IsOpen = true;
+            return;
+        }
+
+        await PushQuickTestAsync("window_portal", pickWin,
+            L("HD Window Portal pushed full-screen to iPhone.", "Đã bật Chiếu cửa sổ nền HD toàn màn hình trên iPhone."));
+    }
+
+    private async void OnTestAutoClick(object sender, RoutedEventArgs e)
+        => await PushQuickTestAsync("auto", null,
+            L("Restored Auto Companion by Foreground App.", "Đã đưa iPhone về chế độ Tự động theo App."));
+
+    private async Task PushQuickTestAsync(string preset, string? windowId, string successMessage)
+    {
+        try
+        {
+            var next = await daemon.CallAsync(
+                DaemonOperations.CompanionTestPush,
+                new CompanionTestDto(lastDeviceId ?? "*", preset, windowId));
+            RenderSnapshot(next);
+            StatusInfoBar.Severity = InfoBarSeverity.Success;
+            StatusInfoBar.Title = successMessage;
+            StatusInfoBar.Message = L("Check your connected iPhone screen.", "Kiểm tra trực tiếp trên màn hình iPhone.");
+            StatusInfoBar.IsOpen = true;
+        }
+        catch (Exception ex)
+        {
+            StatusInfoBar.Severity = InfoBarSeverity.Warning;
+            StatusInfoBar.Title = L("Quick test failed", "Không thể đẩy bài test");
+            StatusInfoBar.Message = ex.Message;
+            StatusInfoBar.IsOpen = true;
+        }
+    }
 
     private async Task RefreshAsync()
     {
@@ -80,7 +147,10 @@ public sealed partial class CompanionSurfacePage : Page
                     "Chưa có plugin ngoài nào (mở Minecraft kèm mod Fabric BackThreadMC để đẩy túi đồ trực tiếp).");
 
             var windows = snap.Items("windows").ToArray();
-            RenderDevices(snap.Items("devices").ToArray(), windows);
+            var devices = snap.Items("devices").ToArray();
+            lastWindows = windows;
+            lastDeviceId = devices.FirstOrDefault().ValueKind == JsonValueKind.Object ? devices[0].Str("deviceId", "*") : "*";
+            RenderDevices(devices, windows);
             RenderWindows(windows);
         }
         finally
@@ -121,8 +191,12 @@ public sealed partial class CompanionSurfacePage : Page
             var modeBox = new ComboBox { MinWidth = 170 };
             modeBox.Items.Add(new ComboBoxItem { Content = L("Auto by Active App", "Tự động theo App"), Tag = "auto" });
             modeBox.Items.Add(new ComboBoxItem { Content = L("Lock: Minecraft HUD", "Khóa: Túi đồ Minecraft"), Tag = "locked:minecraft" });
-            modeBox.Items.Add(new ComboBoxItem { Content = L("Lock: Desktop & Clipboard", "Khóa: Desktop & Clipboard"), Tag = "locked:default" });
+            modeBox.Items.Add(new ComboBoxItem { Content = L("Lock: Game Macro HUD", "Khóa: Macro Game"), Tag = "locked:game" });
             modeBox.Items.Add(new ComboBoxItem { Content = L("Lock: VS Code Deck", "Khóa: VS Code Deck"), Tag = "locked:vscode" });
+            modeBox.Items.Add(new ComboBoxItem { Content = L("Lock: Browser & Video", "Khóa: Trình duyệt & Video"), Tag = "locked:browser" });
+            modeBox.Items.Add(new ComboBoxItem { Content = L("Lock: Creative Dial", "Khóa: Đồ họa (Dial)"), Tag = "locked:creative" });
+            modeBox.Items.Add(new ComboBoxItem { Content = L("Lock: Chat & Voice", "Khóa: Chat (Discord/Zalo)"), Tag = "locked:chat" });
+            modeBox.Items.Add(new ComboBoxItem { Content = L("Lock: Desktop & Clipboard", "Khóa: Desktop & Clipboard"), Tag = "locked:default" });
             modeBox.Items.Add(new ComboBoxItem { Content = L("Off-Screen Window Portal", "Chiếu cửa sổ ẩn nền"), Tag = "window_portal" });
 
             string targetTag = mode == "window_portal"

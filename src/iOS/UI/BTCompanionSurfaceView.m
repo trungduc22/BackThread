@@ -21,16 +21,21 @@
 @end
 
 @implementation BTCompanionSurfaceView {
+    UIView *_headerCard;
     UILabel *_titleLabel;
     UILabel *_subtitleLabel;
     UIButton *_cameraButton;
     UIScrollView *_scrollView;
     UIStackView *_widgetsStack;
     BTPortalSurfaceView *_portalView;
+    NSLayoutConstraint *_headerTrailingConstraint;
+    NSArray<NSLayoutConstraint *> *_fullBleedPortalConstraints;
 
     NSDictionary *_currentDocument;
     NSArray<NSDictionary *> *_clipboardHistory;
-    NSMutableDictionary<NSString *, NSString *> *_dialWidgets;
+    NSMutableDictionary<NSString *, UILabel *> *_dialLabels;
+    NSMutableDictionary<NSString *, NSString *> *_dialTitles;
+    NSMutableDictionary<NSString *, NSString *> *_dialPayloads;
     NSString *_activeProfileId;
 }
 
@@ -43,7 +48,9 @@
     if (self) {
         _activeProfileId = @"default";
         _clipboardHistory = @[];
-        _dialWidgets = [NSMutableDictionary new];
+        _dialLabels = [NSMutableDictionary new];
+        _dialTitles = [NSMutableDictionary new];
+        _dialPayloads = [NSMutableDictionary new];
         self.backgroundColor = [BTTheme canvasColor];
 
         _portalView = [BTPortalSurfaceView new];
@@ -66,20 +73,20 @@
 }
 
 - (void)setupLayout {
-    UIView *headerCard = [UIView new];
-    headerCard.backgroundColor = [BTTheme elevatedColor];
-    headerCard.layer.cornerRadius = 14.0;
-    headerCard.translatesAutoresizingMaskIntoConstraints = NO;
-    [self addSubview:headerCard];
+    _headerCard = [UIView new];
+    _headerCard.backgroundColor = [BTTheme elevatedColor];
+    _headerCard.layer.cornerRadius = 14.0;
+    _headerCard.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_headerCard];
 
     _titleLabel = [BTTheme labelWithSize:17.0 weight:UIFontWeightBold color:[BTTheme textPrimary]];
     _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [headerCard addSubview:_titleLabel];
+    [_headerCard addSubview:_titleLabel];
 
     _subtitleLabel = [BTTheme labelWithSize:12.0 weight:UIFontWeightRegular color:[BTTheme textSecondary]];
     _subtitleLabel.numberOfLines = 2;
     _subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [headerCard addSubview:_subtitleLabel];
+    [_headerCard addSubview:_subtitleLabel];
 
     _cameraButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [_cameraButton setTitle:@"Camera" forState:UIControlStateNormal];
@@ -90,7 +97,7 @@
     _cameraButton.contentEdgeInsets = UIEdgeInsetsMake(6, 10, 6, 10);
     _cameraButton.translatesAutoresizingMaskIntoConstraints = NO;
     [_cameraButton addTarget:self action:@selector(cameraPressed) forControlEvents:UIControlEventTouchUpInside];
-    [headerCard addSubview:_cameraButton];
+    [_headerCard addSubview:_cameraButton];
 
     _scrollView = [UIScrollView new];
     _scrollView.alwaysBounceVertical = YES;
@@ -103,25 +110,33 @@
     _widgetsStack.translatesAutoresizingMaskIntoConstraints = NO;
     [_scrollView addSubview:_widgetsStack];
 
-    UILayoutGuide *safe = self.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[
-        [headerCard.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
-        [headerCard.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
-        [headerCard.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
+    _fullBleedPortalConstraints = @[
+        [_portalView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [_portalView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [_portalView.topAnchor constraintEqualToAnchor:self.topAnchor],
+        [_portalView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor]
+    ];
 
-        [_titleLabel.topAnchor constraintEqualToAnchor:headerCard.topAnchor constant:10],
-        [_titleLabel.leadingAnchor constraintEqualToAnchor:headerCard.leadingAnchor constant:12],
+    UILayoutGuide *safe = self.safeAreaLayoutGuide;
+    _headerTrailingConstraint = [_headerCard.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12];
+    [NSLayoutConstraint activateConstraints:@[
+        [_headerCard.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [_headerCard.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        _headerTrailingConstraint,
+
+        [_titleLabel.topAnchor constraintEqualToAnchor:_headerCard.topAnchor constant:10],
+        [_titleLabel.leadingAnchor constraintEqualToAnchor:_headerCard.leadingAnchor constant:12],
         [_titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_cameraButton.leadingAnchor constant:-8],
 
         [_subtitleLabel.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:2],
-        [_subtitleLabel.leadingAnchor constraintEqualToAnchor:headerCard.leadingAnchor constant:12],
+        [_subtitleLabel.leadingAnchor constraintEqualToAnchor:_headerCard.leadingAnchor constant:12],
         [_subtitleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_cameraButton.leadingAnchor constant:-8],
-        [_subtitleLabel.bottomAnchor constraintEqualToAnchor:headerCard.bottomAnchor constant:-10],
+        [_subtitleLabel.bottomAnchor constraintEqualToAnchor:_headerCard.bottomAnchor constant:-10],
 
-        [_cameraButton.centerYAnchor constraintEqualToAnchor:headerCard.centerYAnchor],
-        [_cameraButton.trailingAnchor constraintEqualToAnchor:headerCard.trailingAnchor constant:-12],
+        [_cameraButton.centerYAnchor constraintEqualToAnchor:_headerCard.centerYAnchor],
+        [_cameraButton.trailingAnchor constraintEqualToAnchor:_headerCard.trailingAnchor constant:-12],
 
-        [_scrollView.topAnchor constraintEqualToAnchor:headerCard.bottomAnchor constant:10],
+        [_scrollView.topAnchor constraintEqualToAnchor:_headerCard.bottomAnchor constant:10],
         [_scrollView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
         [_scrollView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
         [_scrollView.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
@@ -131,6 +146,13 @@
         [_widgetsStack.leadingAnchor constraintEqualToAnchor:_scrollView.frameLayoutGuide.leadingAnchor constant:12],
         [_widgetsStack.trailingAnchor constraintEqualToAnchor:_scrollView.frameLayoutGuide.trailingAnchor constant:-12]
     ]];
+}
+
+- (void)setFullScreenOverlayMode:(BOOL)fullScreenOverlayMode {
+    if (_fullScreenOverlayMode == fullScreenOverlayMode) return;
+    _fullScreenOverlayMode = fullScreenOverlayMode;
+    _headerTrailingConstraint.constant = fullScreenOverlayMode ? -142.0 : -12.0;
+    [self rebuildWidgets];
 }
 
 - (void)cameraPressed {
@@ -159,12 +181,45 @@
 }
 
 - (void)rebuildWidgets {
+    [NSLayoutConstraint deactivateConstraints:_fullBleedPortalConstraints];
+    if (_portalView.superview == self) {
+        [_portalView removeFromSuperview];
+    }
+
     for (UIView *v in [_widgetsStack.arrangedSubviews copy]) {
         [_widgetsStack removeArrangedSubview:v];
         [v removeFromSuperview];
     }
+    [_dialLabels removeAllObjects];
+    [_dialTitles removeAllObjects];
+    [_dialPayloads removeAllObjects];
 
     NSArray *widgets = [_currentDocument[@"widgets"] isKindOfClass:NSArray.class] ? _currentDocument[@"widgets"] : @[];
+    NSDictionary *firstPortal = nil;
+    for (id raw in widgets) {
+        if (![raw isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *w = raw;
+        if ([w[@"type"] isKindOfClass:NSString.class] && [[w[@"type"] lowercaseString] isEqualToString:@"window_portal"]) {
+            firstPortal = w;
+            break;
+        }
+    }
+
+    if (_fullScreenOverlayMode && firstPortal && (widgets.count == 1 || [_activeProfileId isEqualToString:@"window_portal"])) {
+        NSString *wid = [firstPortal[@"portalWindowId"] isKindOfClass:NSString.class] ? firstPortal[@"portalWindowId"] : @"";
+        _portalView.windowId = wid;
+        [_portalView setFullBleed:YES];
+        _headerCard.hidden = YES;
+        _scrollView.hidden = YES;
+        [self addSubview:_portalView];
+        [NSLayoutConstraint activateConstraints:_fullBleedPortalConstraints];
+        return;
+    }
+
+    [_portalView setFullBleed:NO];
+    _headerCard.hidden = NO;
+    _scrollView.hidden = NO;
+
     for (id raw in widgets) {
         if (![raw isKindOfClass:NSDictionary.class]) continue;
         NSDictionary *w = raw;
@@ -427,6 +482,7 @@
 
     NSString *wid = [w[@"id"] isKindOfClass:NSString.class] ? w[@"id"] : @"dial";
     NSString *label = [w[@"label"] isKindOfClass:NSString.class] ? w[@"label"] : @"Dial";
+    NSString *payload = [w[@"payload"] isKindOfClass:NSString.class] ? w[@"payload"] : nil;
     float val = [w[@"value"] isKindOfClass:NSNumber.class] ? [w[@"value"] floatValue] : 50.0f;
     float maxVal = [w[@"maxValue"] isKindOfClass:NSNumber.class] ? MAX(1.0f, [w[@"maxValue"] floatValue]) : 100.0f;
 
@@ -440,7 +496,9 @@
     slider.maximumValue = maxVal;
     slider.value = val;
     slider.accessibilityIdentifier = wid;
-    _dialWidgets[wid] = wid;
+    _dialLabels[wid] = lbl;
+    _dialTitles[wid] = label;
+    if (payload) _dialPayloads[wid] = payload;
     slider.translatesAutoresizingMaskIntoConstraints = NO;
     [slider addTarget:self action:@selector(dialChanged:) forControlEvents:UIControlEventValueChanged];
     [card addSubview:slider];
@@ -458,8 +516,11 @@
 
 - (void)dialChanged:(UISlider *)sender {
     NSString *wid = sender.accessibilityIdentifier ?: @"dial";
+    UILabel *lbl = _dialLabels[wid];
+    NSString *title = _dialTitles[wid] ?: @"Dial";
+    if (lbl) lbl.text = [NSString stringWithFormat:@"%@: %.0f", title, sender.value];
     if (self.onSurfaceEvent) {
-        self.onSurfaceEvent(_activeProfileId ?: @"default", wid, @"dial_change", nil, @(sender.value), nil);
+        self.onSurfaceEvent(_activeProfileId ?: @"default", wid, @"dial_change", nil, @(sender.value), _dialPayloads[wid]);
     }
 }
 

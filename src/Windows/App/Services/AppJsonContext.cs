@@ -64,6 +64,7 @@ internal sealed record MeshTransferCancelRequestDto(string TransferId);
 internal sealed record MeshClipboardSetDto(bool? Enabled = null, bool? SyncImages = null);
 internal sealed record MeshClipboardPushDto(string? Text = null, string? HistoryItemId = null);
 internal sealed record CompanionAssignDto(string DeviceId, string Mode, string? ProfileId = null, string? PortalWindowId = null);
+internal sealed record CompanionTestDto(string DeviceId, string Preset, string? PortalWindowId = null);
 internal sealed partial record DashboardPeer(string PeerId, string DeviceId, string PcId, string Route,
     long Generation, float Gain, bool Muted, int PacketMs, bool Selected, bool MixerSupported);
 internal sealed partial record DashboardPeerLease(DashboardPeer Peer, string[] Capabilities, int TtlSeconds);
@@ -118,6 +119,7 @@ internal sealed record LogsResponse(string[] Lines);
 [JsonSerializable(typeof(MeshClipboardSetDto))]
 [JsonSerializable(typeof(MeshClipboardPushDto))]
 [JsonSerializable(typeof(CompanionAssignDto))]
+[JsonSerializable(typeof(CompanionTestDto))]
 [JsonSerializable(typeof(LogsResponse))]
 [JsonSerializable(typeof(UiPrefs))]
 [JsonSerializable(typeof(AppSelfTestResult))]
@@ -197,6 +199,7 @@ internal static class AppIpcContract
         [DaemonOperations.CompanionWindowsList] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.CompanionCameraRequest] = new(Json.DeviceRequest, Json.JsonElement),
         [DaemonOperations.CompanionSurfacePush] = new(Json.JsonElement, Json.JsonElement),
+        [DaemonOperations.CompanionTestPush] = new(Json.CompanionTestDto, Json.JsonElement),
         [LopitanCore.Abstractions.InterAppOperations.GestureSnapshotQuery] = new(Json.EmptyRequest,
             LopitanCore.Abstractions.CognitiveJsonContext.Default.GestureSnapshot),
         [LopitanCore.Abstractions.InterAppOperations.SenseSnapshotQuery] = new(Json.EmptyRequest,
@@ -217,7 +220,7 @@ internal static class AppIpcContract
 
     internal static int Verify(bool requireReflectionDisabled)
     {
-        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 71 ||
+        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 72 ||
             DaemonOperations.All.Distinct(StringComparer.Ordinal).Count() != Operations.Count ||
             !DaemonOperations.All.All(Operations.ContainsKey))
             throw new InvalidOperationException("App IPC metadata or reflection configuration differs from the daemon allowlist.");
@@ -292,6 +295,7 @@ internal static class AppIpcContract
         JsonTypeInfo<MeshClipboardSetDto> => new MeshClipboardSetDto(Enabled: true, SyncImages: true),
         JsonTypeInfo<MeshClipboardPushDto> => new MeshClipboardPushDto(Text: "hello"),
         JsonTypeInfo<CompanionAssignDto> => new CompanionAssignDto("iphone", "auto", "minecraft"),
+        JsonTypeInfo<CompanionTestDto> => new CompanionTestDto("*", "minecraft_demo"),
         JsonTypeInfo<JsonElement> => JsonDocument.Parse("""{"profileId":"test","title":"Test","subtitle":"","source":"test","revision":1,"columns":2,"widgets":[]}""").RootElement.Clone(),
         _ => throw new InvalidOperationException("Missing app request fixture.")
     };

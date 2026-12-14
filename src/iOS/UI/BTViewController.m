@@ -1,6 +1,7 @@
 #import "BTViewController.h"
 #import "BTTheme.h"
 #import "BTCompanionSurfaceView.h"
+#import "BTFloatingMediaDock.h"
 #import "BTVideoSurfaceView.h"
 #import "BTNowPlayingView.h"
 #import "BTQuickActionsView.h"
@@ -400,6 +401,11 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     BTActionsHostViewController *_actionsVC;
     BTActivityTableViewController *_activityVC;
     BTSettingsTableViewController *_settingsVC;
+    UIView *_companionOverlayView;
+    BTCompanionSurfaceView *_overlayCompanionView;
+    BTFloatingMediaDock *_floatingMediaDock;
+    NSString *_lastCompanionSignature;
+    NSString *_dismissedOverlaySignature;
     BTNotificationOverlayView *_notificationOverlay;
     BOOL _continuityCameraMode;
 
@@ -466,17 +472,24 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     agent.portalFrameReceived = ^(uint16_t portalId, uint16_t width, uint16_t height, NSData *jpegData) {
         (void)portalId;
         BTViewController *strong = weakSelf;
-        if (strong && strong->_companionVC.companionView) {
+        if (!strong) return;
+        if (strong->_companionVC.companionView) {
             [strong->_companionVC.companionView updatePortalJpegData:jpegData width:width height:height];
+        }
+        if (strong->_overlayCompanionView) {
+            [strong->_overlayCompanionView updatePortalJpegData:jpegData width:width height:height];
         }
     };
 
     if (_mediaVC.nowPlayingView) {
         [_mediaVC.nowPlayingView updateVolume:[agent currentVolume]];
     }
-    if (_companionVC.companionView && agent.clipboardSync) {
-        [_companionVC.companionView updateClipboardHistory:[agent.clipboardSync historySnapshot]];
+    if (agent.clipboardSync) {
+        NSArray<NSDictionary *> *hist = [agent.clipboardSync historySnapshot];
+        [_companionVC.companionView updateClipboardHistory:hist];
+        [_overlayCompanionView updateClipboardHistory:hist];
     }
+    [self refreshFloatingMediaDock];
 }
 
 - (void)viewDidLoad {
@@ -496,6 +509,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     _keepAwake = YES;
 
     [self setupNativeTabs];
+    [self setupCompanionOverlay];
     [self setupNotificationOverlay];
     [self setupNativeNotifications];
     [self loadNotificationHistory];
@@ -558,6 +572,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         if (strong->_directPlayer.independentActive) {
             [strong->_directPlayer applyAudioFocusMute:(value <= 0.001f) volume:value];
         }
+        [strong refreshFloatingMediaDock];
     };
     np.onIdleDimChanged = ^(BOOL dimmed, NSTimeInterval duration) {
         BTViewController *strong = weakSelf;
@@ -584,36 +599,7 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     _companionVC = [BTCompanionHostViewController new];
     [_companionVC loadViewIfNeeded];
     _companionVC.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
-    BTCompanionSurfaceView *cv = _companionVC.companionView;
-    cv.onSurfaceEvent = ^(NSString *profileId, NSString *widgetId, NSString *action, NSNumber * _Nullable slotIndex, NSNumber * _Nullable value, NSString * _Nullable payload) {
-        NSMutableDictionary *ev = [@{
-            @"deviceId": @"iphone",
-            @"profileId": profileId ?: @"default",
-            @"widgetId": widgetId ?: @"",
-            @"action": action ?: @"tap",
-            @"timestampMs": @((int64_t)(NSDate.date.timeIntervalSince1970 * 1000.0))
-        } mutableCopy];
-        if (slotIndex) ev[@"slotIndex"] = slotIndex;
-        if (value) ev[@"value"] = value;
-        if (payload) ev[@"payload"] = payload;
-        [weakSelf.agent sendControlMessage:@"companion.surface.event" body:ev channel:1];
-    };
-    cv.onPortalTouch = ^(NSString *windowId, NSString *kind, double normX, double normY, double deltaY) {
-        [weakSelf.agent sendControlMessage:@"companion.portal.touch" body:@{
-            @"windowId": windowId ?: @"",
-            @"kind": kind ?: @"tap",
-            @"normX": @(normX),
-            @"normY": @(normY),
-            @"deltaY": @(deltaY)
-        } channel:1];
-    };
-    cv.onCameraTapped = ^{ [weakSelf presentContinuityCamera]; };
-    cv.onClipboardPasteTapped = ^(NSString *itemId) {
-        [weakSelf.agent.clipboardSync pasteHistoryItemId:itemId];
-    };
-    cv.onDropToLiteChatTapped = ^(NSString * _Nullable textPayload) {
-        [weakSelf dropPayloadToLiteChat:textPayload];
-    };
+    [self configureCompanionSurfaceView:_companionVC.companionView];
 
     _actionsVC = [BTActionsHostViewController new];
     [_actionsVC loadViewIfNeeded];
@@ -667,6 +653,138 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     ];
 }
 
+- (void)configureCompanionSurfaceView:(BTCompanionSurfaceView *)cv {
+    __weak typeof(self) weakSelf = self;
+    cv.onSurfaceEvent = ^(NSString *profileId, NSString *widgetId, NSString *action, NSNumber * _Nullable slotIndex, NSNumber * _Nullable value, NSString * _Nullable payload) {
+        NSMutableDictionary *ev = [@{
+            @"deviceId": @"iphone",
+            @"profileId": profileId ?: @"default",
+            @"widgetId": widgetId ?: @"",
+            @"action": action ?: @"tap",
+            @"timestampMs": @((int64_t)(NSDate.date.timeIntervalSince1970 * 1000.0))
+        } mutableCopy];
+        if (slotIndex) ev[@"slotIndex"] = slotIndex;
+        if (value) ev[@"value"] = value;
+        if (payload) ev[@"payload"] = payload;
+        [weakSelf.agent sendControlMessage:@"companion.surface.event" body:ev channel:1];
+    };
+    cv.onPortalTouch = ^(NSString *windowId, NSString *kind, double normX, double normY, double deltaY) {
+        [weakSelf.agent sendControlMessage:@"companion.portal.touch" body:@{
+            @"windowId": windowId ?: @"",
+            @"kind": kind ?: @"tap",
+            @"normX": @(normX),
+            @"normY": @(normY),
+            @"deltaY": @(deltaY)
+        } channel:1];
+    };
+    cv.onCameraTapped = ^{ [weakSelf presentContinuityCamera]; };
+    cv.onClipboardPasteTapped = ^(NSString *itemId) {
+        [weakSelf.agent.clipboardSync pasteHistoryItemId:itemId];
+    };
+    cv.onDropToLiteChatTapped = ^(NSString * _Nullable textPayload) {
+        [weakSelf dropPayloadToLiteChat:textPayload];
+    };
+}
+
+- (void)setupCompanionOverlay {
+    _companionOverlayView = [UIView new];
+    _companionOverlayView.hidden = YES;
+    _companionOverlayView.backgroundColor = [BTTheme canvasColor];
+    _companionOverlayView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_companionOverlayView];
+    [NSLayoutConstraint activateConstraints:@[
+        [_companionOverlayView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [_companionOverlayView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [_companionOverlayView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [_companionOverlayView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
+    ]];
+
+    _overlayCompanionView = [BTCompanionSurfaceView new];
+    _overlayCompanionView.fullScreenOverlayMode = YES;
+    _overlayCompanionView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self configureCompanionSurfaceView:_overlayCompanionView];
+    [_companionOverlayView addSubview:_overlayCompanionView];
+    [NSLayoutConstraint activateConstraints:@[
+        [_overlayCompanionView.leadingAnchor constraintEqualToAnchor:_companionOverlayView.leadingAnchor],
+        [_overlayCompanionView.trailingAnchor constraintEqualToAnchor:_overlayCompanionView.trailingAnchor],
+        [_overlayCompanionView.topAnchor constraintEqualToAnchor:_companionOverlayView.topAnchor],
+        [_overlayCompanionView.bottomAnchor constraintEqualToAnchor:_companionOverlayView.bottomAnchor]
+    ]];
+
+    __weak typeof(self) weakSelf = self;
+    _floatingMediaDock = [BTFloatingMediaDock new];
+    [_floatingMediaDock installInSuperview:_companionOverlayView];
+    _floatingMediaDock.onPlayPauseTapped = ^{ [weakSelf handlePlayPause]; };
+    _floatingMediaDock.onPreviousTapped = ^{ [weakSelf sendWindowsMediaCommand:@"previous" seconds:0]; };
+    _floatingMediaDock.onNextTapped = ^{ [weakSelf sendWindowsMediaCommand:@"next" seconds:0]; };
+    _floatingMediaDock.onVolumeChanged = ^(float value) {
+        BTViewController *strong = weakSelf;
+        if (!strong) return;
+        [strong.agent setPhoneVolume:value];
+        if (strong->_directPlayer.independentActive) {
+            [strong->_directPlayer applyAudioFocusMute:(value <= 0.001f) volume:value];
+        }
+        [strong->_mediaVC.nowPlayingView updateVolume:value];
+    };
+    _floatingMediaDock.onOpenMediaVideoTapped = ^{
+        BTViewController *strong = weakSelf;
+        if (!strong) return;
+        [strong setCompanionOverlayVisible:NO recordDismissal:YES];
+        strong.selectedIndex = BTTabMedia;
+        if (strong->_directPlayer.hasVideoTrack || [strong->_latestPlayerSnapshot[@"readyForDisplay"] boolValue]) {
+            [strong presentNativeVideoPlayer];
+        }
+    };
+    _floatingMediaDock.onDismissOverlayTapped = ^{
+        [weakSelf setCompanionOverlayVisible:NO recordDismissal:YES];
+    };
+    [self refreshFloatingMediaDock];
+}
+
+- (BOOL)shouldAutoPopoverProfile:(NSString *)profileId {
+    NSString *pid = [profileId lowercaseString];
+    return [pid isEqualToString:@"minecraft"] ||
+           [pid isEqualToString:@"window_portal"] ||
+           [pid isEqualToString:@"game"] ||
+           [pid isEqualToString:@"vscode"] ||
+           [pid isEqualToString:@"browser"] ||
+           [pid isEqualToString:@"creative"] ||
+           [pid isEqualToString:@"chat"];
+}
+
+- (void)setCompanionOverlayVisible:(BOOL)visible recordDismissal:(BOOL)recordDismissal {
+    if (visible && _fullscreenVideo) return;
+    if (!visible && recordDismissal && _lastCompanionSignature.length) {
+        _dismissedOverlaySignature = [_lastCompanionSignature copy];
+    }
+    if (_companionOverlayView) {
+        _companionOverlayView.hidden = !visible;
+        if (visible) {
+            [self.view bringSubviewToFront:_companionOverlayView];
+        }
+    }
+    if (_notificationOverlay) {
+        [self.view bringSubviewToFront:_notificationOverlay];
+    }
+    [self updateTabBarVisibilityForSize:self.view.bounds.size];
+    [self setNeedsStatusBarAppearanceUpdate];
+}
+
+- (void)refreshFloatingMediaDock {
+    if (!_floatingMediaDock) return;
+    NSDictionary *session = [_latestHostMediaState[@"session"] isKindOfClass:NSDictionary.class] ? _latestHostMediaState[@"session"] : @{};
+    BOOL indie = [_latestPlayerSnapshot[@"independentActive"] boolValue] || (_embedController != nil);
+    NSString *title = indie ? BTSafeStr(_latestPlayerSnapshot[@"title"], @"External PiP") : BTSafeStr(session[@"title"], @"");
+    NSString *artist = indie ? BTSafeStr(_latestPlayerSnapshot[@"artist"], @"Đang phát trên iPhone") : BTSafeStr(session[@"artist"], @"");
+    if (!title.length) title = _usbConnected ? @"PC đang kết nối" : @"BackThread Media";
+    if (!artist.length) artist = _usbConnected ? @"Sẵn sàng điều khiển" : @"Chờ kết nối";
+    BOOL playing = indie
+        ? [_latestPlayerSnapshot[@"isPlaying"] boolValue]
+        : [BTSafeStr(session[@"state"], @"") isEqualToString:@"Playing"];
+    float vol = _agent ? [_agent currentVolume] : 1.0f;
+    [_floatingMediaDock updateTitle:title artist:artist playing:playing volume:vol];
+}
+
 - (void)setupNotificationOverlay {
     __weak typeof(self) weakSelf = self;
     _notificationOverlay = [BTNotificationOverlayView new];
@@ -693,7 +811,8 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 
 - (void)updateTabBarVisibilityForSize:(CGSize)size {
     BOOL landscape = size.width > size.height;
-    BOOL hideBar = (self.selectedIndex == BTTabMedia) && (_fullscreenVideo || landscape);
+    BOOL overlayShown = (_companionOverlayView != nil && !_companionOverlayView.hidden);
+    BOOL hideBar = overlayShown || ((self.selectedIndex == BTTabMedia) && (_fullscreenVideo || landscape));
     if (self.tabBar.hidden != hideBar) {
         self.tabBar.hidden = hideBar;
     }
@@ -778,6 +897,9 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 - (void)setVideoFullscreen:(BOOL)fullscreen ambient:(BOOL)ambient {
     _fullscreenVideo = fullscreen;
     _ambientDimmed = fullscreen && ambient;
+    if (fullscreen) {
+        [self setCompanionOverlayVisible:NO recordDismissal:NO];
+    }
     self.selectedIndex = BTTabMedia;
     [self updateTabBarVisibilityForSize:self.view.bounds.size];
     [self updateVideoPresentation];
@@ -792,6 +914,9 @@ static UIColor *BTSubtleConnectedDotColor(void) {
 
 - (void)updateVideoPresentation {
     [_mediaVC updateVideoFullscreen:NO ambient:NO showCompact:NO];
+    if (_companionOverlayView && !_companionOverlayView.hidden) {
+        [self.view bringSubviewToFront:_companionOverlayView];
+    }
     [self.view bringSubviewToFront:_notificationOverlay];
 }
 
@@ -1158,18 +1283,27 @@ static UIColor *BTSubtleConnectedDotColor(void) {
             [self presentViewController:pkgAlert animated:YES completion:nil];
         }
     } else if ([type isEqualToString:@"companion.surface.update"]) {
-        [_companionVC.companionView updateSurfaceDocument:body ?: @{}];
-        NSString *pid = BTSafeStr(body[@"profileId"], @"");
-        if ([pid isEqualToString:@"minecraft"] || [pid isEqualToString:@"window_portal"]) {
-            if (self.selectedIndex == BTTabMedia && !_fullscreenVideo) {
-                self.selectedIndex = BTTabCompanion;
+        NSDictionary *doc = body ?: @{};
+        [_companionVC.companionView updateSurfaceDocument:doc];
+        [_overlayCompanionView updateSurfaceDocument:doc];
+        NSString *pid = BTSafeStr(doc[@"profileId"], @"default");
+        NSString *revStr = [doc[@"revision"] respondsToSelector:@selector(stringValue)] ? [doc[@"revision"] stringValue] : @"0";
+        NSString *sig = [NSString stringWithFormat:@"%@:%@", pid, revStr];
+        _lastCompanionSignature = sig;
+        if ([self shouldAutoPopoverProfile:pid]) {
+            if (![sig isEqualToString:_dismissedOverlaySignature] && !_fullscreenVideo) {
+                [self setCompanionOverlayVisible:YES recordDismissal:NO];
             }
+        } else {
+            _dismissedOverlaySignature = nil;
+            [self setCompanionOverlayVisible:NO recordDismissal:NO];
         }
     } else if ([type isEqualToString:@"companion.camera.request"]) {
         [self presentContinuityCamera];
     } else if ([type isEqualToString:@"clipboard.history"]) {
         NSArray *hist = [body[@"history"] isKindOfClass:NSArray.class] ? body[@"history"] : @[];
         [_companionVC.companionView updateClipboardHistory:hist];
+        [_overlayCompanionView updateClipboardHistory:hist];
     } else if ([type isEqualToString:@"filedrag.error"]) {
         NSString *err = BTSafeStr(body[@"error"], @"File drop failed");
         NSMutableDictionary *snap = [[_agent meshKvmStatusSnapshot] mutableCopy];
@@ -1400,6 +1534,7 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
                                            embedActive:(_embedController != nil)
                                            focusPolicy:_focusPolicy
                                              connected:_usbConnected];
+    [self refreshFloatingMediaDock];
     [_settingsVC setFocusPolicy:_focusPolicy qualityCap:_qualityCap keepAwake:_keepAwake];
     [self refreshAuxiliaryDiagnostics];
 }

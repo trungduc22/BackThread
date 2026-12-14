@@ -84,6 +84,11 @@ public sealed record CompanionAssignRequest(
     string? ProfileId = null,
     string? PortalWindowId = null);
 
+public sealed record CompanionTestRequest(
+    string DeviceId,
+    string Preset,
+    string? PortalWindowId = null);
+
 public sealed record CompanionStatusSnapshot(
     bool Enabled,
     string ApiUrl,

@@ -9,6 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)updateFrameWithJpegData:(NSData *)jpegData width:(uint16_t)width height:(uint16_t)height;
 - (void)clearFrame;
+- (void)setFullBleed:(BOOL)fullBleed;
 
 @end
 

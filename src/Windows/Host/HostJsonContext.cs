@@ -95,6 +95,7 @@ namespace BackThread.Host;
 [JsonSerializable(typeof(Companion.CompanionDeviceAssignment))]
 [JsonSerializable(typeof(Companion.CompanionDeviceAssignment[]))]
 [JsonSerializable(typeof(Companion.CompanionAssignRequest))]
+[JsonSerializable(typeof(Companion.CompanionTestRequest))]
 [JsonSerializable(typeof(Companion.CompanionStatusSnapshot))]
 [JsonSerializable(typeof(Companion.CompanionEventsResponse))]
 [JsonSerializable(typeof(Companion.CompanionHealthResponse))]
