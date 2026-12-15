@@ -185,7 +185,7 @@ public sealed partial class HostRuntime : IDisposable
         Cron.Log += msg => Log?.Invoke(msg);
         Cron.SendPeerRequestAsync = async (msgType, body, token) =>
         {
-            PeerSession? target = peers.SelectedPeer ?? peers.ReadyPeers().FirstOrDefault();
+            PeerSession? target = (peers.Selected is { Ready: true } sel ? sel : null) ?? peers.ReadyPeers().FirstOrDefault();
             if (target is null)
                 return null;
             var reply = await target.Connection.RequestAsync(
