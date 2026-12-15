@@ -14,6 +14,7 @@
 #if BT_BUILD_ROOTED
 #import "../HID/BTHidBridgeClient.h"
 #import "../HID/BackThreadHIDProtocol.h"
+#import "../CronDaemon/BTCronCore.h"
 #endif
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
@@ -194,6 +195,9 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
     float _lastObservedVolume;
     NSTimeInterval _lastPcVolumeTimestamp;
     NSTimeInterval _lastPhoneVolumeSentTimestamp;
+#if BT_BUILD_ROOTED
+    BTCronCore *_cronCore;
+#endif
 }
 
 - (instancetype)initWithKey:(NSData *)key storage:(NSString *)storage {
@@ -230,6 +234,7 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
             dispatch_async(dispatch_get_main_queue(), ^{ [weakSelfInit refreshCachedScreenMetricsOnMain]; });
         }
 #if BT_BUILD_ROOTED
+        _cronCore = [[BTCronCore alloc] init];
         _fileDropManager.onPillUpdate = ^(NSString * _Nullable label) {
             [[BTHidBridgeClient shared] showDragPill:label];
         };
@@ -1616,6 +1621,55 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
             else if ([type isEqual:@"companion.surface.update"] || [type isEqual:@"companion.camera.request"]) {
                 [self notify:type body:b];
                 if (rid) [self send:@"ok" body:@{@"received": @YES} reply:rid channel:h.channel peer:peer];
+            }
+            else if ([type isEqual:@"cron.sync"]) {
+#if BT_BUILD_ROOTED
+                NSArray *jobs = [b[@"jobs"] isKindOfClass:NSArray.class] ? b[@"jobs"] : @[];
+                NSError *syncErr = nil;
+                NSUInteger count = [_cronCore saveSchedules:jobs error:&syncErr];
+                if (syncErr) {
+                    if (rid) [self fail:syncErr.localizedDescription ?: @"Failed to write cron schedules" message:m channel:h.channel peer:peer];
+                } else {
+                    if (rid) [self send:@"ok" body:@{
+                        @"syncedCount": @(count),
+                        @"updatedAtUtc": [BTCronCore formatIsoUtc:[NSDate date]],
+                        @"dataDirectory": _cronCore.dataDirectory ?: @""
+                    } reply:rid channel:h.channel peer:peer];
+                }
+#else
+                if (rid) [self fail:@"Cron 24/7 daemon requires rooted BackThread build" message:m channel:h.channel peer:peer];
+#endif
+            }
+            else if ([type isEqual:@"cron.run_now"]) {
+#if BT_BUILD_ROOTED
+                NSString *jobId = [b[@"jobId"] isKindOfClass:NSString.class] ? b[@"jobId"] : nil;
+                NSDictionary *inlineJob = [b[@"job"] isKindOfClass:NSDictionary.class] ? b[@"job"] : nil;
+                uint16_t channel = h.channel;
+                BTCronCore *cron = _cronCore;
+                dispatch_async(_worker, ^{
+                    @autoreleasepool {
+                        NSDictionary *res = [cron runJobById:jobId inlineJob:inlineJob triggeredBy:@"pc.run_now" atUtc:[NSDate date]];
+                        if (rid) [self send:@"ok" body:res reply:rid channel:channel peer:peer];
+                    }
+                });
+#else
+                if (rid) [self fail:@"Cron 24/7 daemon requires rooted BackThread build" message:m channel:h.channel peer:peer];
+#endif
+            }
+            else if ([type isEqual:@"cron.logs"]) {
+#if BT_BUILD_ROOTED
+                NSUInteger limit = [b[@"limit"] respondsToSelector:@selector(unsignedIntegerValue)]
+                    ? MIN((NSUInteger)100, MAX((NSUInteger)1, [b[@"limit"] unsignedIntegerValue])) : 50;
+                NSArray *logs = [_cronCore loadLogsWithLimit:limit];
+                NSDictionary *st = [_cronCore loadState];
+                if (rid) [self send:@"ok" body:@{
+                    @"logs": logs ?: @[],
+                    @"daemonState": st ?: @{},
+                    @"dataDirectory": _cronCore.dataDirectory ?: @""
+                } reply:rid channel:h.channel peer:peer];
+#else
+                if (rid) [self fail:@"Cron 24/7 daemon requires rooted BackThread build" message:m channel:h.channel peer:peer];
+#endif
             }
             else if ([type isEqual:@"file.begin"]) {
                 if (dispatch_semaphore_wait(_fileSlots, DISPATCH_TIME_NOW) != 0) {

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using BackThread.App.Services;
 using BackThread.Desktop;
 using Microsoft.UI.Xaml;
@@ -9,6 +10,9 @@ public sealed partial class WorkersRulesPage : Page
 {
     private readonly DaemonClient daemon;
     private bool updatingProfile;
+    private string? editingJobId;
+    private string? editingTemplateId;
+    private JsonElement[] cachedTemplates = [];
 
     public WorkersRulesPage(DaemonClient daemon)
     {
@@ -18,6 +22,180 @@ public sealed partial class WorkersRulesPage : Page
     }
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
+
+    private void OnTemplateSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (CronTemplateCombo.SelectedItem is ComboBoxItem { Tag: string tid })
+        {
+            var found = cachedTemplates.FirstOrDefault(t => string.Equals(t.Str("id"), tid, StringComparison.OrdinalIgnoreCase));
+            if (found.ValueKind == JsonValueKind.Object)
+            {
+                CronTemplateDescText.Text = found.Str("description", "");
+            }
+        }
+    }
+
+    private void OnLoadTemplateClick(object sender, RoutedEventArgs e)
+    {
+        if (CronTemplateCombo.SelectedItem is not ComboBoxItem { Tag: string tid })
+            return;
+
+        var tmpl = cachedTemplates.FirstOrDefault(t => string.Equals(t.Str("id"), tid, StringComparison.OrdinalIgnoreCase));
+        if (tmpl.ValueKind != JsonValueKind.Object)
+            return;
+
+        editingJobId = null;
+        editingTemplateId = tid;
+        CronNameBox.Text = tmpl.Str("title", tid);
+        SelectComboTag(CronKindCombo, tmpl.Str("defaultScheduleKind", "interval"));
+        int mins = (int)(tmpl.Num("defaultIntervalMinutes") ?? 60);
+        CronIntervalBox.Text = Math.Max(1, mins).ToString();
+        CronTimeBox.Text = tmpl.Str("defaultTimeOfDay", "03:00");
+
+        string cmd = tmpl.Str("commandTemplate", "");
+        foreach (var param in tmpl.Items("parameters"))
+        {
+            string key = param.Str("key");
+            string def = param.Str("defaultValue");
+            if (!string.IsNullOrWhiteSpace(key))
+                cmd = cmd.Replace("{{" + key + "}}", def, StringComparison.Ordinal);
+        }
+        CronCommandBox.Text = cmd;
+        CronEnabledCheck.IsChecked = true;
+        ShowStatus(InfoBarSeverity.Informational, "Đã nạp mẫu tác vụ", $"Chỉnh tham số trong lệnh nếu cần rồi bấm 'Lưu & Ký SHA-256'.");
+    }
+
+    private void OnCronResetEditorClick(object sender, RoutedEventArgs e)
+    {
+        editingJobId = null;
+        editingTemplateId = null;
+        CronNameBox.Text = "";
+        CronCommandBox.Text = "";
+        CronIntervalBox.Text = "60";
+        CronTimeBox.Text = "03:00";
+        SelectComboTag(CronKindCombo, "interval");
+        SelectComboTag(CronPolicyCombo, "run_latest_once");
+        CronEnabledCheck.IsChecked = true;
+    }
+
+    private async void OnCronSaveClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string name = CronNameBox.Text.Trim();
+            string cmd = CronCommandBox.Text.Trim();
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(cmd))
+            {
+                ShowStatus(InfoBarSeverity.Warning, "Thiếu thông tin", "Vui lòng nhập Tên tác vụ và Lệnh Shell.");
+                return;
+            }
+
+            string kind = (CronKindCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "interval";
+            string policy = (CronPolicyCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "run_latest_once";
+            int interval = int.TryParse(CronIntervalBox.Text, out int iv) ? Math.Clamp(iv, 1, 525600) : 60;
+            string tod = string.IsNullOrWhiteSpace(CronTimeBox.Text) ? "03:00" : CronTimeBox.Text.Trim();
+
+            var req = new CronJobUpsertDto(
+                Id: editingJobId,
+                Name: name,
+                Enabled: CronEnabledCheck.IsChecked == true,
+                TemplateId: editingTemplateId,
+                ShellCommand: cmd,
+                WorkingDirectory: null,
+                ScheduleKind: kind,
+                IntervalMinutes: interval,
+                TimeOfDay: tod,
+                DaysOfWeek: [1, 2, 3, 4, 5, 6, 0],
+                DayOfMonth: 1,
+                RunAtUtc: null,
+                MissedRunPolicy: policy,
+                GraceWindowSeconds: 900,
+                TimeoutSeconds: 60,
+                NotifyOnFinish: CronNotifyFinishCheck.IsChecked == true,
+                NotifyOnError: CronNotifyErrorCheck.IsChecked != false,
+                ApproveCommand: true);
+
+            var saved = await daemon.CallAsync(DaemonOperations.CronJobUpsert, req);
+            editingJobId = saved.Str("id");
+            ShowStatus(InfoBarSeverity.Success, "Đã lưu & ký SHA-256", $"Tác vụ '{name}' sẵn sàng đồng bộ sang iPhone.");
+            await RefreshCronAsync();
+        }
+        catch (Exception ex)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Lỗi lưu tác vụ Cron", ex.Message);
+        }
+    }
+
+    private async void OnCronSyncClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var res = await daemon.CallAsync(DaemonOperations.CronSync);
+            bool synced = res.Bool("synced");
+            if (synced)
+            {
+                ShowStatus(InfoBarSeverity.Success, "Đã đồng bộ sang iPhone", $"Đã ghi {res.Str("syncedCount", "0")} tác vụ vào backthread_crond trên iPhone.");
+            }
+            else
+            {
+                ShowStatus(InfoBarSeverity.Warning, "Chưa thể đồng bộ sang iPhone", res.Str("error", "Hãy kết nối iPhone BackThread trước."));
+            }
+            await RefreshCronAsync();
+        }
+        catch (Exception ex)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Lỗi đồng bộ Cron", ex.Message);
+        }
+    }
+
+    private async void OnCronFetchLogsClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var res = await daemon.CallAsync(DaemonOperations.CronLogsFetch, new CronLogsFetchDto(20));
+            bool ok = res.Bool("syncedFromPeer");
+            RenderLogs(res.Items("logs").ToArray());
+            ShowStatus(
+                ok ? InfoBarSeverity.Success : InfoBarSeverity.Informational,
+                ok ? "Đã tải nhật ký mới nhất từ iPhone" : "Đang hiện nhật ký đã lưu trên PC",
+                res.Str("error", $"Thư mục iPhone: {res.Str("dataDirectory", "/var/mobile/Library/Application Support/BackThread/cron")}"));
+        }
+        catch (Exception ex)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Lỗi tải nhật ký iPhone", ex.Message);
+        }
+    }
+
+    private async Task RunJobNowAsync(string jobId)
+    {
+        try
+        {
+            CronLiveOutputText.Text = $"Đang gửi lệnh chạy thử '{jobId}' sang iPhone...";
+            var res = await daemon.CallAsync(DaemonOperations.CronRunNow, new CronRunNowDto(jobId));
+            string err = res.Str("error", "");
+            if (res.TryGetProperty("log", out var logEl) && logEl.ValueKind == JsonValueKind.Object)
+            {
+                int exit = (int)(logEl.Num("exitCode") ?? -1);
+                string stdout = logEl.Str("stdout", "");
+                string stderr = logEl.Str("stderr", "");
+                string blocked = logEl.Str("blockedReason", "");
+                CronLiveOutputText.Text =
+                    $"[{logEl.Str("jobName", jobId)}] exit={exit} · {logEl.Str("durationMs", "0")} ms\n" +
+                    (string.IsNullOrWhiteSpace(blocked) ? "" : $"BLOCKED: {blocked}\n") +
+                    (string.IsNullOrWhiteSpace(stdout) ? "" : $"STDOUT:\n{stdout}\n") +
+                    (string.IsNullOrWhiteSpace(stderr) ? "" : $"STDERR:\n{stderr}");
+            }
+            else
+            {
+                CronLiveOutputText.Text = string.IsNullOrWhiteSpace(err) ? "Không có phản hồi từ iPhone." : $"Lỗi: {err}";
+            }
+            await RefreshCronAsync();
+        }
+        catch (Exception ex)
+        {
+            CronLiveOutputText.Text = "Lỗi chạy thử: " + ex.Message;
+        }
+    }
 
     private async void OnPowerProfileChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -83,6 +261,7 @@ public sealed partial class WorkersRulesPage : Page
 
     private async Task RefreshAsync()
     {
+        await RefreshCronAsync();
         try
         {
             var offload = await daemon.CallAsync(DaemonOperations.OffloadStatus);
@@ -101,7 +280,7 @@ public sealed partial class WorkersRulesPage : Page
 
             var gpu = await daemon.CallAsync(DaemonOperations.GpuSample);
             var firstGpu = gpu.Items("gpus").FirstOrDefault();
-            GpuSummaryText.Text = firstGpu.ValueKind == System.Text.Json.JsonValueKind.Object
+            GpuSummaryText.Text = firstGpu.ValueKind == JsonValueKind.Object
                 ? $"GPU: {firstGpu.Str("name", "GPU")} · Utilization: {(firstGpu.Num("utilizationPercent") is double u ? $"{u:0}%" : "n/a")}"
                 : "GPU: No telemetry reported";
 
@@ -117,21 +296,164 @@ public sealed partial class WorkersRulesPage : Page
         }
     }
 
+    private async Task RefreshCronAsync()
+    {
+        try
+        {
+            var snap = await daemon.CallAsync(DaemonOperations.CronStatus);
+            CronSyncStatusText.Text = snap.Str("lastSyncMessage", "Chưa đồng bộ");
+
+            cachedTemplates = snap.Items("templates").ToArray();
+            if (CronTemplateCombo.Items.Count == 0 && cachedTemplates.Length > 0)
+            {
+                foreach (var t in cachedTemplates)
+                {
+                    CronTemplateCombo.Items.Add(new ComboBoxItem
+                    {
+                        Content = $"[{t.Str("categoryLabel")}] {t.Str("title")}",
+                        Tag = t.Str("id")
+                    });
+                }
+                CronTemplateCombo.SelectedIndex = 0;
+            }
+
+            RenderJobs(snap.Items("summaries").ToArray());
+            RenderLogs(snap.Items("logs").ToArray());
+        }
+        catch (Exception ex)
+        {
+            CronSyncStatusText.Text = "Không thể tải trạng thái Cron: " + ex.Message;
+        }
+    }
+
+    private void RenderJobs(JsonElement[] summaries)
+    {
+        CronJobsPanel.Children.Clear();
+        if (summaries.Length == 0)
+        {
+            CronJobsPanel.Children.Add(new TextBlock
+            {
+                Text = "Chưa có tác vụ Cron nào. Chọn từ thư viện mẫu phía trên hoặc tự nhập lệnh rồi bấm 'Lưu & Ký SHA-256'.",
+                Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"],
+                TextWrapping = TextWrapping.Wrap
+            });
+            return;
+        }
+
+        foreach (var summary in summaries)
+        {
+            var job = summary.TryGetProperty("job", out var jEl) ? jEl : summary;
+            string jid = job.Str("id");
+            string name = job.Str("name");
+            bool enabled = job.Bool("enabled");
+            string kind = job.Str("scheduleKind", "interval");
+            int iv = (int)(job.Num("intervalMinutes") ?? 60);
+            string tod = job.Str("timeOfDay", "03:00");
+            string sha = job.Str("approvedSha256", "");
+            string shaShort = sha.Length >= 8 ? sha[..8] : "unsigned";
+            string schedDesc = kind == "interval" ? $"Mỗi {iv} phút" : $"{kind} lúc {tod}";
+            string nextDue = summary.Str("nextDueUtc", "—");
+
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var info = new StackPanel { Spacing = 2 };
+            info.Children.Add(new TextBlock
+            {
+                Text = $"{(enabled ? "●" : "○")} {name}  ({schedDesc})",
+                Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"]
+            });
+            info.Children.Add(new TextBlock
+            {
+                Text = $"SHA-256: {shaShort} · Kế tiếp: {nextDue} · {job.Str("shellCommand")}",
+                Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"],
+                TextWrapping = TextWrapping.Wrap
+            });
+            Grid.SetColumn(info, 0);
+            row.Children.Add(info);
+
+            var editBtn = new Button { Content = "Sửa" };
+            editBtn.Click += (_, _) =>
+            {
+                editingJobId = jid;
+                editingTemplateId = job.Str("templateId", "");
+                CronNameBox.Text = name;
+                CronCommandBox.Text = job.Str("shellCommand", "");
+                CronIntervalBox.Text = Math.Max(1, iv).ToString();
+                CronTimeBox.Text = tod;
+                CronEnabledCheck.IsChecked = enabled;
+                SelectComboTag(CronKindCombo, kind);
+                SelectComboTag(CronPolicyCombo, job.Str("missedRunPolicy", "run_latest_once"));
+            };
+            Grid.SetColumn(editBtn, 1);
+            row.Children.Add(editBtn);
+
+            var runBtn = new Button { Content = "Chạy thử ngay" };
+            runBtn.Click += async (_, _) => await RunJobNowAsync(jid);
+            Grid.SetColumn(runBtn, 2);
+            row.Children.Add(runBtn);
+
+            var delBtn = new Button { Content = "Xóa" };
+            delBtn.Click += async (_, _) =>
+            {
+                await daemon.CallAsync(DaemonOperations.CronJobDelete, new CronJobDeleteDto(jid));
+                if (editingJobId == jid) editingJobId = null;
+                await RefreshCronAsync();
+            };
+            Grid.SetColumn(delBtn, 3);
+            row.Children.Add(delBtn);
+
+            CronJobsPanel.Children.Add(row);
+        }
+    }
+
+    private void RenderLogs(JsonElement[] logItems)
+    {
+        CronLogsPanel.Children.Clear();
+        foreach (var item in logItems.Take(10))
+        {
+            int exit = (int)(item.Num("exitCode") ?? -1);
+            string statusIcon = exit == 0 ? "✓" : "✗";
+            string outPreview = item.Str("stdout", "");
+            if (outPreview.Length > 240) outPreview = outPreview[..240] + "...";
+            string blocked = item.Str("blockedReason", "");
+            string summary = $"{statusIcon} [{item.Str("finishedAtUtc", "")}] {item.Str("jobName")} ({item.Str("triggeredBy")}) exit={exit} ({item.Str("durationMs", "0")}ms)";
+            if (!string.IsNullOrWhiteSpace(blocked)) summary += $"\n  BLOCKED: {blocked}";
+            else if (!string.IsNullOrWhiteSpace(outPreview)) summary += $"\n  {outPreview.Replace("\n", " | ")}";
+
+            CronLogsPanel.Children.Add(new TextBlock
+            {
+                Text = summary,
+                Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"],
+                IsTextSelectionEnabled = true,
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+    }
+
+    private static void SelectComboTag(ComboBox combo, string tag)
+    {
+        foreach (object item in combo.Items)
+        {
+            if (item is ComboBoxItem cbi &&
+                cbi.Tag is string t &&
+                string.Equals(t, tag, StringComparison.OrdinalIgnoreCase))
+            {
+                combo.SelectedItem = cbi;
+                return;
+            }
+        }
+    }
+
     private void SelectProfile(string profile)
     {
         updatingProfile = true;
         try
         {
-            foreach (object item in PowerProfileCombo.Items)
-            {
-                if (item is ComboBoxItem cbi &&
-                    cbi.Tag is string tag &&
-                    string.Equals(tag, profile, StringComparison.OrdinalIgnoreCase))
-                {
-                    PowerProfileCombo.SelectedItem = cbi;
-                    return;
-                }
-            }
+            SelectComboTag(PowerProfileCombo, profile);
         }
         finally
         {

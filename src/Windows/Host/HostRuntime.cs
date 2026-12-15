@@ -9,6 +9,7 @@ using System.Threading.Channels;
 using BackThread.Audio;
 using BackThread.Events;
 using BackThread.Host.Companion;
+using BackThread.Host.Cron;
 using BackThread.Host.Mesh;
 using BackThread.Host.StreamDeck;
 using BackThread.Media;
@@ -84,6 +85,7 @@ public sealed partial class HostRuntime : IDisposable
     public OmniPushProvisioningService OmniPush { get; }
     public MeshCoordinator Mesh { get; }
     public CompanionSurfaceCoordinator Companion { get; }
+    public CronScheduleService Cron { get; }
 
     public PowerProfile PowerProfile
     {
@@ -178,6 +180,27 @@ public sealed partial class HostRuntime : IDisposable
             }
         };
         Companion.TriggerDeckAction = ExecuteCompanionDeckAction;
+
+        Cron = new CronScheduleService(appDataRoot);
+        Cron.Log += msg => Log?.Invoke(msg);
+        Cron.SendPeerRequestAsync = async (msgType, body, token) =>
+        {
+            PeerSession? target = peers.SelectedPeer ?? peers.ReadyPeers().FirstOrDefault();
+            if (target is null)
+                return null;
+            var reply = await target.Connection.RequestAsync(
+                LogicalChannel.Control,
+                msgType,
+                body,
+                token,
+                TimeSpan.FromSeconds(35)).ConfigureAwait(false);
+            if (string.Equals(reply.Type, "error", StringComparison.Ordinal))
+            {
+                string err = reply.Body.TryGetProperty("error", out var eEl) ? eEl.GetString() ?? "Peer rejected request" : "Peer rejected request";
+                throw new InvalidDataException(err);
+            }
+            return reply.Body.Clone();
+        };
 
         string defaultRegistryName = string.Equals(config.Transport, "localhost", StringComparison.OrdinalIgnoreCase)
             ? "devices-simulator.json"

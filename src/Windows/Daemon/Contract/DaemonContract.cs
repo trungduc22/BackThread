@@ -116,6 +116,12 @@ public static class DaemonOperations
     public const string CompanionCameraRequest = "companion.camera.request";
     public const string CompanionSurfacePush = "companion.surface.push";
     public const string CompanionTestPush = "companion.test.push";
+    public const string CronStatus = "cron.status";
+    public const string CronJobUpsert = "cron.job.upsert";
+    public const string CronJobDelete = "cron.job.delete";
+    public const string CronSync = "cron.sync";
+    public const string CronRunNow = "cron.run_now";
+    public const string CronLogsFetch = "cron.logs.fetch";
 
     public static readonly IReadOnlyList<string> All =
     (string[])[
@@ -134,6 +140,7 @@ public static class DaemonOperations
         MeshStatus, MeshRoleSet, MeshPairMaster, MeshLayoutSet, MeshKvmSettingsSet, MeshKvmRelease, MeshTransferCancel,
         MeshClipboardStatus, MeshClipboardSet, MeshClipboardPush,
         CompanionStatus, CompanionAssign, CompanionWindowsList, CompanionCameraRequest, CompanionSurfacePush, CompanionTestPush,
+        CronStatus, CronJobUpsert, CronJobDelete, CronSync, CronRunNow, CronLogsFetch,
         InterAppOperations.SenseSnapshotQuery, InterAppOperations.SenseCapabilitiesQuery, InterAppOperations.GestureSnapshotQuery
     ];
 

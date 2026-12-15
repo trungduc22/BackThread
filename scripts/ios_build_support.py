@@ -185,14 +185,39 @@ def tar_gzip(entries, epoch=0, directories=()):
 
 def debian(path, control, app, epoch=0, extra_files=(), extra_directories=()):
     has_hid = any('BackThreadHID.dylib' in name for name, _, _ in extra_files)
+    has_cron = any('app.backthread.crond.plist' in name for name, _, _ in extra_files)
     hid_note = ' echo "BackThreadHID.dylib installed. Respring (Restart SpringBoard) to activate Mesh KVM cursor & HID."\n' if has_hid else ''
+    cron_post = (
+        ' mkdir -p "/var/mobile/Library/Application Support/BackThread/cron" || true\n'
+        ' chown -R mobile:mobile "/var/mobile/Library/Application Support/BackThread" 2>/dev/null || true\n'
+        ' if command -v launchctl >/dev/null 2>&1; then\n'
+        '  launchctl unload /Library/LaunchDaemons/app.backthread.crond.plist 2>/dev/null || true\n'
+        '  launchctl load -w /Library/LaunchDaemons/app.backthread.crond.plist 2>/dev/null || true\n'
+        ' fi\n'
+        if has_cron else ''
+    )
+    cron_pre = (
+        ' if command -v launchctl >/dev/null 2>&1; then\n'
+        '  launchctl unload /Library/LaunchDaemons/app.backthread.crond.plist 2>/dev/null || true\n'
+        ' fi\n'
+        if has_cron else ''
+    )
     postinst = (
-        '#!/bin/sh\nset -eu\nif [ "${1:-}" = configure ] && command -v uicache >/dev/null 2>&1; then\n'
-        ' uicache -p /Applications/BackThread.app || echo "Register BackThread with your existing app installer." >&2\n'
-        f'{hid_note}'
+        '#!/bin/sh\nset -eu\nif [ "${1:-}" = configure ]; then\n'
+        ' if command -v uicache >/dev/null 2>&1; then\n'
+        '  uicache -p /Applications/BackThread.app || echo "Register BackThread with your existing app installer." >&2\n'
+        ' fi\n'
+        f'{hid_note}{cron_post}'
         'fi\n'
     ).encode()
-    pre_remove = b'#!/bin/sh\nset -eu\nif [ "${1:-}" = remove ] && command -v uicache >/dev/null 2>&1; then\n uicache -u /Applications/BackThread.app || true\nfi\n'
+    pre_remove = (
+        '#!/bin/sh\nset -eu\nif [ "${1:-}" = remove ] || [ "${1:-}" = upgrade ]; then\n'
+        f'{cron_pre}'
+        ' if [ "${1:-}" = remove ] && command -v uicache >/dev/null 2>&1; then\n'
+        '  uicache -u /Applications/BackThread.app || true\n'
+        ' fi\n'
+        'fi\n'
+    ).encode()
     data = [(f'./Applications/BackThread.app/{p.relative_to(app).as_posix()}', p.read_bytes(), 0o755 if p.name == 'BackThread' else 0o644) for p in app.rglob('*') if p.is_file()]
     data.extend(extra_files)
     directories=[('./Applications/BackThread.app',0o755,0,0)]+[(f'./Applications/BackThread.app/{p.relative_to(app).as_posix()}',0o755,0,0) for p in app.rglob('*') if p.is_dir()]

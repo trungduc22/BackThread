@@ -65,6 +65,28 @@ internal sealed record MeshClipboardSetDto(bool? Enabled = null, bool? SyncImage
 internal sealed record MeshClipboardPushDto(string? Text = null, string? HistoryItemId = null);
 internal sealed record CompanionAssignDto(string DeviceId, string Mode, string? ProfileId = null, string? PortalWindowId = null);
 internal sealed record CompanionTestDto(string DeviceId, string Preset, string? PortalWindowId = null);
+internal sealed record CronJobUpsertDto(
+    string? Id,
+    string Name,
+    bool Enabled,
+    string? TemplateId,
+    string ShellCommand,
+    string? WorkingDirectory,
+    string ScheduleKind,
+    int IntervalMinutes,
+    string TimeOfDay,
+    int[]? DaysOfWeek,
+    int DayOfMonth,
+    string? RunAtUtc,
+    string MissedRunPolicy,
+    int GraceWindowSeconds,
+    int TimeoutSeconds,
+    bool NotifyOnFinish,
+    bool NotifyOnError,
+    bool ApproveCommand);
+internal sealed record CronJobDeleteDto(string Id);
+internal sealed record CronRunNowDto(string? JobId);
+internal sealed record CronLogsFetchDto(int Limit = 20);
 internal sealed partial record DashboardPeer(string PeerId, string DeviceId, string PcId, string Route,
     long Generation, float Gain, bool Muted, int PacketMs, bool Selected, bool MixerSupported);
 internal sealed partial record DashboardPeerLease(DashboardPeer Peer, string[] Capabilities, int TtlSeconds);
@@ -120,6 +142,10 @@ internal sealed record LogsResponse(string[] Lines);
 [JsonSerializable(typeof(MeshClipboardPushDto))]
 [JsonSerializable(typeof(CompanionAssignDto))]
 [JsonSerializable(typeof(CompanionTestDto))]
+[JsonSerializable(typeof(CronJobUpsertDto))]
+[JsonSerializable(typeof(CronJobDeleteDto))]
+[JsonSerializable(typeof(CronRunNowDto))]
+[JsonSerializable(typeof(CronLogsFetchDto))]
 [JsonSerializable(typeof(LogsResponse))]
 [JsonSerializable(typeof(UiPrefs))]
 [JsonSerializable(typeof(AppSelfTestResult))]
@@ -200,6 +226,12 @@ internal static class AppIpcContract
         [DaemonOperations.CompanionCameraRequest] = new(Json.DeviceRequest, Json.JsonElement),
         [DaemonOperations.CompanionSurfacePush] = new(Json.JsonElement, Json.JsonElement),
         [DaemonOperations.CompanionTestPush] = new(Json.CompanionTestDto, Json.JsonElement),
+        [DaemonOperations.CronStatus] = new(Json.EmptyRequest, Json.JsonElement),
+        [DaemonOperations.CronJobUpsert] = new(Json.CronJobUpsertDto, Json.JsonElement),
+        [DaemonOperations.CronJobDelete] = new(Json.CronJobDeleteDto, Json.JsonElement),
+        [DaemonOperations.CronSync] = new(Json.EmptyRequest, Json.JsonElement),
+        [DaemonOperations.CronRunNow] = new(Json.CronRunNowDto, Json.JsonElement),
+        [DaemonOperations.CronLogsFetch] = new(Json.CronLogsFetchDto, Json.JsonElement),
         [LopitanCore.Abstractions.InterAppOperations.GestureSnapshotQuery] = new(Json.EmptyRequest,
             LopitanCore.Abstractions.CognitiveJsonContext.Default.GestureSnapshot),
         [LopitanCore.Abstractions.InterAppOperations.SenseSnapshotQuery] = new(Json.EmptyRequest,
@@ -220,7 +252,7 @@ internal static class AppIpcContract
 
     internal static int Verify(bool requireReflectionDisabled)
     {
-        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 72 ||
+        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 78 ||
             DaemonOperations.All.Distinct(StringComparer.Ordinal).Count() != Operations.Count ||
             !DaemonOperations.All.All(Operations.ContainsKey))
             throw new InvalidOperationException("App IPC metadata or reflection configuration differs from the daemon allowlist.");
@@ -296,6 +328,10 @@ internal static class AppIpcContract
         JsonTypeInfo<MeshClipboardPushDto> => new MeshClipboardPushDto(Text: "hello"),
         JsonTypeInfo<CompanionAssignDto> => new CompanionAssignDto("iphone", "auto", "minecraft"),
         JsonTypeInfo<CompanionTestDto> => new CompanionTestDto("*", "minecraft_demo"),
+        JsonTypeInfo<CronJobUpsertDto> => new CronJobUpsertDto("job1", "Echo", true, "ios.battery_thermal", "echo hi", null, "interval", 60, "03:00", [1, 3, 5], 1, null, "run_latest_once", 900, 60, false, true, true),
+        JsonTypeInfo<CronJobDeleteDto> => new CronJobDeleteDto("job1"),
+        JsonTypeInfo<CronRunNowDto> => new CronRunNowDto("job1"),
+        JsonTypeInfo<CronLogsFetchDto> => new CronLogsFetchDto(20),
         JsonTypeInfo<JsonElement> => JsonDocument.Parse("""{"profileId":"test","title":"Test","subtitle":"","source":"test","revision":1,"columns":2,"widgets":[]}""").RootElement.Clone(),
         _ => throw new InvalidOperationException("Missing app request fixture.")
     };

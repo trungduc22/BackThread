@@ -182,7 +182,7 @@ jobs:
       - name: Compile and package BackThread iOS 12 + iOS 13–18 arm64 (.ipa, TrollStore .tipa, rootful & rootless .deb)
         run: |
           set -euo pipefail
-          INC="-Isrc/Shared/Protocol -Isrc/Shared/UI -Isrc/iOS/Transport -Isrc/iOS/AudioReceiver -Isrc/iOS/Media -Isrc/iOS/Worker -Isrc/iOS/Agent -Isrc/iOS/Sensors -Isrc/iOS/UI -Isrc/iOS/HID"
+          INC="-Isrc/Shared/Protocol -Isrc/Shared/UI -Isrc/iOS/Transport -Isrc/iOS/AudioReceiver -Isrc/iOS/Media -Isrc/iOS/Worker -Isrc/iOS/Agent -Isrc/iOS/Sensors -Isrc/iOS/UI -Isrc/iOS/HID -Isrc/iOS/CronDaemon"
           C_SRCS="src/Shared/Protocol/bt_wire.c src/Shared/Protocol/bt_input_wire.c src/Shared/Protocol/bt_spatial_dsp.c src/Shared/Protocol/bt_portal_wire.c src/iOS/AudioReceiver/BTPcmRing.c"
           AGENT_M="src/iOS/Agent/BTAgent.m src/iOS/Sensors/BTSensorPod.m src/iOS/Transport/BTOmniPushProvisioner.m src/iOS/Transport/BTWifiClient.m src/iOS/Transport/BTBulkTlsClient.m src/iOS/Transport/BTClipboardSync.m src/iOS/Transport/BTFileDropManager.m src/iOS/Worker/BTWorkerEngine.m src/iOS/AudioReceiver/BTAudioSessionCoordinator.m src/iOS/AudioReceiver/BTAudioReceiver.m"
           UI_M="src/iOS/UI/main.m src/iOS/UI/BTTheme.m src/iOS/UI/BTVideoSurfaceView.m src/iOS/UI/BTPortalSurfaceView.m src/iOS/UI/BTFloatingMediaDock.m src/iOS/UI/BTCompanionSurfaceView.m src/iOS/UI/BTNowPlayingView.m src/iOS/UI/BTQuickActionsView.m src/iOS/UI/BTSettingsTableViewController.m src/iOS/UI/BTActivityTableViewController.m src/iOS/UI/BTNotificationOverlayView.m src/iOS/UI/BTViewController.m src/iOS/Media/BTBufferedMediaEngine.m src/iOS/Media/BTDirectMediaPlayer.m src/iOS/Media/BTYouTubeEmbedController.m"
@@ -203,7 +203,7 @@ jobs:
             done
             local EXTRA_AGENT_M=""
             if [ "$ROOTED" = "1" ]; then
-              EXTRA_AGENT_M="src/iOS/HID/BTHidBridgeClient.m"
+              EXTRA_AGENT_M="src/iOS/HID/BTHidBridgeClient.m src/iOS/CronDaemon/BTCronCore.m"
             fi
             for f in $AGENT_M $EXTRA_AGENT_M; do
               local out="$OUT_DIR/obj/$(basename "$f").o"
@@ -254,11 +254,29 @@ jobs:
             -o artifacts/ios12-rooted/BackThreadHID.dylib
           codesign --force --sign - artifacts/ios12-rooted/BackThreadHID.dylib
 
+          # 4. Compile Rootful-only 24/7 iOS Cron Daemon backthread_crond + run macOS host --self-test
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=12.0 -Wl,-no_fixup_chains \
+            -O2 -Wall -Wextra -Werror -Werror=unguarded-availability-new -fobjc-arc -fblocks \
+            -Isrc/iOS/CronDaemon \
+            src/iOS/CronDaemon/BTCronCore.m src/iOS/CronDaemon/main.m \
+            -framework Foundation \
+            -o artifacts/ios12-rooted/backthread_crond
+          codesign --force --sign - --entitlements src/iOS/Resources/BackThread.entitlements artifacts/ios12-rooted/backthread_crond
+
+          clang -O2 -Wall -Wextra -Werror -fobjc-arc -fblocks \
+            -Isrc/iOS/CronDaemon \
+            src/iOS/CronDaemon/BTCronCore.m src/iOS/CronDaemon/main.m \
+            -framework Foundation \
+            -o /tmp/backthread_crond_host
+          /tmp/backthread_crond_host --self-test
+
           # Verify strict Stock vs Rooted compile-time & binary boundary
           ! grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios12-stock/Payload/BackThread.app/BackThread
           ! grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios-stock/Payload/BackThread.app/BackThread
           ! grep -qa "backthread_hid.sock" artifacts/ios12-stock/Payload/BackThread.app/BackThread
           ! grep -qa "backthread_hid.sock" artifacts/ios-stock/Payload/BackThread.app/BackThread
+          ! grep -qa "app.backthread.cron" artifacts/ios12-stock/Payload/BackThread.app/BackThread
+          ! grep -qa "app.backthread.cron" artifacts/ios-stock/Payload/BackThread.app/BackThread
           grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios12-rooted/Payload/BackThread.app/BackThread
           grep -qa "ROOTED MODULES (SSH-ONLY)" artifacts/ios-rooted/Payload/BackThread.app/BackThread
           ! otool -L artifacts/ios12-rooted/BackThreadHID.dylib | grep -qE 'IOKit|BackBoardServices'
@@ -282,7 +300,8 @@ jobs:
           m12 = s.macho(app12_stock / "BackThread", profile="ios12-universal")
           m12_r = s.macho(app12_rooted / "BackThread", profile="ios12-universal")
           m12_hid = s.macho(Path("artifacts/ios12-rooted/BackThreadHID.dylib"), profile="ios12-universal")
-          assert m12["signed"] and m12_r["signed"] and m12_hid["signed"], "Expected ad-hoc signed iOS 12 Mach-O binaries"
+          m12_cron = s.macho(Path("artifacts/ios12-rooted/backthread_crond"), profile="ios12-universal")
+          assert m12["signed"] and m12_r["signed"] and m12_hid["signed"] and m12_cron["signed"], "Expected ad-hoc signed iOS 12 Mach-O binaries"
           s.write_ipa(Path("artifacts/ios/BackThread-iOS12.ipa"), app12_stock)
           s.debian(
               Path("artifacts/ios/BackThread-iOS12-14-rootful.deb"),
@@ -291,11 +310,16 @@ jobs:
               extra_files=[
                   ("./Library/MobileSubstrate/DynamicLibraries/BackThreadHID.dylib", Path("artifacts/ios12-rooted/BackThreadHID.dylib").read_bytes(), 0o755),
                   ("./Library/MobileSubstrate/DynamicLibraries/BackThreadHID.plist", Path("src/iOS/HID/BackThreadHID.plist").read_bytes(), 0o644),
+                  ("./usr/libexec/backthread_crond", Path("artifacts/ios12-rooted/backthread_crond").read_bytes(), 0o755),
+                  ("./Library/LaunchDaemons/app.backthread.crond.plist", Path("src/iOS/CronDaemon/app.backthread.crond.plist").read_bytes(), 0o644),
               ],
               extra_directories=[
                   ("./Library", 0o755, 0, 0),
                   ("./Library/MobileSubstrate", 0o755, 0, 0),
                   ("./Library/MobileSubstrate/DynamicLibraries", 0o755, 0, 0),
+                  ("./Library/LaunchDaemons", 0o755, 0, 0),
+                  ("./usr", 0o755, 0, 0),
+                  ("./usr/libexec", 0o755, 0, 0),
               ],
           )
 
@@ -328,6 +352,8 @@ jobs:
               pos += 60 + size + (size % 2)
           assert "./Library/MobileSubstrate/DynamicLibraries/BackThreadHID.dylib" in deb_members, deb_members
           assert "./Library/MobileSubstrate/DynamicLibraries/BackThreadHID.plist" in deb_members, deb_members
+          assert "./usr/libexec/backthread_crond" in deb_members, deb_members
+          assert "./Library/LaunchDaemons/app.backthread.crond.plist" in deb_members, deb_members
 
           for f in (
               "BackThread-iOS12.ipa",

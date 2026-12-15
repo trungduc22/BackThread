@@ -6,6 +6,7 @@ using BackThread.Desktop;
 using BackThread.Audio;
 using BackThread.Host;
 using BackThread.Host.Companion;
+using BackThread.Host.Cron;
 using BackThread.Host.Mesh;
 using BackThread.Host.StreamDeck;
 using BackThread.Media;
@@ -443,7 +444,34 @@ public sealed class DaemonIpcHost : IAsyncDisposable
         {
             var req = WireJson.Read<CompanionTestRequest>(p, Json)
                 ?? throw new InvalidDataException("Invalid companion test payload");
-            return Done(await runtime.Companion.PushTestSurfaceAsync(req.DeviceId, req.Preset, req.PortalWindowId, ct).ConfigureAwait(false));
+            return await runtime.Companion.PushTestSurfaceAsync(req.DeviceId, req.Preset, req.PortalWindowId, ct).ConfigureAwait(false);
+        });
+        Register(DaemonOperations.CronStatus, (_, _) =>
+            Done(runtime.Cron.GetStatusSnapshot()));
+        Register(DaemonOperations.CronJobUpsert, (p, _) =>
+        {
+            var req = WireJson.Read<CronUpsertRequest>(p, Json)
+                ?? throw new InvalidDataException("Invalid cron job payload");
+            return Done(runtime.Cron.UpsertJob(req));
+        });
+        Register(DaemonOperations.CronJobDelete, (p, _) =>
+        {
+            var req = WireJson.Read<CronDeleteRequest>(p, Json)
+                ?? throw new InvalidDataException("Invalid cron delete payload");
+            return Done(WireJson.Object(("deleted", runtime.Cron.DeleteJob(req.Id)), ("id", req.Id)));
+        });
+        Register(DaemonOperations.CronSync, async (_, ct) =>
+            await runtime.Cron.SyncToPeerAsync(ct).ConfigureAwait(false));
+        Register(DaemonOperations.CronRunNow, async (p, ct) =>
+        {
+            var req = WireJson.Read<CronRunNowRequest>(p, Json)
+                ?? throw new InvalidDataException("Invalid cron run request");
+            return await runtime.Cron.RunJobNowAsync(req, ct).ConfigureAwait(false);
+        });
+        Register(DaemonOperations.CronLogsFetch, async (p, ct) =>
+        {
+            int limit = p.TryGetProperty("limit", out var lEl) && lEl.TryGetInt32(out int l) ? Math.Clamp(l, 1, 25) : 20;
+            return await runtime.Cron.FetchLogsFromPeerAsync(limit, ct).ConfigureAwait(false);
         });
         Register(DaemonOperations.LiveActivityQuery, (_, _) =>
         {
