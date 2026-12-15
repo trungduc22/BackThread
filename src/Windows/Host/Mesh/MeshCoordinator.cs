@@ -325,7 +325,16 @@ public sealed class MeshCoordinator : IAsyncDisposable
         var peer = meshPeers.Values.FirstOrDefault(p => p.SupportsKvm);
         if (peer is null)
             return;
-        OnLocalEdgeCrossed(new EdgeCrossingDecision(peer.NodeId, ScreenEdge.Left, 32768));
+        var peerNode = Layout.GetNode(peer.NodeId);
+        int targetY = Math.Max(28, (peerNode?.Height ?? 667) / 2);
+        OnLocalEdgeCrossed(new EdgeCrossingDecision(
+            localNodeId,
+            peer.NodeId,
+            ScreenEdge.Right,
+            ScreenEdge.Left,
+            32768,
+            28,
+            targetY));
     }
 
     public async Task<MeshStatusSnapshot> UpdateLayoutAsync(MeshLayoutUpdateRequest request, CancellationToken ct)
