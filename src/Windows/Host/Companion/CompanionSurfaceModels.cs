@@ -43,7 +43,8 @@ public sealed record CompanionSurfaceDocument(
     string Source,
     long Revision,
     int Columns,
-    CompanionWidget[] Widgets);
+    CompanionWidget[] Widgets,
+    bool Pinned = false);
 
 public sealed record CompanionSurfaceEvent(
     string DeviceId,
@@ -76,13 +77,25 @@ public sealed record CompanionDeviceAssignment(
     string DeviceName,
     string Mode, // "auto" | "locked_profile" | "window_portal"
     string ActiveProfileId,
-    string? PortalWindowId = null);
+    string? PortalWindowId = null,
+    string? PinnedProfileId = null,
+    string? PinnedWindowId = null);
 
 public sealed record CompanionAssignRequest(
     string DeviceId,
     string Mode,
     string? ProfileId = null,
     string? PortalWindowId = null);
+
+public sealed record CompanionPrioritySetRequest(string[] ProfileOrder);
+
+public sealed record CompanionPinSetRequest(
+    string DeviceId,
+    bool Pinned,
+    string? ProfileId = null,
+    string? PortalWindowId = null);
+
+public sealed record CompanionPersistedPrefs(string[]? ProfilePriorityOrder = null);
 
 public sealed record CompanionTestRequest(
     string DeviceId,
@@ -98,7 +111,8 @@ public sealed record CompanionStatusSnapshot(
     string ActiveForegroundTitle,
     CompanionDeviceAssignment[] Devices,
     PortalWindowInfo[] Windows,
-    string[] PluginProfiles);
+    string[] PluginProfiles,
+    string[]? ProfilePriorityOrder = null);
 
 public sealed record CompanionEventsResponse(
     long Seq,

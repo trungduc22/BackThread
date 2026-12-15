@@ -116,12 +116,15 @@ public static class DaemonOperations
     public const string CompanionCameraRequest = "companion.camera.request";
     public const string CompanionSurfacePush = "companion.surface.push";
     public const string CompanionTestPush = "companion.test.push";
+    public const string CompanionPrioritySet = "companion.priority.set";
+    public const string CompanionPinSet = "companion.pin.set";
     public const string CronStatus = "cron.status";
     public const string CronJobUpsert = "cron.job.upsert";
     public const string CronJobDelete = "cron.job.delete";
     public const string CronSync = "cron.sync";
     public const string CronRunNow = "cron.run_now";
     public const string CronLogsFetch = "cron.logs.fetch";
+    public const string CronAlertsDrain = "cron.alerts.drain";
 
     public static readonly IReadOnlyList<string> All =
     (string[])[
@@ -139,8 +142,8 @@ public static class DaemonOperations
         DiagnosticsSnapshot, LogsTail, DaemonShutdown, LiveActivityQuery, CompatibilityProbe,
         MeshStatus, MeshRoleSet, MeshPairMaster, MeshLayoutSet, MeshKvmSettingsSet, MeshKvmRelease, MeshTransferCancel,
         MeshClipboardStatus, MeshClipboardSet, MeshClipboardPush,
-        CompanionStatus, CompanionAssign, CompanionWindowsList, CompanionCameraRequest, CompanionSurfacePush, CompanionTestPush,
-        CronStatus, CronJobUpsert, CronJobDelete, CronSync, CronRunNow, CronLogsFetch,
+        CompanionStatus, CompanionAssign, CompanionWindowsList, CompanionCameraRequest, CompanionSurfacePush, CompanionTestPush, CompanionPrioritySet, CompanionPinSet,
+        CronStatus, CronJobUpsert, CronJobDelete, CronSync, CronRunNow, CronLogsFetch, CronAlertsDrain,
         InterAppOperations.SenseSnapshotQuery, InterAppOperations.SenseCapabilitiesQuery, InterAppOperations.GestureSnapshotQuery
     ];
 

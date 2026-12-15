@@ -15,6 +15,8 @@
 #import "../HID/BTHidBridgeClient.h"
 #import "../HID/BackThreadHIDProtocol.h"
 #import "../CronDaemon/BTCronCore.h"
+#import <UserNotifications/UserNotifications.h>
+#import <notify.h>
 #endif
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
@@ -197,6 +199,7 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
     NSTimeInterval _lastPhoneVolumeSentTimestamp;
 #if BT_BUILD_ROOTED
     BTCronCore *_cronCore;
+    int _cronNotifyToken;
 #endif
 }
 
@@ -235,6 +238,29 @@ static BOOL BTGeneration(id value, uint64_t *generation) {
         }
 #if BT_BUILD_ROOTED
         _cronCore = [[BTCronCore alloc] init];
+        _cronNotifyToken = NOTIFY_TOKEN_INVALID;
+        {
+            BTCronCore *cronRef = _cronCore;
+            notify_register_dispatch("app.backthread.cron.updated", &_cronNotifyToken, _worker, ^(int token) {
+                (void)token;
+                NSArray<NSDictionary *> *latest = [cronRef loadLogsWithLimit:1];
+                NSDictionary *entry = latest.firstObject;
+                if (!entry) return;
+                NSInteger code = [entry[@"exitCode"] integerValue];
+                NSString *jobName = [entry[@"jobName"] isKindOfClass:NSString.class] ? entry[@"jobName"] : @"Cron Job";
+                NSString *blocked = [entry[@"blockedReason"] isKindOfClass:NSString.class] ? entry[@"blockedReason"] : @"";
+                NSString *outStr = [entry[@"stdout"] isKindOfClass:NSString.class] ? entry[@"stdout"] : @"";
+                NSString *body = blocked.length ? blocked : (outStr.length ? [outStr substringToIndex:MIN((NSUInteger)140, outStr.length)] : [NSString stringWithFormat:@"Exit code %ld", (long)code]);
+
+                UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+                content.title = [NSString stringWithFormat:@"Cron %@: %@", (code == 0 ? @"xong" : @"lỗi"), jobName];
+                content.body = body;
+                content.sound = (code != 0) ? [UNNotificationSound defaultSound] : nil;
+                NSString *reqId = [NSString stringWithFormat:@"bt-cron-%@", entry[@"runId"] ?: [NSUUID UUID].UUIDString];
+                UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:reqId content:content trigger:nil];
+                [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:req withCompletionHandler:nil];
+            });
+        }
         _fileDropManager.onPillUpdate = ^(NSString * _Nullable label) {
             [[BTHidBridgeClient shared] showDragPill:label];
         };
@@ -740,6 +766,12 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
 }
 
 - (void)dealloc {
+#if BT_BUILD_ROOTED
+    if (notify_is_valid_token(_cronNotifyToken)) {
+        notify_cancel(_cronNotifyToken);
+        _cronNotifyToken = NOTIFY_TOKEN_INVALID;
+    }
+#endif
     [self stopOutputVolumeObserver];
 }
 
@@ -954,6 +986,12 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
 
 - (void)stop {
     [self setSensorPodEnabled:NO];
+#if BT_BUILD_ROOTED
+    if (notify_is_valid_token(_cronNotifyToken)) {
+        notify_cancel(_cronNotifyToken);
+        _cronNotifyToken = NOTIFY_TOKEN_INVALID;
+    }
+#endif
     [_tx lock];
     _stopping = YES;
     if (_listener >= 0) shutdown(_listener, SHUT_RDWR);
@@ -1583,7 +1621,11 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                         }
                     }
                 }
-                [[BTHidBridgeClient shared] setActiveEdgesMask:edgesMask];
+                uint16_t rcMode = 0;
+                NSString *rcStr = [b[@"rightClickAction"] isKindOfClass:NSString.class] ? [b[@"rightClickAction"] lowercaseString] : @"back_swipe";
+                if ([rcStr isEqualToString:@"home"]) rcMode = 1;
+                else if ([rcStr isEqualToString:@"long_press"]) rcMode = 2;
+                [[BTHidBridgeClient shared] setActiveEdgesMask:edgesMask rightClickMode:rcMode];
 #else
                 (void)edgesMask;
 #endif
@@ -1666,6 +1708,16 @@ static void *BTOutputVolumeKvoContext = &BTOutputVolumeKvoContext;
                     @"logs": logs ?: @[],
                     @"daemonState": st ?: @{},
                     @"dataDirectory": _cronCore.dataDirectory ?: @""
+                } reply:rid channel:h.channel peer:peer];
+#else
+                if (rid) [self fail:@"Cron 24/7 daemon requires rooted BackThread build" message:m channel:h.channel peer:peer];
+#endif
+            }
+            else if ([type isEqual:@"cron.alerts.drain"]) {
+#if BT_BUILD_ROOTED
+                NSArray *alerts = [_cronCore drainPendingAlerts];
+                if (rid) [self send:@"ok" body:@{
+                    @"alerts": alerts ?: @[]
                 } reply:rid channel:h.channel peer:peer];
 #else
                 if (rid) [self fail:@"Cron 24/7 daemon requires rooted BackThread build" message:m channel:h.channel peer:peer];

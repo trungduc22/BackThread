@@ -738,12 +738,23 @@ static UIColor *BTSubtleConnectedDotColor(void) {
     _floatingMediaDock.onDismissOverlayTapped = ^{
         [weakSelf setCompanionOverlayVisible:NO recordDismissal:YES];
     };
+    _floatingMediaDock.onPinToggleTapped = ^{
+        BTViewController *strong = weakSelf;
+        if (!strong) return;
+        [strong.agent sendControlMessage:@"companion.surface.event" body:@{
+            @"deviceId": @"iphone",
+            @"profileId": @"current",
+            @"widgetId": @"floating_pin",
+            @"action": @"pin_toggle"
+        } channel:1];
+    };
     [self refreshFloatingMediaDock];
 }
 
 - (BOOL)shouldAutoPopoverProfile:(NSString *)profileId {
     NSString *pid = [profileId lowercaseString];
-    return [pid isEqualToString:@"minecraft"] ||
+    return [pid isEqualToString:@"meeting"] ||
+           [pid isEqualToString:@"minecraft"] ||
            [pid isEqualToString:@"window_portal"] ||
            [pid isEqualToString:@"game"] ||
            [pid isEqualToString:@"vscode"] ||
@@ -1286,6 +1297,8 @@ static UIColor *BTSubtleConnectedDotColor(void) {
         NSDictionary *doc = body ?: @{};
         [_companionVC.companionView updateSurfaceDocument:doc];
         [_overlayCompanionView updateSurfaceDocument:doc];
+        BOOL isPinned = [doc[@"pinned"] respondsToSelector:@selector(boolValue)] && [doc[@"pinned"] boolValue];
+        [_floatingMediaDock setPinned:isPinned];
         NSString *pid = BTSafeStr(doc[@"profileId"], @"default");
         NSString *revStr = [doc[@"revision"] respondsToSelector:@selector(stringValue)] ? [doc[@"revision"] stringValue] : @"0";
         NSString *sig = [NSString stringWithFormat:@"%@:%@", pid, revStr];

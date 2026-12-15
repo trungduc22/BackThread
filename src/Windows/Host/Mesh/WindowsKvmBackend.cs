@@ -103,6 +103,8 @@ public sealed partial class WindowsKvmBackend : IDisposable
     private int edgeDwellMs = 40;
     private int cornerDeadZonePx = 24;
     private bool allowCornerCrossing;
+    private double scrollSensitivity = 1.0;
+    private bool quickJumpHotkeyEnabled = true;
     private InputModifiers localModifiers;
 
     private static readonly Lock monitorEnumGate = new();
@@ -117,6 +119,7 @@ public sealed partial class WindowsKvmBackend : IDisposable
     public event Action? FailsafeReleased;
     public event Action<ScreenEdge, int>? ReturnEdgeHit;
     public event Action<ScreenMetricsSnapshot>? ScreenMetricsChanged;
+    public event Action? QuickJumpHotkeyPressed;
     public event Action<string>? Log;
 
     private volatile bool edgeDwellEnabled = true;
@@ -254,11 +257,18 @@ public sealed partial class WindowsKvmBackend : IDisposable
         }
     }
 
-    public void UpdateSettings(int dwellMs, int deadZonePx, bool allowCornerCrossing = false)
+    public void UpdateSettings(
+        int dwellMs,
+        int deadZonePx,
+        bool allowCornerCrossing = false,
+        double scrollSensitivity = 1.0,
+        bool quickJumpHotkeyEnabled = true)
     {
         edgeDwellMs = Math.Clamp(dwellMs, 0, 1000);
         cornerDeadZonePx = Math.Clamp(deadZonePx, 0, 200);
         this.allowCornerCrossing = allowCornerCrossing;
+        this.scrollSensitivity = Math.Clamp(scrollSensitivity, 0.5, 3.0);
+        this.quickJumpHotkeyEnabled = quickJumpHotkeyEnabled;
     }
 
     public void Start()
@@ -696,13 +706,15 @@ public sealed partial class WindowsKvmBackend : IDisposable
             }
             case WM_MOUSEWHEEL:
             {
-                short delta = unchecked((short)(info.mouseData >> 16));
+                short rawDelta = unchecked((short)(info.mouseData >> 16));
+                short delta = (short)Math.Clamp((int)Math.Round(rawDelta * scrollSensitivity), short.MinValue, short.MaxValue);
                 CapturedInput?.Invoke(new InputEvent(InputEventKind.MouseWheel, (ushort)InputEventFlags.HighRes, 0, localModifiers, 0, delta, ts), null);
                 return true;
             }
             case WM_MOUSEHWHEEL:
             {
-                short delta = unchecked((short)(info.mouseData >> 16));
+                short rawDelta = unchecked((short)(info.mouseData >> 16));
+                short delta = (short)Math.Clamp((int)Math.Round(rawDelta * scrollSensitivity), short.MinValue, short.MaxValue);
                 CapturedInput?.Invoke(new InputEvent(InputEventKind.MouseWheel, (ushort)InputEventFlags.HighRes, 0, localModifiers, delta, 0, ts), null);
                 return true;
             }
@@ -719,6 +731,18 @@ public sealed partial class WindowsKvmBackend : IDisposable
         bool isDown = msg is WM_KEYDOWN or WM_SYSKEYDOWN;
         bool isUp = msg is WM_KEYUP or WM_SYSKEYUP;
         if (!isDown && !isUp) return false;
+
+        // Global Ctrl+Alt+I quick-jump toggle to jump straight into/out of iPhone without dragging across an edge.
+        if (quickJumpHotkeyEnabled &&
+            (info.flags & LLKHF_INJECTED) == 0 &&
+            info.vkCode == 0x49 /* VK_I */ &&
+            (GetAsyncKeyState(0x11 /* VK_CONTROL */) & 0x8000) != 0 &&
+            (GetAsyncKeyState(0x12 /* VK_MENU */) & 0x8000) != 0)
+        {
+            if (isDown)
+                QuickJumpHotkeyPressed?.Invoke();
+            return true;
+        }
 
         if (!capturingForRemote)
             return false;

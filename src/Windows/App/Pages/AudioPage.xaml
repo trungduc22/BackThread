@@ -7,7 +7,7 @@
     <ds:SettingsPageLayout
         x:Name="PageLayout"
         Title="Âm thanh"
-        Subtitle="Chia đầu ra iPhone / PC / Cả hai, chỉnh âm lượng từng app và đồng bộ độ trễ phát.">
+        Subtitle="Chế độ Classic ổn định (mặc định, không drop) hoặc Surround 2D đa thiết bị.">
         <ds:SettingsPageLayout.HeaderAction>
             <Button x:Name="RefreshButton" Content="Làm mới" Click="OnRefreshClick" />
         </ds:SettingsPageLayout.HeaderAction>
@@ -16,137 +16,143 @@
         </ds:SettingsPageLayout.BannerContent>
 
         <StackPanel Spacing="12">
-            <!-- Output Routing Mode -->
-            <TextBlock x:Name="OutputSectionTitle" Text="Chế độ đầu ra âm thanh" Style="{StaticResource SettingsSectionHeaderStyle}" Margin="0,4,0,0" />
+            <SelectorBar x:Name="AudioSelector" SelectionChanged="OnAudioSectionChanged">
+                <SelectorBarItem Text="Classic Audio (Mặc định · Ổn định)" IsSelected="True" Tag="classic" />
+                <SelectorBarItem Text="Surround 2D &amp; Đồng bộ trễ (Tùy chọn)" Tag="surround" />
+            </SelectorBar>
 
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="12">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                            <TextBlock x:Name="OutputModeTitle" Text="Phát âm thanh Windows tới" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
-                            <TextBlock x:Name="OutputModeDesc" Text="Chọn phát âm thanh Windows sang iPhone, giữ trên loa PC hoặc phát song song cả hai." Style="{StaticResource SettingsDescriptionStyle}" />
-                        </StackPanel>
-                        <ContentPresenter x:Name="OutputModeBarHost" Grid.Column="1" VerticalAlignment="Center" />
-                    </Grid>
-                    <TextBlock x:Name="CaptureStatusText" Text="Đang kiểm tra đầu ra Windows…" Style="{StaticResource SettingsDescriptionStyle}" />
-                </StackPanel>
-            </Border>
+            <!-- TAB 1: Classic Audio -->
+            <StackPanel x:Name="ClassicAudioPanel" Spacing="12">
+                <TextBlock x:Name="OutputSectionTitle" Text="Chế độ đầu ra âm thanh" Style="{StaticResource SettingsSectionHeaderStyle}" Margin="0,4,0,0" />
 
-            <!-- Stage 3: Multi-Device 2D Surround Sound -->
-            <TextBlock x:Name="SurroundSectionTitle" Text="Dàn âm thanh vòm đa thiết bị (Surround 2D)" Style="{StaticResource SettingsSectionHeaderStyle}" />
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="OutputModeTitle" Text="Phát âm thanh Windows tới" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                                <TextBlock x:Name="OutputModeDesc" Text="Luồng PCM 48kHz ưu tiên cao, chọn iPhone, PC hoặc phát cả hai." Style="{StaticResource SettingsDescriptionStyle}" />
+                            </StackPanel>
+                            <ContentPresenter x:Name="OutputModeBarHost" Grid.Column="1" VerticalAlignment="Center" />
+                        </Grid>
+                        <TextBlock x:Name="CaptureStatusText" Text="Đang kiểm tra đầu ra Windows…" Style="{StaticResource SettingsDescriptionStyle}" />
+                    </StackPanel>
+                </Border>
 
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="12">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                            <TextBlock x:Name="SurroundTitleText" Text="Bật dàn âm thanh vòm đồng bộ" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
-                            <TextBlock x:Name="SurroundSubtitleText" Text="Gán vai trò FL/C/FR/SL/SR/Sub cho từng PC, Mac và iPhone, kéo thả vị trí 2D và chỉnh trễ tay ±50 ms." Style="{StaticResource SettingsDescriptionStyle}" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <Button x:Name="SurroundSweepButton" Content="Quét tiếng Ting! (FL → Sub)" Click="OnSurroundSweepClick" />
-                            <ToggleSwitch
-                                x:Name="SurroundEnabledToggle"
-                                VerticalAlignment="Center"
-                                OnContent="On"
-                                OffContent="Off"
-                                MinWidth="0"
-                                Toggled="OnSurroundEnabledToggled" />
-                        </StackPanel>
-                    </Grid>
+                <TextBlock x:Name="MixerSectionTitle" Text="Âm lượng từng ứng dụng" Style="{StaticResource SettingsSectionHeaderStyle}" />
 
-                    <Grid x:Name="SurroundPresetsBar" ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <Button x:Name="Preset51Button" Tag="5.1" Content="5.1 Surround" Click="OnSurroundPresetClick" />
-                            <Button x:Name="PresetQuadButton" Tag="quad" Content="Quad 4.0" Click="OnSurroundPresetClick" />
-                            <Button x:Name="PresetPairButton" Tag="stereo-pair" Content="Stereo L/R" Click="OnSurroundPresetClick" />
-                            <Button x:Name="PresetAllStereoButton" Tag="all-stereo" Content="Tất cả Stereo" Click="OnSurroundPresetClick" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <TextBlock x:Name="SurroundSourceLabel" Text="Nguồn phát:" VerticalAlignment="Center" Style="{StaticResource SettingsDescriptionStyle}" />
-                            <ComboBox x:Name="SurroundSourceCombo" MinWidth="180" SelectionChanged="OnSurroundSourceChanged" />
-                        </StackPanel>
-                    </Grid>
+                <Expander
+                    x:Name="MixerExpander"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    IsExpanded="True"
+                    Header="Ứng dụng đang phát trên Windows">
+                    <StackPanel x:Name="MixerListPanel" Spacing="12" Padding="4,8" />
+                </Expander>
+            </StackPanel>
 
-                    <Border x:Name="SurroundStageBorder" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Background="{ThemeResource LayerFillColorAltBrush}">
-                        <Canvas x:Name="SurroundStageCanvas" Height="230" SizeChanged="OnSurroundCanvasSizeChanged" />
-                    </Border>
+            <!-- TAB 2: Surround 2D & AudioSync -->
+            <StackPanel x:Name="SurroundSyncPanel" Spacing="12" Visibility="Collapsed">
+                <TextBlock x:Name="SurroundSectionTitle" Text="Dàn âm thanh vòm đa thiết bị (Surround 2D)" Style="{StaticResource SettingsSectionHeaderStyle}" />
 
-                    <TextBlock x:Name="SurroundStatusText" Text="Chế độ âm thanh vòm đang tắt" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
-                    <StackPanel x:Name="SurroundSpeakersPanel" Spacing="8" />
-                </StackPanel>
-            </Border>
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="SurroundTitleText" Text="Bật dàn âm thanh vòm đồng bộ" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                                <TextBlock x:Name="SurroundSubtitleText" Text="Gán vai trò FL/C/FR/SL/SR/Sub cho từng PC, Mac và iPhone, kéo thả vị trí 2D và chỉnh trễ tay ±50 ms." Style="{StaticResource SettingsDescriptionStyle}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <Button x:Name="SurroundSweepButton" Content="Quét tiếng Ting! (FL → Sub)" Click="OnSurroundSweepClick" />
+                                <ToggleSwitch
+                                    x:Name="SurroundEnabledToggle"
+                                    VerticalAlignment="Center"
+                                    OnContent="On"
+                                    OffContent="Off"
+                                    MinWidth="0"
+                                    Toggled="OnSurroundEnabledToggled" />
+                            </StackPanel>
+                        </Grid>
 
-            <!-- Latency Sync System -->
-            <TextBlock x:Name="SyncSectionTitle" Text="Đồng bộ độ trễ âm thanh" Style="{StaticResource SettingsSectionHeaderStyle}" />
+                        <Grid x:Name="SurroundPresetsBar" ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Button x:Name="Preset51Button" Tag="5.1" Content="5.1 Surround" Click="OnSurroundPresetClick" />
+                                <Button x:Name="PresetQuadButton" Tag="quad" Content="Quad 4.0" Click="OnSurroundPresetClick" />
+                                <Button x:Name="PresetPairButton" Tag="stereo-pair" Content="Stereo L/R" Click="OnSurroundPresetClick" />
+                                <Button x:Name="PresetAllStereoButton" Tag="all-stereo" Content="Tất cả Stereo" Click="OnSurroundPresetClick" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock x:Name="SurroundSourceLabel" Text="Nguồn phát:" VerticalAlignment="Center" Style="{StaticResource SettingsDescriptionStyle}" />
+                                <ComboBox x:Name="SurroundSourceCombo" MinWidth="180" SelectionChanged="OnSurroundSourceChanged" />
+                            </StackPanel>
+                        </Grid>
 
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="12">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                            <TextBlock x:Name="SyncTitleText" Text="Đồng bộ độ trễ âm thanh" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
-                            <TextBlock x:Name="SyncSubtitleText" Text="Đo độ trễ mạng/jitter thực tế và tinh chỉnh thời điểm phát trên iPhone." Style="{StaticResource SettingsDescriptionStyle}" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <Button x:Name="SyncBeepButton" Content="Phát tiếng thử đồng bộ" Click="OnSyncBeepClick" VerticalAlignment="Center" />
-                            <ToggleSwitch
-                                x:Name="AdaptiveSyncToggle"
-                                VerticalAlignment="Center"
-                                OnContent="On"
-                                OffContent="Off"
-                                MinWidth="0"
-                                Toggled="OnAdaptiveSyncToggled" />
-                        </StackPanel>
-                    </Grid>
+                        <Border x:Name="SurroundStageBorder" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Background="{ThemeResource LayerFillColorAltBrush}">
+                            <Canvas x:Name="SurroundStageCanvas" Height="230" SizeChanged="OnSurroundCanvasSizeChanged" />
+                        </Border>
 
-                    <InfoBar
-                        x:Name="BothModeNoteBar"
-                        IsOpen="False"
-                        IsClosable="False"
-                        Severity="Informational" />
+                        <TextBlock x:Name="SurroundStatusText" Text="Chế độ âm thanh vòm đang tắt" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                        <StackPanel x:Name="SurroundSpeakersPanel" Spacing="8" />
+                    </StackPanel>
+                </Border>
 
-                    <TextBlock x:Name="AdaptiveSyncStatusText" Text="Trạng thái: Đang tắt" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
-                    <TextBlock x:Name="AdaptiveSyncTargetText" Text="Độ trễ mục tiêu: —" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
-                    <StackPanel x:Name="AdaptiveSyncDevicesPanel" Spacing="8" />
-                </StackPanel>
-            </Border>
+                <TextBlock x:Name="SyncSectionTitle" Text="Đồng bộ độ trễ âm thanh" Style="{StaticResource SettingsSectionHeaderStyle}" />
 
-            <!-- Per-App Volume Mixer -->
-            <TextBlock x:Name="MixerSectionTitle" Text="Âm lượng từng ứng dụng" Style="{StaticResource SettingsSectionHeaderStyle}" />
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="SyncTitleText" Text="Đồng bộ độ trễ âm thanh" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                                <TextBlock x:Name="SyncSubtitleText" Text="Đo độ trễ mạng/jitter thực tế và tinh chỉnh thời điểm phát trên iPhone." Style="{StaticResource SettingsDescriptionStyle}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <Button x:Name="SyncBeepButton" Content="Phát tiếng thử đồng bộ" Click="OnSyncBeepClick" VerticalAlignment="Center" />
+                                <ToggleSwitch
+                                    x:Name="AdaptiveSyncToggle"
+                                    VerticalAlignment="Center"
+                                    OnContent="On"
+                                    OffContent="Off"
+                                    MinWidth="0"
+                                    Toggled="OnAdaptiveSyncToggled" />
+                            </StackPanel>
+                        </Grid>
 
-            <Expander
-                x:Name="MixerExpander"
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Stretch"
-                IsExpanded="True"
-                Header="Ứng dụng đang phát trên Windows">
-                <StackPanel x:Name="MixerListPanel" Spacing="12" Padding="4,8" />
-            </Expander>
+                        <InfoBar
+                            x:Name="BothModeNoteBar"
+                            IsOpen="False"
+                            IsClosable="False"
+                            Severity="Informational" />
 
-            <!-- Multi-PC Mixing (collapsed unless multiple PCs connected) -->
-            <Expander
-                x:Name="MultiPeerExpander"
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Stretch"
-                IsExpanded="False"
-                Header="Âm thanh đa PC">
-                <ContentPresenter x:Name="MultiPeerContent" Padding="4,8" />
-            </Expander>
+                        <TextBlock x:Name="AdaptiveSyncStatusText" Text="Trạng thái: Đang tắt" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                        <TextBlock x:Name="AdaptiveSyncTargetText" Text="Độ trễ mục tiêu: —" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                        <StackPanel x:Name="AdaptiveSyncDevicesPanel" Spacing="8" />
+                    </StackPanel>
+                </Border>
+
+                <Expander
+                    x:Name="MultiPeerExpander"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    IsExpanded="False"
+                    Header="Âm thanh đa PC">
+                    <ContentPresenter x:Name="MultiPeerContent" Padding="4,8" />
+                </Expander>
+            </StackPanel>
         </StackPanel>
     </ds:SettingsPageLayout>
 </Page>

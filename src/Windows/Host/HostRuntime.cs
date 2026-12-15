@@ -883,6 +883,7 @@ public sealed partial class HostRuntime : IDisposable
                 peer.SetCapabilities(hello.Body);
                 Mesh.RegisterPeerFromHello(peer.Id, deviceName, remote, conn, hello.Body);
                 Companion.RegisterOrUpdatePeer(peer.DeviceId, deviceName, peer.SupportsCompanion, peer.SupportsPortal);
+                _ = DrainCronAlertsForPeerAsync(peer.DeviceId, deviceName, peer.Token);
                 Surround.RegisterOrUpdateSpeaker(
                     peer.DeviceId,
                     deviceName,
@@ -3133,6 +3134,7 @@ public sealed partial class HostRuntime : IDisposable
                 if (allowOs) _ = LockWorkStation();
                 return true;
             case "deck:mic_mute":
+            case "deck:meeting_mic":
                 if (allowOs) _ = WindowsEndpointAudio.ToggleDefaultMicrophoneMute();
                 return true;
         }
@@ -3157,6 +3159,10 @@ public sealed partial class HostRuntime : IDisposable
             "deck:browser_newtab" => [0x11, 0x54],
             "deck:browser_closetab" => [0x11, 0x57],
             "deck:audio_mute" => [0xAD],
+            "deck:meeting_cam" => [0x12, 0x56],    // Alt+V
+            "deck:meeting_hand" => [0x12, 0x59],   // Alt+Y
+            "deck:meeting_share" => [0x12, 0x53],  // Alt+S
+            "deck:meeting_leave" => [0x12, 0x51],  // Alt+Q
             _ => []
         };
         if (keys.Length == 0)
@@ -3228,6 +3234,65 @@ public sealed partial class HostRuntime : IDisposable
 
     [LibraryImport("user32.dll", SetLastError = true)]
     private static unsafe partial uint SendInput(uint cInputs, CompanionInput* pInputs, int cbSize);
+
+    private async Task DrainCronAlertsForPeerAsync(string deviceId, string deviceName, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(1500, ct).ConfigureAwait(false);
+            _ = await DrainCronAlertsAndNotifyAsync(deviceId, deviceName, ct).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    public async Task<CronAlertsDrainResult> DrainCronAlertsAndNotifyAsync(string deviceId, string deviceName, CancellationToken ct)
+    {
+        var drained = await Cron.DrainPeerAlertsAsync(ct).ConfigureAwait(false);
+        if (!drained.Drained || drained.Alerts.Length == 0)
+            return drained;
+
+        foreach (var alert in drained.Alerts)
+        {
+            string title = alert.ExitCode == 0
+                ? $"iPhone Cron xong: {alert.JobName}"
+                : $"iPhone Cron lỗi ({alert.ExitCode}): {alert.JobName}";
+            string body = string.IsNullOrWhiteSpace(alert.Summary)
+                ? $"Thiết bị {deviceName} hoàn tất lúc {alert.FinishedAtUtc}"
+                : $"{alert.Summary} ({deviceName})";
+
+            var evt = new CompanionEvent(
+                Id: "cron-" + Guid.NewGuid().ToString("N")[..10],
+                Source: "iphone.cron",
+                Title: title,
+                Body: body,
+                Priority: alert.ExitCode == 0 ? 1 : 2,
+                ExpiresUtc: DateTimeOffset.UtcNow.AddHours(6),
+                Sensitive: false,
+                AppName: "BackThread Cron",
+                CreatedUtc: DateTimeOffset.UtcNow,
+                OriginDeviceId: deviceId);
+
+            if (events.Accept(evt) is { } accepted)
+                notificationPreviews.Add(accepted);
+
+            if (OmniPush.IsEnabled && !string.Equals(config.Transport, "localhost", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    await OmniPush.SendAlertAsync(
+                        appId: "app.backthread.companion",
+                        appName: "BackThread Cron",
+                        title: title,
+                        body: body,
+                        category: "backthread.cron",
+                        ct: ct).ConfigureAwait(false);
+                }
+                catch { }
+            }
+        }
+        Log?.Invoke($"Drained {drained.Alerts.Length} cron alert(s) from {deviceName}");
+        return drained;
+    }
 
     public void Dispose()
     {

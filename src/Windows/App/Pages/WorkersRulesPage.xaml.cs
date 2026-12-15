@@ -21,6 +21,15 @@ public sealed partial class WorkersRulesPage : Page
         Loaded += async (_, _) => await RefreshAsync();
     }
 
+    private void OnWorkersSectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        string tag = (sender.SelectedItem as SelectorBarItem)?.Tag as string ?? "cron_jobs";
+        CronJobsSectionPanel.Visibility = tag == "cron_jobs" ? Visibility.Visible : Visibility.Collapsed;
+        CronTemplatesSectionPanel.Visibility = tag == "cron_templates" ? Visibility.Visible : Visibility.Collapsed;
+        CronLogsSectionPanel.Visibility = tag == "cron_logs" ? Visibility.Visible : Visibility.Collapsed;
+        PcWorkersSectionPanel.Visibility = tag == "pc_workers" ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
 
     private void OnTemplateSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -39,7 +48,11 @@ public sealed partial class WorkersRulesPage : Page
     {
         if (CronTemplateCombo.SelectedItem is not ComboBoxItem { Tag: string tid })
             return;
+        ApplyTemplateById(tid);
+    }
 
+    private void ApplyTemplateById(string tid)
+    {
         var tmpl = cachedTemplates.FirstOrDefault(t => string.Equals(t.Str("id"), tid, StringComparison.OrdinalIgnoreCase));
         if (tmpl.ValueKind != JsonValueKind.Object)
             return;
@@ -62,7 +75,8 @@ public sealed partial class WorkersRulesPage : Page
         }
         CronCommandBox.Text = cmd;
         CronEnabledCheck.IsChecked = true;
-        ShowStatus(InfoBarSeverity.Informational, "Đã nạp mẫu tác vụ", $"Chỉnh tham số trong lệnh nếu cần rồi bấm 'Lưu & Ký SHA-256'.");
+        WorkersSelector.SelectedItem = TabCronJobsItem;
+        ShowStatus(InfoBarSeverity.Informational, "Đã nạp mẫu tác vụ", "Chỉnh tham số trong lệnh nếu cần rồi bấm 'Lưu & Ký SHA-256'.");
     }
 
     private void OnCronResetEditorClick(object sender, RoutedEventArgs e)
@@ -166,10 +180,36 @@ public sealed partial class WorkersRulesPage : Page
         }
     }
 
+    private async void OnCronDrainAlertsClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var res = await daemon.CallAsync(DaemonOperations.CronAlertsDrain);
+            var alerts = res.Items("alerts").ToArray();
+            if (!res.Bool("drained"))
+            {
+                ShowStatus(InfoBarSeverity.Warning, "Chưa kéo được thông báo", res.Str("error", "Hãy kết nối iPhone BackThread trước."));
+                return;
+            }
+            if (alerts.Length == 0)
+            {
+                ShowStatus(InfoBarSeverity.Informational, "Không có thông báo tồn đọng", "Mọi kết quả Cron 24/7 trên iPhone đã được cập nhật.");
+                return;
+            }
+            string summary = string.Join(" · ", alerts.Select(a => $"{a.Str("jobName")} (exit {a.Str("exitCode")})"));
+            ShowStatus(InfoBarSeverity.Success, $"Đã nhận {alerts.Length} thông báo từ iPhone", summary);
+        }
+        catch (Exception ex)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Lỗi kéo thông báo", ex.Message);
+        }
+    }
+
     private async Task RunJobNowAsync(string jobId)
     {
         try
         {
+            WorkersSelector.SelectedItem = TabCronLogsItem;
             CronLiveOutputText.Text = $"Đang gửi lệnh chạy thử '{jobId}' sang iPhone...";
             var res = await daemon.CallAsync(DaemonOperations.CronRunNow, new CronRunNowDto(jobId));
             string err = res.Str("error", "");
@@ -195,6 +235,26 @@ public sealed partial class WorkersRulesPage : Page
         {
             CronLiveOutputText.Text = "Lỗi chạy thử: " + ex.Message;
         }
+    }
+
+    private async Task ConfirmDeleteJobAsync(string jobId, string jobName)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = "Xóa tác vụ Cron?",
+            Content = $"Bạn có chắc muốn xóa tác vụ '{jobName}' khỏi lịch Cron 24/7?",
+            PrimaryButtonText = "Xóa tác vụ",
+            CloseButtonText = "Hủy",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+            return;
+
+        await daemon.CallAsync(DaemonOperations.CronJobDelete, new CronJobDeleteDto(jobId));
+        if (editingJobId == jobId) editingJobId = null;
+        ShowStatus(InfoBarSeverity.Informational, "Đã xóa tác vụ", $"Đã xóa '{jobName}'. Bấm 'Đồng bộ sang iPhone' để cập nhật daemon.");
+        await RefreshCronAsync();
     }
 
     private async void OnPowerProfileChanged(object sender, SelectionChangedEventArgs e)
@@ -315,6 +375,7 @@ public sealed partial class WorkersRulesPage : Page
                     });
                 }
                 CronTemplateCombo.SelectedIndex = 0;
+                RenderTemplateCatalog(cachedTemplates);
             }
 
             RenderJobs(snap.Items("summaries").ToArray());
@@ -326,6 +387,39 @@ public sealed partial class WorkersRulesPage : Page
         }
     }
 
+    private void RenderTemplateCatalog(JsonElement[] templates)
+    {
+        CronTemplatesCatalogPanel.Children.Clear();
+        foreach (var t in templates)
+        {
+            string tid = t.Str("id");
+            var row = new Grid { ColumnSpacing = 10 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var info = new StackPanel { Spacing = 2 };
+            info.Children.Add(new TextBlock
+            {
+                Text = $"[{t.Str("categoryLabel")}] {t.Str("title")}",
+                Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"]
+            });
+            info.Children.Add(new TextBlock
+            {
+                Text = t.Str("description"),
+                Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"],
+                TextWrapping = TextWrapping.Wrap
+            });
+            row.Children.Add(info);
+
+            var useBtn = new Button { Content = "Dùng mẫu này" };
+            useBtn.Click += (_, _) => ApplyTemplateById(tid);
+            Grid.SetColumn(useBtn, 1);
+            row.Children.Add(useBtn);
+
+            CronTemplatesCatalogPanel.Children.Add(row);
+        }
+    }
+
     private void RenderJobs(JsonElement[] summaries)
     {
         CronJobsPanel.Children.Clear();
@@ -333,7 +427,7 @@ public sealed partial class WorkersRulesPage : Page
         {
             CronJobsPanel.Children.Add(new TextBlock
             {
-                Text = "Chưa có tác vụ Cron nào. Chọn từ thư viện mẫu phía trên hoặc tự nhập lệnh rồi bấm 'Lưu & Ký SHA-256'.",
+                Text = "Chưa có tác vụ Cron nào. Chọn ở tab 'Thư viện 9 mẫu' hoặc nhập lệnh phía trên rồi bấm 'Lưu & Ký SHA-256'.",
                 Style = (Style)Application.Current.Resources["SettingsDescriptionStyle"],
                 TextWrapping = TextWrapping.Wrap
             });
@@ -397,12 +491,7 @@ public sealed partial class WorkersRulesPage : Page
             row.Children.Add(runBtn);
 
             var delBtn = new Button { Content = "Xóa" };
-            delBtn.Click += async (_, _) =>
-            {
-                await daemon.CallAsync(DaemonOperations.CronJobDelete, new CronJobDeleteDto(jid));
-                if (editingJobId == jid) editingJobId = null;
-                await RefreshCronAsync();
-            };
+            delBtn.Click += async (_, _) => await ConfirmDeleteJobAsync(jid, name);
             Grid.SetColumn(delBtn, 3);
             row.Children.Add(delBtn);
 

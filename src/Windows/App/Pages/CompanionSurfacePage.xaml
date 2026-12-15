@@ -7,7 +7,7 @@
     <ds:SettingsPageLayout
         x:Name="PageLayout"
         Title="Companion Surface"
-        Subtitle="Adaptive second screen (Minecraft Inventory without E, VS Code, Desktop), Off-Screen Window Portal, and Continuity Camera.">
+        Subtitle="Adaptive second screen (Zoom/Meeting, Minecraft Inventory without E, VS Code), Off-Screen Window Portal HD, and Priority Ranking.">
         <ds:SettingsPageLayout.HeaderAction>
             <Button x:Name="RefreshButton" Content="Refresh" Click="OnRefreshClick" />
         </ds:SettingsPageLayout.HeaderAction>
@@ -16,41 +16,64 @@
         </ds:SettingsPageLayout.BannerContent>
 
         <StackPanel Spacing="12">
-            <!-- Quick Test on iPhone -->
-            <TextBlock x:Name="QuickTestHeaderText" Text="Quick Test on iPhone" Style="{StaticResource SettingsSectionHeaderStyle}" />
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="8">
-                    <TextBlock x:Name="QuickTestDescText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="TestMinecraftButton" Content="Test Minecraft Inventory (Demo)" Style="{StaticResource AccentButtonStyle}" Click="OnTestMinecraftClick" />
-                        <Button x:Name="TestPortalButton" Content="Project Background Window Now (Portal HD)" Click="OnTestPortalClick" />
-                        <Button x:Name="TestAutoButton" Content="Return to Auto by App" Click="OnTestAutoClick" />
+            <SelectorBar x:Name="CompanionSelector" SelectionChanged="OnCompanionSectionChanged">
+                <SelectorBarItem Text="Ưu tiên &amp; Ghim App" IsSelected="True" Tag="priority" />
+                <SelectorBarItem Text="Test nhanh &amp; Portal HD" Tag="quick_test" />
+                <SelectorBarItem Text="Gán iPhone &amp; Plugin API" Tag="devices" />
+            </SelectorBar>
+
+            <!-- PANEL 1: Ưu tiên App & Ghim -->
+            <StackPanel x:Name="PriorityPanel" Spacing="12">
+                <TextBlock x:Name="PriorityHeaderText" Text="Thứ tự ưu tiên tự động (Zoom/Họp vs Minecraft vs App)" Style="{StaticResource SettingsSectionHeaderStyle}" />
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="10">
+                        <TextBlock x:Name="ForegroundAppText" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                        <TextBlock
+                            x:Name="PriorityHintText"
+                            Text="Khi mở nhiều app cùng lúc (VD: vừa gọi Zoom vừa chơi Minecraft), iPhone sẽ chọn app đứng cao hơn bên dưới. Hoặc bấm Ghim để khóa màn cố định."
+                            Style="{StaticResource SettingsDescriptionStyle}"
+                            TextWrapping="Wrap" />
+                        <StackPanel x:Name="PriorityListPanel" Spacing="6" />
                     </StackPanel>
-                </StackPanel>
-            </Border>
+                </Border>
+            </StackPanel>
 
-            <!-- Local Plugin API & Active Context -->
-            <TextBlock x:Name="ApiHeaderText" Text="Local Plugin API &amp; Foreground Context" Style="{StaticResource SettingsSectionHeaderStyle}" />
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="6">
-                    <TextBlock x:Name="ApiEndpointText" Text="Listening on http://127.0.0.1:23456" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                    <TextBlock x:Name="TokenPathText" Style="{StaticResource SettingsDescriptionStyle}" IsTextSelectionEnabled="True" TextWrapping="Wrap" />
-                    <TextBlock x:Name="ForegroundAppText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
-                    <TextBlock x:Name="PluginProfilesText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
-                </StackPanel>
-            </Border>
+            <!-- PANEL 2: Test nhanh & Portal HD -->
+            <StackPanel x:Name="QuickTestPanel" Spacing="12" Visibility="Collapsed">
+                <TextBlock x:Name="QuickTestHeaderText" Text="Quick Test on iPhone" Style="{StaticResource SettingsSectionHeaderStyle}" />
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="8">
+                        <TextBlock x:Name="QuickTestDescText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="TestMinecraftButton" Content="Test Minecraft Inventory (Demo)" Style="{StaticResource AccentButtonStyle}" Click="OnTestMinecraftClick" />
+                            <Button x:Name="TestPortalButton" Content="Project Background Window Now (Portal HD)" Click="OnTestPortalClick" />
+                            <Button x:Name="TestAutoButton" Content="Return to Auto by App" Click="OnTestAutoClick" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
 
-            <!-- Connected iPhones / Companion Assignments -->
-            <TextBlock x:Name="DevicesHeaderText" Text="Per-Device Surface &amp; Off-Screen Portal Assignment" Style="{StaticResource SettingsSectionHeaderStyle}" />
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel x:Name="DevicesListPanel" Spacing="10" />
-            </Border>
+                <TextBlock x:Name="WindowsHeaderText" Text="Capturable Background Windows (PrintWindow Off-Screen Projection)" Style="{StaticResource SettingsSectionHeaderStyle}" />
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel x:Name="WindowsListPanel" Spacing="6" />
+                </Border>
+            </StackPanel>
 
-            <!-- Background Window Picker for Quick Portal Preview -->
-            <TextBlock x:Name="WindowsHeaderText" Text="Capturable Background Windows (PrintWindow Off-Screen Projection)" Style="{StaticResource SettingsSectionHeaderStyle}" />
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel x:Name="WindowsListPanel" Spacing="6" />
-            </Border>
+            <!-- PANEL 3: Gán từng iPhone & Plugin API -->
+            <StackPanel x:Name="DevicesPanel" Spacing="12" Visibility="Collapsed">
+                <TextBlock x:Name="DevicesHeaderText" Text="Per-Device Surface &amp; Off-Screen Portal Assignment" Style="{StaticResource SettingsSectionHeaderStyle}" />
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel x:Name="DevicesListPanel" Spacing="10" />
+                </Border>
+
+                <TextBlock x:Name="ApiHeaderText" Text="Local Plugin API &amp; Foreground Context" Style="{StaticResource SettingsSectionHeaderStyle}" />
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="6">
+                        <TextBlock x:Name="ApiEndpointText" Text="Listening on http://127.0.0.1:23456" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <TextBlock x:Name="TokenPathText" Style="{StaticResource SettingsDescriptionStyle}" IsTextSelectionEnabled="True" TextWrapping="Wrap" />
+                        <TextBlock x:Name="PluginProfilesText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
         </StackPanel>
     </ds:SettingsPageLayout>
 </Page>

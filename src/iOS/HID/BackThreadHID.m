@@ -158,6 +158,7 @@ static const uint32_t kBTHIDUsageLeftGui = 0xE3u;
     BOOL _leftButtonDown;
     BOOL _pillVisible;
     uint32_t _activeEdgesMask;
+    uint16_t _rightClickMode;
     uint32_t _heldModifierHidMask;
     uint64_t _lastPacketNs;
     uint64_t _edgeEnterNs;
@@ -610,23 +611,34 @@ static void bt_hid_passive_callback(void *target, void *refcon, CFTypeRef servic
     }
 }
 
+- (void)dispatchLongPressAtPoint:(CGPoint)pt {
+    [self dispatchDigitizerAtLogicalPoint:pt range:YES touch:YES move:NO];
+    [self scheduleOverlayUpdateVisible:YES ripple:YES refreshGeometry:NO];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 550 * NSEC_PER_MSEC), _hidQueue, ^{
+        [self dispatchDigitizerAtLogicalPoint:pt range:NO touch:NO move:NO];
+        [self scheduleOverlayUpdateVisible:YES ripple:NO refreshGeometry:NO];
+    });
+}
+
 - (void)dispatchWheelDx:(int32_t)dx dy:(int32_t)dy {
     CGFloat cx = MIN(MAX(20.0, _cursorX), MAX(20.0, _logicalSize.width - 20.0));
     CGFloat cy = MIN(MAX(40.0, _cursorY), MAX(40.0, _logicalSize.height - 40.0));
-    CGFloat stepY = (CGFloat)MAX(-180, MIN(180, dy)) * 0.45;
-    CGFloat stepX = (CGFloat)MAX(-180, MIN(180, dx)) * 0.45;
-    if (fabs(stepY) < 4.0 && dy != 0) stepY = (dy > 0) ? 18.0 : -18.0;
-    if (fabs(stepX) < 4.0 && dx != 0) stepX = (dx > 0) ? 18.0 : -18.0;
+    CGFloat stepY = (CGFloat)MAX(-360, MIN(360, dy)) * 0.65;
+    CGFloat stepX = (CGFloat)MAX(-360, MIN(360, dx)) * 0.65;
+    if (fabs(stepY) < 6.0 && dy != 0) stepY = (dy > 0) ? 22.0 : -22.0;
+    if (fabs(stepX) < 6.0 && dx != 0) stepX = (dx > 0) ? 22.0 : -22.0;
 
+    const int steps = 8;
     [self dispatchDigitizerAtLogicalPoint:CGPointMake(cx, cy) range:YES touch:YES move:NO];
-    for (int i = 1; i <= 4; i++) {
-        CGFloat frac = (CGFloat)i / 4.0;
+    for (int i = 1; i <= steps; i++) {
+        CGFloat t = (CGFloat)i / (CGFloat)steps;
+        CGFloat eased = 1.0 - (1.0 - t) * (1.0 - t); // ease-out quadratic for natural touch momentum
         CGPoint p = CGPointMake(
-            MIN(MAX(8.0, cx + stepX * frac), MAX(8.0, _logicalSize.width - 8.0)),
-            MIN(MAX(8.0, cy + stepY * frac), MAX(8.0, _logicalSize.height - 8.0)));
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * 10) * NSEC_PER_MSEC), _hidQueue, ^{
+            MIN(MAX(8.0, cx + stepX * eased), MAX(8.0, _logicalSize.width - 8.0)),
+            MIN(MAX(8.0, cy + stepY * eased), MAX(8.0, _logicalSize.height - 8.0)));
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * 12) * NSEC_PER_MSEC), _hidQueue, ^{
             [self dispatchDigitizerAtLogicalPoint:p range:YES touch:YES move:YES];
-            if (i == 4) {
+            if (i == steps) {
                 [self dispatchDigitizerAtLogicalPoint:p range:NO touch:NO move:NO];
             }
         });
@@ -868,6 +880,7 @@ static bool readExactFd(int fd, void *buf, size_t len) {
     switch ((BTHidMsgType)pkt.type) {
         case BT_HID_MSG_SET_EDGES:
             _activeEdgesMask = pkt.extra;
+            _rightClickMode = pkt.flags;
             break;
 
         case BT_HID_MSG_EDGE_ENTER: {
@@ -976,7 +989,13 @@ static bool readExactFd(int fd, void *buf, size_t len) {
                 [self dispatchDigitizerAtLogicalPoint:CGPointMake(_cursorX, _cursorY) range:YES touch:YES move:NO];
                 [self scheduleOverlayUpdateVisible:YES ripple:YES refreshGeometry:NO];
             } else if (button == 2) {
-                [self dispatchBackSwipeFromLeftEdge];
+                if (_rightClickMode == 1) {
+                    [self dispatchHomeButton];
+                } else if (_rightClickMode == 2) {
+                    [self dispatchLongPressAtPoint:CGPointMake(_cursorX, _cursorY)];
+                } else {
+                    [self dispatchBackSwipeFromLeftEdge];
+                }
             } else if (button == 3) {
                 [self dispatchHomeButton];
             }

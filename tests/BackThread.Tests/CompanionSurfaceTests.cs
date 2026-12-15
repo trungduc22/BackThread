@@ -197,5 +197,40 @@ internal static class CompanionSurfaceTests
             Check.Equal("deck:creative_dial_up", triggered[1]);
             Check.Equal("deck:creative_dial_down", triggered[2]);
         });
+
+        await test("stageb.app-priority-zoom-vs-minecraft-and-pin-lock", async () =>
+        {
+            string dir = Path.Combine(root, "companion-priority");
+            await using var coord = new CompanionSurfaceCoordinator(dir, enableOsHooks: false, preferredApiPort: 0);
+            var pushed = new List<CompanionSurfaceDocument>();
+            coord.SendSurfaceToPeerAsync = (_, doc, _) =>
+            {
+                pushed.Add(doc);
+                return Task.CompletedTask;
+            };
+            coord.Start();
+            coord.RegisterOrUpdatePeer("iphone-6", "iPhone 6", supportsCompanion: true, supportsPortal: true);
+
+            // Default order places "meeting" above "minecraft"
+            Check.Equal("meeting", coord.ResolvePrioritizedAutoProfile("Zoom", "Zoom Meeting", ["minecraft"]));
+
+            // Reorder so "minecraft" takes priority over "meeting"
+            var reordered = await coord.SetPriorityOrderAsync(["minecraft", "meeting", "vscode", "creative", "browser", "chat", "game", "default"], ct);
+            Check.Equal("minecraft", reordered.ProfilePriorityOrder![0]);
+            Check.Equal("minecraft", coord.ResolvePrioritizedAutoProfile("Zoom", "Zoom Meeting", ["minecraft"]));
+
+            // Pin locks to "vscode" regardless of priority or foreground
+            var pinned = await coord.SetPinAsync(new CompanionPinSetRequest("iphone-6", Pinned: true, ProfileId: "vscode"), ct);
+            Check.Equal("vscode", pinned.Devices.Single().PinnedProfileId);
+            Check.True(pushed[^1].Pinned);
+
+            // Tapping Pin on iPhone unpins back to auto
+            await coord.HandleIncomingSurfaceEventAsync("iphone-6",
+                new CompanionSurfaceEvent("iphone-6", "vscode", "floating_pin", "pin_toggle"), ct);
+            var unpinned = coord.GetStatusSnapshot();
+            Check.True(string.IsNullOrEmpty(unpinned.Devices.Single().PinnedProfileId));
+            Check.Equal("auto", unpinned.Devices.Single().Mode);
+            Check.True(!pushed[^1].Pinned);
+        });
     }
 }

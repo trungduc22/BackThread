@@ -183,6 +183,18 @@ static NSUInteger const kBTCronMaxLogEntries = 100;
     }
 }
 
+- (NSArray<NSDictionary *> *)drainPendingAlerts {
+    @synchronized(self) {
+        id obj = [self readJsonAtPath:[self alertsPath]];
+        if (![obj isKindOfClass:NSArray.class] || [(NSArray *)obj count] == 0) {
+            return @[];
+        }
+        NSArray *alerts = [(NSArray *)obj copy];
+        [self writeJsonObject:@[] toPath:[self alertsPath] error:nil];
+        return alerts;
+    }
+}
+
 - (void)appendRunLog:(NSDictionary *)entry alertOnFinish:(BOOL)notifyFinish alertOnError:(BOOL)notifyError {
     @synchronized(self) {
         NSMutableArray *logs = [[self loadLogsWithLimit:kBTCronMaxLogEntries] mutableCopy];

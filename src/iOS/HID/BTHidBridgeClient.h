@@ -13,6 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)probeWithCompletion:(nullable void (^)(BOOL connected, BOOL hidAvailable))completion;
 - (void)handleWireInputPayload:(NSData *)payload;
 - (void)setActiveEdgesMask:(uint32_t)mask;
+- (void)setActiveEdgesMask:(uint32_t)mask rightClickMode:(uint16_t)mode;
 - (void)showDragPill:(nullable NSString *)label;
 - (void)releaseAll;
 @end

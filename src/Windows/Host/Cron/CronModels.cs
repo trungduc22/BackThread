@@ -124,3 +124,15 @@ public sealed record CronStatusSnapshot(
     int LastSyncCount,
     string LastSyncMessage,
     string? IphoneDataDirectory);
+
+public sealed record CronAlertEntry(
+    string JobId,
+    string JobName,
+    int ExitCode,
+    string FinishedAtUtc,
+    string Summary);
+
+public sealed record CronAlertsDrainResult(
+    bool Drained,
+    CronAlertEntry[] Alerts,
+    string? Error);

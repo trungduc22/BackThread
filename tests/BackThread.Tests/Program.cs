@@ -31,7 +31,7 @@ async Task Test(string name, Func<Task> action)
 }
 await Test("dashboard.generated-json-allowlist", async () =>
 {
-    Check.Equal(78, AppIpcContract.Verify(requireReflectionDisabled: false));
+    Check.Equal(81, AppIpcContract.Verify(requireReflectionDisabled: false));
     Check.True(AppJsonContext.Default.GetTypeInfo(typeof(UriBuilder)) is null);
     await Check.Throws<ArgumentException>(() => Task.FromResult(
         AppIpcContract.Encode(DaemonOperations.PeersAudioGainSet, new PeerTargetRequest("peer", 7))));

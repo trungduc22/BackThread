@@ -264,6 +264,43 @@ public sealed class CronScheduleService
         }
     }
 
+    public async Task<CronAlertsDrainResult> DrainPeerAlertsAsync(CancellationToken ct = default)
+    {
+        var sender = SendPeerRequestAsync;
+        if (sender is null)
+            return new CronAlertsDrainResult(false, [], "No peer transport configured.");
+
+        try
+        {
+            JsonElement emptyPayload = JsonSerializer.SerializeToElement(
+                new CronLogsWirePayload(0),
+                HostJsonContext.Default.CronLogsWirePayload);
+            JsonElement? reply = await sender("cron.alerts.drain", emptyPayload, ct).ConfigureAwait(false);
+            if (reply is null)
+                return new CronAlertsDrainResult(false, [], "Chưa có iPhone kết nối.");
+
+            var list = new List<CronAlertEntry>();
+            if (reply.Value.TryGetProperty("alerts", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in arr.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    string jobId = item.TryGetProperty("jobId", out var jEl) ? jEl.GetString() ?? "" : "";
+                    string jobName = item.TryGetProperty("jobName", out var nEl) ? nEl.GetString() ?? jobId : jobId;
+                    int exitCode = item.TryGetProperty("exitCode", out var eEl) && eEl.TryGetInt32(out int ec) ? ec : 0;
+                    string finished = item.TryGetProperty("finishedAtUtc", out var fEl) ? fEl.GetString() ?? "" : "";
+                    string summary = item.TryGetProperty("summary", out var sEl) ? sEl.GetString() ?? "" : "";
+                    list.Add(new CronAlertEntry(jobId, jobName, exitCode, finished, summary));
+                }
+            }
+            return new CronAlertsDrainResult(true, [.. list], null);
+        }
+        catch (Exception ex)
+        {
+            return new CronAlertsDrainResult(false, [], ex.Message);
+        }
+    }
+
     private CronSyncResult UpdateSyncState(bool synced, int count, string? updatedAt, string? dir, string? error)
     {
         lock (gate)

@@ -59,12 +59,17 @@ internal sealed record MeshKvmSettingsDto(
     int? EdgeDwellMs = null,
     int? CornerDeadZonePx = null,
     bool? SwapCtrlCmdForMac = null,
-    bool? AllowCornerCrossing = null);
+    bool? AllowCornerCrossing = null,
+    string? RightClickAction = null,
+    double? ScrollSensitivity = null,
+    bool? QuickJumpHotkeyEnabled = null);
 internal sealed record MeshTransferCancelRequestDto(string TransferId);
 internal sealed record MeshClipboardSetDto(bool? Enabled = null, bool? SyncImages = null);
 internal sealed record MeshClipboardPushDto(string? Text = null, string? HistoryItemId = null);
 internal sealed record CompanionAssignDto(string DeviceId, string Mode, string? ProfileId = null, string? PortalWindowId = null);
 internal sealed record CompanionTestDto(string DeviceId, string Preset, string? PortalWindowId = null);
+internal sealed record CompanionPrioritySetDto(string[] ProfileOrder);
+internal sealed record CompanionPinSetDto(string DeviceId, bool Pinned, string? ProfileId = null, string? PortalWindowId = null);
 internal sealed record CronJobUpsertDto(
     string? Id,
     string Name,
@@ -142,6 +147,8 @@ internal sealed record LogsResponse(string[] Lines);
 [JsonSerializable(typeof(MeshClipboardPushDto))]
 [JsonSerializable(typeof(CompanionAssignDto))]
 [JsonSerializable(typeof(CompanionTestDto))]
+[JsonSerializable(typeof(CompanionPrioritySetDto))]
+[JsonSerializable(typeof(CompanionPinSetDto))]
 [JsonSerializable(typeof(CronJobUpsertDto))]
 [JsonSerializable(typeof(CronJobDeleteDto))]
 [JsonSerializable(typeof(CronRunNowDto))]
@@ -226,12 +233,15 @@ internal static class AppIpcContract
         [DaemonOperations.CompanionCameraRequest] = new(Json.DeviceRequest, Json.JsonElement),
         [DaemonOperations.CompanionSurfacePush] = new(Json.JsonElement, Json.JsonElement),
         [DaemonOperations.CompanionTestPush] = new(Json.CompanionTestDto, Json.JsonElement),
+        [DaemonOperations.CompanionPrioritySet] = new(Json.CompanionPrioritySetDto, Json.JsonElement),
+        [DaemonOperations.CompanionPinSet] = new(Json.CompanionPinSetDto, Json.JsonElement),
         [DaemonOperations.CronStatus] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.CronJobUpsert] = new(Json.CronJobUpsertDto, Json.JsonElement),
         [DaemonOperations.CronJobDelete] = new(Json.CronJobDeleteDto, Json.JsonElement),
         [DaemonOperations.CronSync] = new(Json.EmptyRequest, Json.JsonElement),
         [DaemonOperations.CronRunNow] = new(Json.CronRunNowDto, Json.JsonElement),
         [DaemonOperations.CronLogsFetch] = new(Json.CronLogsFetchDto, Json.JsonElement),
+        [DaemonOperations.CronAlertsDrain] = new(Json.EmptyRequest, Json.JsonElement),
         [LopitanCore.Abstractions.InterAppOperations.GestureSnapshotQuery] = new(Json.EmptyRequest,
             LopitanCore.Abstractions.CognitiveJsonContext.Default.GestureSnapshot),
         [LopitanCore.Abstractions.InterAppOperations.SenseSnapshotQuery] = new(Json.EmptyRequest,
@@ -252,7 +262,7 @@ internal static class AppIpcContract
 
     internal static int Verify(bool requireReflectionDisabled)
     {
-        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 78 ||
+        if ((requireReflectionDisabled && JsonSerializer.IsReflectionEnabledByDefault) || DaemonOperations.All.Count != 81 ||
             DaemonOperations.All.Distinct(StringComparer.Ordinal).Count() != Operations.Count ||
             !DaemonOperations.All.All(Operations.ContainsKey))
             throw new InvalidOperationException("App IPC metadata or reflection configuration differs from the daemon allowlist.");
@@ -322,12 +332,14 @@ internal static class AppIpcContract
         JsonTypeInfo<MeshRoleRequest> => new MeshRoleRequest("Master"),
         JsonTypeInfo<MeshPairMasterRequestDto> => new MeshPairMasterRequestDto("backthread://pair#v=1&fp=0000000000000000000000000000000000000000000000000000000000000000&port=23453&h=127.0.0.1&c=abc"),
         JsonTypeInfo<MeshLayoutRequestDto> => new MeshLayoutRequestDto([new MeshNodePosDto("pc", 0, 0)]),
-        JsonTypeInfo<MeshKvmSettingsDto> => new MeshKvmSettingsDto(KvmEnabled: true, FileDragEnabled: true, EdgeDwellMs: 120, CornerDeadZonePx: 24, SwapCtrlCmdForMac: true),
+        JsonTypeInfo<MeshKvmSettingsDto> => new MeshKvmSettingsDto(KvmEnabled: true, FileDragEnabled: true, EdgeDwellMs: 120, CornerDeadZonePx: 24, SwapCtrlCmdForMac: true, AllowCornerCrossing: false, RightClickAction: "back_swipe", ScrollSensitivity: 1.0, QuickJumpHotkeyEnabled: true),
         JsonTypeInfo<MeshTransferCancelRequestDto> => new MeshTransferCancelRequestDto("transfer123"),
         JsonTypeInfo<MeshClipboardSetDto> => new MeshClipboardSetDto(Enabled: true, SyncImages: true),
         JsonTypeInfo<MeshClipboardPushDto> => new MeshClipboardPushDto(Text: "hello"),
         JsonTypeInfo<CompanionAssignDto> => new CompanionAssignDto("iphone", "auto", "minecraft"),
         JsonTypeInfo<CompanionTestDto> => new CompanionTestDto("*", "minecraft_demo"),
+        JsonTypeInfo<CompanionPrioritySetDto> => new CompanionPrioritySetDto(["meeting", "minecraft", "vscode", "creative", "browser", "chat", "game", "default"]),
+        JsonTypeInfo<CompanionPinSetDto> => new CompanionPinSetDto("iphone", true, "minecraft"),
         JsonTypeInfo<CronJobUpsertDto> => new CronJobUpsertDto("job1", "Echo", true, "ios.battery_thermal", "echo hi", null, "interval", 60, "03:00", [1, 3, 5], 1, null, "run_latest_once", 900, 60, false, true, true),
         JsonTypeInfo<CronJobDeleteDto> => new CronJobDeleteDto("job1"),
         JsonTypeInfo<CronRunNowDto> => new CronRunNowDto("job1"),

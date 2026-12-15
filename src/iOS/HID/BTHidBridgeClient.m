@@ -20,6 +20,7 @@
     BOOL _hidAvailable;
     NSString *_statusSummary;
     uint32_t _lastEdgesMask;
+    uint16_t _lastRightClickMode;
     dispatch_source_t _readSource;
 }
 
@@ -115,11 +116,12 @@ static BOOL bt_hid_write_exact(int fd, const void *buf, size_t len) {
 
     [self startReadSourceLocked];
 
-    if (_lastEdgesMask != 0) {
+    if (_lastEdgesMask != 0 || _lastRightClickMode != 0) {
         BTHidIpcPacket edges;
         memset(&edges, 0, sizeof(edges));
         edges.magic = BT_HID_MAGIC;
         edges.type = BT_HID_MSG_SET_EDGES;
+        edges.flags = _lastRightClickMode;
         edges.extra = _lastEdgesMask;
         [self sendPacketLocked:&edges payload:NULL];
     }
@@ -322,12 +324,18 @@ static BOOL bt_hid_write_exact(int fd, const void *buf, size_t len) {
 }
 
 - (void)setActiveEdgesMask:(uint32_t)mask {
+    [self setActiveEdgesMask:mask rightClickMode:_lastRightClickMode];
+}
+
+- (void)setActiveEdgesMask:(uint32_t)mask rightClickMode:(uint16_t)mode {
     dispatch_async(_queue, ^{
         self->_lastEdgesMask = mask;
+        self->_lastRightClickMode = mode;
         BTHidIpcPacket pkt;
         memset(&pkt, 0, sizeof(pkt));
         pkt.magic = BT_HID_MAGIC;
         pkt.type = BT_HID_MSG_SET_EDGES;
+        pkt.flags = mode;
         pkt.extra = mask;
         [self sendPacketLocked:&pkt payload:NULL];
     });
@@ -369,6 +377,7 @@ static BOOL bt_hid_write_exact(int fd, const void *buf, size_t len) {
 - (void)probeWithCompletion:(void (^)(BOOL, BOOL))completion { if (completion) completion(NO, NO); }
 - (void)handleWireInputPayload:(NSData *)payload { (void)payload; }
 - (void)setActiveEdgesMask:(uint32_t)mask { (void)mask; }
+- (void)setActiveEdgesMask:(uint32_t)mask rightClickMode:(uint16_t)mode { (void)mask; (void)mode; }
 - (void)showDragPill:(NSString *)label { (void)label; }
 - (void)releaseAll {}
 @end

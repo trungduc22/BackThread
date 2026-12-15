@@ -192,6 +192,11 @@ internal static class CronScheduleTests
                     return Task.FromResult<JsonElement?>(JsonDocument.Parse(
                         """{"logs":[{"runId":"r0","jobId":"nightly-gh","jobName":"Check CI","startedAtUtc":"2026-01-01T00:00:00Z","finishedAtUtc":"2026-01-01T00:00:01Z","durationMs":15,"exitCode":0,"stdout":"offline-run","stderr":"","triggeredBy":"schedule","collapsedMissedCount":1,"blockedReason":""}],"dataDirectory":"/var/mobile/Library/Application Support/BackThread/cron"}""").RootElement.Clone());
                 }
+                if (type == "cron.alerts.drain")
+                {
+                    return Task.FromResult<JsonElement?>(JsonDocument.Parse(
+                        """{"alerts":[{"jobId":"nightly-gh","jobName":"Check CI","exitCode":0,"finishedAtUtc":"2026-01-01T00:00:01Z","summary":"Completed offline"}]}""").RootElement.Clone());
+                }
                 return Task.FromResult<JsonElement?>(null);
             };
 
@@ -207,7 +212,13 @@ internal static class CronScheduleTests
             var logsRes = await reloaded.FetchLogsFromPeerAsync(20, ct);
             Check.True(logsRes.SyncedFromPeer);
             Check.Equal(2, logsRes.Logs.Length);
-            Check.True(sentTypes.SequenceEqual(["cron.sync", "cron.run_now", "cron.logs"]));
+
+            var alertsRes = await reloaded.DrainPeerAlertsAsync(ct);
+            Check.True(alertsRes.Drained);
+            Check.Equal(1, alertsRes.Alerts.Length);
+            Check.Equal("nightly-gh", alertsRes.Alerts[0].JobId);
+
+            Check.True(sentTypes.SequenceEqual(["cron.sync", "cron.run_now", "cron.logs", "cron.alerts.drain"]));
             Check.True(reloaded.DeleteJob("nightly-gh"));
             Check.Equal(0, reloaded.ListJobs().Length);
         });

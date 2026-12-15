@@ -14,6 +14,7 @@ public sealed partial class CompanionSurfacePage : Page
 
     private JsonElement[] lastWindows = [];
     private string? lastDeviceId;
+    private string[] currentPriorityOrder = ["meeting", "minecraft", "vscode", "creative", "browser", "chat", "game", "default"];
 
     public CompanionSurfacePage(DaemonClient daemon, LocalizationService localization)
     {
@@ -30,8 +31,8 @@ public sealed partial class CompanionSurfacePage : Page
     {
         PageLayout.Title = L("Companion Surface", "Màn hình phụ thông minh");
         PageLayout.Subtitle = L(
-            "Adaptive second screen (Minecraft Inventory without E, VS Code, Desktop), Off-Screen Window Portal, and Continuity Camera.",
-            "Màn hình phụ thích ứng (túi đồ Minecraft không cần ấn E, VS Code, Desktop), Chiếu cửa sổ ẩn nền và Continuity Camera.");
+            "Adaptive second screen (Meeting/Zoom, Minecraft Inventory without E, VS Code), Portal HD, and App Priority.",
+            "Màn hình phụ thích ứng (Họp Zoom/Meet, Túi đồ Minecraft, VS Code), Window Portal HD và Thứ tự ưu tiên App.");
         RefreshButton.Content = L("Refresh", "Làm mới");
         QuickTestHeaderText.Text = L("Quick Test on iPhone", "Test nhanh trên iPhone");
         QuickTestDescText.Text = L(
@@ -43,6 +44,14 @@ public sealed partial class CompanionSurfacePage : Page
         ApiHeaderText.Text = L("Local Plugin API & Foreground Context", "API Plugin cục bộ & Ứng dụng đang mở");
         DevicesHeaderText.Text = L("Per-Device Surface & Off-Screen Portal Assignment", "Gán chế độ hiển thị riêng cho từng iPhone");
         WindowsHeaderText.Text = L("Capturable Background Windows (PrintWindow Off-Screen Projection)", "Danh sách cửa sổ nền có thể chiếu ngầm");
+    }
+
+    private void OnCompanionSectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        string tag = (sender.SelectedItem as SelectorBarItem)?.Tag as string ?? "priority";
+        PriorityPanel.Visibility = tag == "priority" ? Visibility.Visible : Visibility.Collapsed;
+        QuickTestPanel.Visibility = tag == "quick_test" ? Visibility.Visible : Visibility.Collapsed;
+        DevicesPanel.Visibility = tag == "devices" ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
@@ -146,16 +155,121 @@ public sealed partial class CompanionSurfacePage : Page
                 : L("No external plugin connected yet (launch Minecraft with BackThreadMC Fabric mod for live HUD).",
                     "Chưa có plugin ngoài nào (mở Minecraft kèm mod Fabric BackThreadMC để đẩy túi đồ trực tiếp).");
 
+            var order = snap.Items("profilePriorityOrder")
+                .Select(p => p.GetString() ?? "")
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .ToArray();
+            if (order.Length > 0)
+                currentPriorityOrder = order;
+
             var windows = snap.Items("windows").ToArray();
             var devices = snap.Items("devices").ToArray();
             lastWindows = windows;
             lastDeviceId = devices.FirstOrDefault().ValueKind == JsonValueKind.Object ? devices[0].Str("deviceId", "*") : "*";
+            RenderPriorityList(devices);
             RenderDevices(devices, windows);
             RenderWindows(windows);
         }
         finally
         {
             suppressEvents = false;
+        }
+    }
+
+    private void RenderPriorityList(JsonElement[] devices)
+    {
+        PriorityListPanel.Children.Clear();
+        for (int idx = 0; idx < currentPriorityOrder.Length; idx++)
+        {
+            int index = idx;
+            string pid = currentPriorityOrder[idx];
+            string label = pid switch
+            {
+                "meeting" => L("Meeting & Calls (Zoom, Google Meet, MS Teams)", "Cuộc họp & Gọi video (Zoom, Meet, Teams)"),
+                "minecraft" => L("Minecraft Dual-Screen (Inventory & Hotbar)", "Minecraft 2 màn hình (Túi đồ & Hotbar)"),
+                "vscode" => L("VS Code / IDE / Terminal", "Lập trình (VS Code, Visual Studio, Terminal)"),
+                "creative" => L("Creative Apps (Photoshop, Premiere, Blender Dial)", "Đồ họa & Dựng phim (Photoshop, Premiere, Dial)"),
+                "browser" => L("Browser / YouTube / Notion", "Trình duyệt / YouTube / Notion"),
+                "chat" => L("Chat Apps (Discord, Zalo, Telegram)", "Nhắn tin (Discord, Zalo, Telegram)"),
+                "game" => L("Other PC Games (Macro HUD)", "Game PC khác (Macro HUD)"),
+                _ => L("Desktop Idle (Clipboard & Quick Deck)", "Màn hình chờ Desktop & Clipboard")
+            };
+
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            row.Children.Add(new TextBlock
+            {
+                Text = $"#{idx + 1}",
+                VerticalAlignment = VerticalAlignment.Center,
+                Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"]
+            });
+
+            var titleTb = new TextBlock
+            {
+                Text = label,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap
+            };
+            Grid.SetColumn(titleTb, 1);
+            row.Children.Add(titleTb);
+
+            var upBtn = new Button { Content = "↑", IsEnabled = index > 0 };
+            upBtn.Click += async (_, _) => await MovePriorityAsync(index, -1);
+            Grid.SetColumn(upBtn, 2);
+            row.Children.Add(upBtn);
+
+            var downBtn = new Button { Content = "↓", IsEnabled = index < currentPriorityOrder.Length - 1 };
+            downBtn.Click += async (_, _) => await MovePriorityAsync(index, +1);
+            Grid.SetColumn(downBtn, 3);
+            row.Children.Add(downBtn);
+
+            bool pinnedHere = devices.Any(d => string.Equals(d.Str("pinnedProfileId", ""), pid, StringComparison.OrdinalIgnoreCase));
+            var pinBtn = new Button { Content = pinnedHere ? L("Unpin", "Bỏ ghim") : L("📌 Pin", "📌 Ghim") };
+            pinBtn.Click += async (_, _) =>
+            {
+                try
+                {
+                    var next = await daemon.CallAsync(DaemonOperations.CompanionPinSet,
+                        new CompanionPinSetDto(lastDeviceId ?? "*", Pinned: !pinnedHere, ProfileId: pid));
+                    RenderSnapshot(next);
+                }
+                catch (Exception ex)
+                {
+                    StatusInfoBar.Severity = InfoBarSeverity.Warning;
+                    StatusInfoBar.Title = L("Pin update failed", "Không thể ghim");
+                    StatusInfoBar.Message = ex.Message;
+                    StatusInfoBar.IsOpen = true;
+                }
+            };
+            Grid.SetColumn(pinBtn, 4);
+            row.Children.Add(pinBtn);
+
+            PriorityListPanel.Children.Add(row);
+        }
+    }
+
+    private async Task MovePriorityAsync(int index, int delta)
+    {
+        int nextIdx = index + delta;
+        if (nextIdx < 0 || nextIdx >= currentPriorityOrder.Length) return;
+        string[] nextOrder = [.. currentPriorityOrder];
+        (nextOrder[index], nextOrder[nextIdx]) = (nextOrder[nextIdx], nextOrder[index]);
+        try
+        {
+            var snap = await daemon.CallAsync(DaemonOperations.CompanionPrioritySet, new CompanionPrioritySetDto(nextOrder));
+            RenderSnapshot(snap);
+        }
+        catch (Exception ex)
+        {
+            StatusInfoBar.Severity = InfoBarSeverity.Warning;
+            StatusInfoBar.Title = L("Failed to update priority", "Không thể đổi thứ tự ưu tiên");
+            StatusInfoBar.Message = ex.Message;
+            StatusInfoBar.IsOpen = true;
         }
     }
 
@@ -178,18 +292,21 @@ public sealed partial class CompanionSurfacePage : Page
             string name = dev.Str("deviceName", devId);
             string mode = dev.Str("mode", "auto");
             string activeProfile = dev.Str("activeProfileId", "default");
+            string pinnedProf = dev.Str("pinnedProfileId", "");
             string portalWin = dev.Str("portalWindowId", "");
 
             var card = new StackPanel { Spacing = 6 };
+            string pinBadge = string.IsNullOrWhiteSpace(pinnedProf) ? "" : $" · 📌 Pinned: {pinnedProf}";
             card.Children.Add(new TextBlock
             {
-                Text = $"{name} ({devId}) · {mode} → {activeProfile}",
+                Text = $"{name} ({devId}) · {mode} → {activeProfile}{pinBadge}",
                 Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"]
             });
 
             var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             var modeBox = new ComboBox { MinWidth = 170 };
             modeBox.Items.Add(new ComboBoxItem { Content = L("Auto by Active App", "Tự động theo App"), Tag = "auto" });
+            modeBox.Items.Add(new ComboBoxItem { Content = L("Lock: Meeting (Zoom/Teams)", "Khóa: Họp Zoom/Teams"), Tag = "locked:meeting" });
             modeBox.Items.Add(new ComboBoxItem { Content = L("Lock: Minecraft HUD", "Khóa: Túi đồ Minecraft"), Tag = "locked:minecraft" });
             modeBox.Items.Add(new ComboBoxItem { Content = L("Lock: Game Macro HUD", "Khóa: Macro Game"), Tag = "locked:game" });
             modeBox.Items.Add(new ComboBoxItem { Content = L("Lock: VS Code Deck", "Khóa: VS Code Deck"), Tag = "locked:vscode" });

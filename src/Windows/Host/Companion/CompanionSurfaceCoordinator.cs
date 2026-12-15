@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text.Json;
 using BackThread.Host.Mesh;
 using BackThread.Transport;
 
@@ -12,9 +13,15 @@ namespace BackThread.Host.Companion;
 /// </summary>
 public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
 {
+    public static readonly string[] DefaultPriorityOrder =
+        ["meeting", "minecraft", "vscode", "creative", "browser", "chat", "game", "default"];
+
     private readonly string dataDirectory;
     private readonly string dropDirectory;
+    private readonly string prefsPath;
     private readonly bool enableOsHooks;
+    private readonly Lock prefsGate = new();
+    private string[] profilePriorityOrder = [.. DefaultPriorityOrder];
 
     private readonly ConcurrentDictionary<string, CompanionSurfaceDocument> pluginProfiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CompanionDeviceAssignment> deviceAssignments = new(StringComparer.OrdinalIgnoreCase);
@@ -46,7 +53,9 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
         this.dataDirectory = Path.GetFullPath(dataDirectory);
         Directory.CreateDirectory(this.dataDirectory);
         this.dropDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "BackThreadDrop");
+        this.prefsPath = Path.Combine(this.dataDirectory, "companion-assignments.json");
         this.enableOsHooks = enableOsHooks;
+        LoadPersistedPrefs();
         this.apiServer = new LocalSurfaceApiServer(this.dataDirectory, preferredApiPort)
         {
             OnSurfacePushedAsync = HandlePluginSurfacePushAsync
@@ -79,12 +88,14 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
         if (!supportsCompanion && !supportsPortal)
             return;
 
-        string targetProfile = ResolveAutoProfileId(activeForegroundProcess, activeForegroundTitle);
+        string targetProfile = ResolvePrioritizedAutoProfile(activeForegroundProcess, activeForegroundTitle);
         var updated = deviceAssignments.AddOrUpdate(
             deviceId,
             _ => new CompanionDeviceAssignment(deviceId, deviceName, "auto", targetProfile, null),
             (_, existing) =>
             {
+                if (!string.IsNullOrWhiteSpace(existing.PinnedProfileId))
+                    return existing with { DeviceName = deviceName };
                 string prof = existing.Mode == "auto" ? targetProfile : existing.ActiveProfileId;
                 return existing with { DeviceName = deviceName, ActiveProfileId = prof };
             });
@@ -103,6 +114,9 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
             ? Win32WindowPortalCapture.ListCapturableWindows()
             : [];
 
+        string[] orderCopy;
+        lock (prefsGate) orderCopy = [.. profilePriorityOrder];
+
         return new CompanionStatusSnapshot(
             Enabled: true,
             ApiUrl: $"http://127.0.0.1:{ApiPort}",
@@ -112,7 +126,8 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
             ActiveForegroundTitle: Volatile.Read(ref activeForegroundTitle),
             Devices: deviceAssignments.Values.ToArray(),
             Windows: windows,
-            PluginProfiles: pluginProfiles.Keys.ToArray());
+            PluginProfiles: pluginProfiles.Keys.ToArray(),
+            ProfilePriorityOrder: orderCopy);
     }
 
     public PortalWindowInfo[] ListWindows()
@@ -133,7 +148,7 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
         {
             "window_portal" => "window_portal",
             "locked_profile" => string.IsNullOrWhiteSpace(req.ProfileId) ? "default" : req.ProfileId.Trim(),
-            _ => ResolveAutoProfileId(Volatile.Read(ref activeForegroundProcess), Volatile.Read(ref activeForegroundTitle))
+            _ => ResolvePrioritizedAutoProfile(Volatile.Read(ref activeForegroundProcess), Volatile.Read(ref activeForegroundTitle))
         };
 
         var updated = deviceAssignments.AddOrUpdate(
@@ -143,10 +158,104 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
             {
                 Mode = mode,
                 ActiveProfileId = prof,
-                PortalWindowId = mode == "window_portal" ? req.PortalWindowId : null
+                PortalWindowId = mode == "window_portal" ? req.PortalWindowId : null,
+                PinnedProfileId = null,
+                PinnedWindowId = null
             });
 
         _ = PushSurfaceForDeviceAsync(updated, CancellationToken.None);
+        return GetStatusSnapshot();
+    }
+
+    public async Task<CompanionStatusSnapshot> SetPriorityOrderAsync(string[] order, CancellationToken ct = default)
+    {
+        var normalized = new List<string>();
+        foreach (string raw in order ?? [])
+        {
+            string k = (raw ?? "").Trim().ToLowerInvariant();
+            if (Array.IndexOf(DefaultPriorityOrder, k) >= 0 && !normalized.Contains(k, StringComparer.OrdinalIgnoreCase))
+                normalized.Add(k);
+        }
+        foreach (string d in DefaultPriorityOrder)
+        {
+            if (!normalized.Contains(d, StringComparer.OrdinalIgnoreCase))
+                normalized.Add(d);
+        }
+
+        lock (prefsGate)
+        {
+            profilePriorityOrder = [.. normalized];
+            SavePersistedPrefsUnsafe();
+        }
+
+        string resolved = ResolvePrioritizedAutoProfile(
+            Volatile.Read(ref activeForegroundProcess),
+            Volatile.Read(ref activeForegroundTitle));
+
+        foreach (var kv in deviceAssignments)
+        {
+            var dev = kv.Value;
+            if (dev.Mode == "auto" && string.IsNullOrWhiteSpace(dev.PinnedProfileId))
+            {
+                var updated = dev with { ActiveProfileId = resolved };
+                deviceAssignments[kv.Key] = updated;
+                await PushSurfaceForDeviceAsync(updated, ct).ConfigureAwait(false);
+            }
+        }
+        return GetStatusSnapshot();
+    }
+
+    public async Task<CompanionStatusSnapshot> SetPinAsync(CompanionPinSetRequest req, CancellationToken ct = default)
+    {
+        var targets = string.IsNullOrWhiteSpace(req.DeviceId) || req.DeviceId == "*"
+            ? deviceAssignments.Keys.ToArray()
+            : [req.DeviceId.Trim()];
+
+        foreach (string id in targets)
+        {
+            var updated = deviceAssignments.AddOrUpdate(
+                id,
+                k => req.Pinned
+                    ? new CompanionDeviceAssignment(
+                        k, k,
+                        string.Equals(req.ProfileId, "window_portal", StringComparison.OrdinalIgnoreCase) ? "window_portal" : "locked_profile",
+                        req.ProfileId ?? "default",
+                        req.PortalWindowId,
+                        req.ProfileId ?? "default",
+                        req.PortalWindowId)
+                    : new CompanionDeviceAssignment(k, k, "auto", ResolvePrioritizedAutoProfile(Volatile.Read(ref activeForegroundProcess), Volatile.Read(ref activeForegroundTitle))),
+                (_, existing) =>
+                {
+                    if (req.Pinned)
+                    {
+                        string pinProf = string.IsNullOrWhiteSpace(req.ProfileId) ? existing.ActiveProfileId : req.ProfileId.Trim();
+                        string? pinWin = req.PortalWindowId ?? existing.PortalWindowId;
+                        string nextMode = string.Equals(pinProf, "window_portal", StringComparison.OrdinalIgnoreCase) ? "window_portal" : "locked_profile";
+                        return existing with
+                        {
+                            Mode = nextMode,
+                            ActiveProfileId = pinProf,
+                            PortalWindowId = nextMode == "window_portal" ? pinWin : null,
+                            PinnedProfileId = pinProf,
+                            PinnedWindowId = nextMode == "window_portal" ? pinWin : null
+                        };
+                    }
+                    else
+                    {
+                        string autoProf = ResolvePrioritizedAutoProfile(Volatile.Read(ref activeForegroundProcess), Volatile.Read(ref activeForegroundTitle));
+                        return existing with
+                        {
+                            Mode = "auto",
+                            ActiveProfileId = autoProf,
+                            PortalWindowId = null,
+                            PinnedProfileId = null,
+                            PinnedWindowId = null
+                        };
+                    }
+                });
+
+            await PushSurfaceForDeviceAsync(updated, ct).ConfigureAwait(false);
+        }
         return GetStatusSnapshot();
     }
 
@@ -155,13 +264,26 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
         pluginProfiles[doc.ProfileId] = doc;
         pluginTimestamps[doc.ProfileId] = DateTimeOffset.UtcNow;
 
+        string resolvedPriority = ResolvePrioritizedAutoProfile(
+            Volatile.Read(ref activeForegroundProcess),
+            Volatile.Read(ref activeForegroundTitle));
+
         foreach (var kv in deviceAssignments)
         {
             var dev = kv.Value;
+            if (!string.IsNullOrWhiteSpace(dev.PinnedProfileId))
+            {
+                // Keep pinned screen locked unless the pinned profile itself matches the pushed update.
+                if (string.Equals(dev.PinnedProfileId, doc.ProfileId, StringComparison.OrdinalIgnoreCase) &&
+                    SendSurfaceToPeerAsync is not null)
+                {
+                    await SendSurfaceToPeerAsync(dev.DeviceId, doc with { Pinned = true }, ct).ConfigureAwait(false);
+                }
+                continue;
+            }
             if (dev.Mode == "window_portal") continue;
             if (string.Equals(dev.ActiveProfileId, doc.ProfileId, StringComparison.OrdinalIgnoreCase) ||
-                (dev.Mode == "auto" && string.Equals(doc.ProfileId, "minecraft", StringComparison.OrdinalIgnoreCase) &&
-                 IsMinecraftWindow(Volatile.Read(ref activeForegroundProcess), Volatile.Read(ref activeForegroundTitle))))
+                (dev.Mode == "auto" && string.Equals(resolvedPriority, doc.ProfileId, StringComparison.OrdinalIgnoreCase)))
             {
                 if (!string.Equals(dev.ActiveProfileId, doc.ProfileId, StringComparison.OrdinalIgnoreCase))
                 {
@@ -169,7 +291,7 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
                     deviceAssignments[kv.Key] = dev;
                 }
                 if (SendSurfaceToPeerAsync is not null)
-                    await SendSurfaceToPeerAsync(dev.DeviceId, doc, ct).ConfigureAwait(false);
+                    await SendSurfaceToPeerAsync(dev.DeviceId, doc with { Pinned = false }, ct).ConfigureAwait(false);
             }
         }
     }
@@ -183,6 +305,14 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
             PasteClipboardItemAsync is not null)
         {
             await PasteClipboardItemAsync(ev.Payload).ConfigureAwait(false);
+            return;
+        }
+
+        if (string.Equals(ev.Action, "pin_toggle", StringComparison.OrdinalIgnoreCase))
+        {
+            bool currentlyPinned = deviceAssignments.TryGetValue(deviceId, out var cur) &&
+                                   !string.IsNullOrWhiteSpace(cur.PinnedProfileId);
+            await SetPinAsync(new CompanionPinSetRequest(deviceId, Pinned: !currentlyPinned), ct).ConfigureAwait(false);
             return;
         }
 
@@ -501,6 +631,24 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
                         new CompanionWidget(Id: "cr_cam", Type: "button_pad", Label: "Snap Reference", Sublabel: "Camera -> PC", ColorHex: "#30D158", ActionId: "camera_request")
                     ]);
 
+            case "meeting":
+                return new CompanionSurfaceDocument(
+                    ProfileId: "meeting",
+                    Title: "Meeting Control (Zoom / Meet / Teams)",
+                    Subtitle: string.IsNullOrWhiteSpace(Volatile.Read(ref activeForegroundTitle)) ? "Active Call" : Volatile.Read(ref activeForegroundTitle),
+                    Source: "backthread.builtin",
+                    Revision: rev,
+                    Columns: 2,
+                    Widgets:
+                    [
+                        new CompanionWidget(Id: "mt_mic", Type: "button_pad", Label: "Mute / Unmute Mic", Sublabel: "System Mic", ColorHex: "#FF453A", ActionId: "deck:meeting_mic", Payload: "deck:meeting_mic"),
+                        new CompanionWidget(Id: "mt_cam", Type: "button_pad", Label: "Toggle Camera", Sublabel: "Alt+V / Video", ColorHex: "#0A84FF", ActionId: "deck:meeting_cam", Payload: "deck:meeting_cam"),
+                        new CompanionWidget(Id: "mt_hand", Type: "button_pad", Label: "Raise Hand", Sublabel: "Alt+Y", ColorHex: "#FF9F0A", ActionId: "deck:meeting_hand", Payload: "deck:meeting_hand"),
+                        new CompanionWidget(Id: "mt_share", Type: "button_pad", Label: "Share Screen", Sublabel: "Alt+S", ColorHex: "#30D158", ActionId: "deck:meeting_share", Payload: "deck:meeting_share"),
+                        new CompanionWidget(Id: "mt_audio", Type: "button_pad", Label: "Mute PC Audio", Sublabel: "Speaker", ColorHex: "#5E5CE6", ActionId: "deck:audio_mute", Payload: "deck:audio_mute"),
+                        new CompanionWidget(Id: "mt_leave", Type: "button_pad", Label: "Leave / End Call", Sublabel: "Alt+Q", ColorHex: "#FF453A", ActionId: "deck:meeting_leave", Payload: "deck:meeting_leave")
+                    ]);
+
             case "chat":
             {
                 var clips = (GetClipboardHistory?.Invoke() ?? [])
@@ -550,6 +698,8 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
 
     public static string ResolveAutoProfileId(string? processName, string? windowTitle)
     {
+        if (IsMeetingWindow(processName, windowTitle))
+            return "meeting";
         if (IsMinecraftWindow(processName, windowTitle))
             return "minecraft";
 
@@ -567,6 +717,63 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
         return "default";
     }
 
+    public string ResolvePrioritizedAutoProfile(string? processName, string? windowTitle, IEnumerable<string>? extraActiveProfiles = null)
+    {
+        var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string fg = ResolveAutoProfileId(processName, windowTitle);
+        candidates.Add(fg);
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        foreach (var kv in pluginTimestamps)
+        {
+            if (now - kv.Value <= TimeSpan.FromMinutes(2))
+                candidates.Add(kv.Key);
+        }
+
+        if (extraActiveProfiles is not null)
+        {
+            foreach (string extra in extraActiveProfiles)
+            {
+                if (!string.IsNullOrWhiteSpace(extra))
+                    candidates.Add(extra.Trim().ToLowerInvariant());
+            }
+        }
+
+        if (enableOsHooks && OperatingSystem.IsWindows())
+        {
+            try
+            {
+                foreach (var win in Win32WindowPortalCapture.ListCapturableWindows())
+                {
+                    string wp = ResolveAutoProfileId(win.ProcessName, win.Title);
+                    if (wp is "meeting" or "minecraft")
+                        candidates.Add(wp);
+                }
+            }
+            catch { }
+        }
+
+        string[] order;
+        lock (prefsGate) order = [.. profilePriorityOrder];
+        foreach (string ranked in order)
+        {
+            if (candidates.Contains(ranked))
+                return ranked;
+        }
+        return fg;
+    }
+
+    private static bool IsMeetingWindow(string? processName, string? windowTitle)
+    {
+        string proc = (processName ?? "").Trim().ToLowerInvariant();
+        string title = (windowTitle ?? "").Trim().ToLowerInvariant();
+        return proc is "zoom" or "cpthost" or "ciscocollabhost" or "webex" or "ms-teams" or "teams" ||
+               title.Contains("zoom meeting") ||
+               title.Contains("google meet") ||
+               title.Contains("microsoft teams") ||
+               title.StartsWith("meet - ");
+    }
+
     private static bool IsMinecraftWindow(string? processName, string? windowTitle)
     {
         string proc = (processName ?? "").Trim().ToLowerInvariant();
@@ -580,11 +787,11 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
     {
         Volatile.Write(ref activeForegroundProcess, processName);
         Volatile.Write(ref activeForegroundTitle, title);
-        string autoProfile = ResolveAutoProfileId(processName, title);
+        string autoProfile = ResolvePrioritizedAutoProfile(processName, title);
 
         foreach (var kv in deviceAssignments)
         {
-            if (kv.Value.Mode != "auto") continue;
+            if (kv.Value.Mode != "auto" || !string.IsNullOrWhiteSpace(kv.Value.PinnedProfileId)) continue;
             var next = kv.Value with { ActiveProfileId = autoProfile };
             deviceAssignments[kv.Key] = next;
             _ = PushSurfaceForDeviceAsync(next, CancellationToken.None);
@@ -597,7 +804,50 @@ public sealed class CompanionSurfaceCoordinator : IAsyncDisposable
         try
         {
             var doc = BuildSurfaceDocumentForProfile(dev.ActiveProfileId, dev.PortalWindowId);
-            await SendSurfaceToPeerAsync(dev.DeviceId, doc, ct).ConfigureAwait(false);
+            bool pinned = !string.IsNullOrWhiteSpace(dev.PinnedProfileId);
+            await SendSurfaceToPeerAsync(dev.DeviceId, doc with { Pinned = pinned }, ct).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    private void LoadPersistedPrefs()
+    {
+        try
+        {
+            if (!File.Exists(prefsPath)) return;
+            var loaded = JsonSerializer.Deserialize(File.ReadAllText(prefsPath), HostJsonContext.Default.CompanionPersistedPrefs);
+            if (loaded?.ProfilePriorityOrder is { Length: > 0 } order)
+            {
+                lock (prefsGate)
+                {
+                    var normalized = new List<string>();
+                    foreach (string raw in order)
+                    {
+                        string k = (raw ?? "").Trim().ToLowerInvariant();
+                        if (Array.IndexOf(DefaultPriorityOrder, k) >= 0 && !normalized.Contains(k, StringComparer.OrdinalIgnoreCase))
+                            normalized.Add(k);
+                    }
+                    foreach (string d in DefaultPriorityOrder)
+                    {
+                        if (!normalized.Contains(d, StringComparer.OrdinalIgnoreCase))
+                            normalized.Add(d);
+                    }
+                    profilePriorityOrder = [.. normalized];
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void SavePersistedPrefsUnsafe()
+    {
+        try
+        {
+            string tmp = prefsPath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(
+                new CompanionPersistedPrefs(profilePriorityOrder),
+                HostJsonContext.Default.CompanionPersistedPrefs));
+            File.Move(tmp, prefsPath, overwrite: true);
         }
         catch { }
     }

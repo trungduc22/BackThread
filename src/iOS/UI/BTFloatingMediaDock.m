@@ -17,6 +17,7 @@
     UIButton *_nextBtn;
     UIButton *_muteBtn;
     UISlider *_volumeSlider;
+    UIButton *_pinBtn;
     UIButton *_mediaBtn;
     UIButton *_closeBtn;
 
@@ -246,24 +247,34 @@
     actions.spacing = 6.0;
     actions.distribution = UIStackViewDistributionFillEqually;
 
+    _pinBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_pinBtn setTitle:@"📌 Ghim" forState:UIControlStateNormal];
+    [_pinBtn setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.90] forState:UIControlStateNormal];
+    _pinBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+    _pinBtn.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
+    _pinBtn.layer.cornerRadius = 8.0;
+    [_pinBtn.heightAnchor constraintEqualToConstant:30.0].active = YES;
+    [_pinBtn addTarget:self action:@selector(pinToggleTapped) forControlEvents:UIControlEventTouchUpInside];
+
     _mediaBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [_mediaBtn setTitle:@"Về Media" forState:UIControlStateNormal];
     [_mediaBtn setTitleColor:[BTTheme accentTeal] forState:UIControlStateNormal];
     _mediaBtn.backgroundColor = [[BTTheme accentTeal] colorWithAlphaComponent:0.18];
-    _mediaBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+    _mediaBtn.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
     _mediaBtn.layer.cornerRadius = 8.0;
     [_mediaBtn.heightAnchor constraintEqualToConstant:30.0].active = YES;
     [_mediaBtn addTarget:self action:@selector(openMediaTapped) forControlEvents:UIControlEventTouchUpInside];
 
     _closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_closeBtn setTitle:@"Đóng lớp phủ" forState:UIControlStateNormal];
+    [_closeBtn setTitle:@"Đóng" forState:UIControlStateNormal];
     [_closeBtn setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.90] forState:UIControlStateNormal];
     _closeBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
-    _closeBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+    _closeBtn.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
     _closeBtn.layer.cornerRadius = 8.0;
     [_closeBtn.heightAnchor constraintEqualToConstant:30.0].active = YES;
     [_closeBtn addTarget:self action:@selector(dismissOverlayTapped) forControlEvents:UIControlEventTouchUpInside];
 
+    [actions addArrangedSubview:_pinBtn];
     [actions addArrangedSubview:_mediaBtn];
     [actions addArrangedSubview:_closeBtn];
     [root addArrangedSubview:actions];
@@ -412,6 +423,24 @@
 - (void)dismissOverlayTapped {
     [self setExpanded:NO animated:NO];
     if (self.onDismissOverlayTapped) self.onDismissOverlayTapped();
+}
+
+- (void)pinToggleTapped {
+    if (self.onPinToggleTapped) self.onPinToggleTapped();
+}
+
+- (void)setPinned:(BOOL)pinned {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self->_pinBtn) return;
+        [self->_pinBtn setTitle:(pinned ? @"📌 Đã ghim" : @"📌 Ghim") forState:UIControlStateNormal];
+        if (pinned) {
+            [self->_pinBtn setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
+            self->_pinBtn.backgroundColor = [BTTheme accentTeal];
+        } else {
+            [self->_pinBtn setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.90] forState:UIControlStateNormal];
+            self->_pinBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+        }
+    });
 }
 
 @end

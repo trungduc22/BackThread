@@ -122,8 +122,20 @@ static int RunSelfTest(void) {
             return 9;
         }
 
-        printf("PASS backthread_crond self-test: 5 missed slots -> 1 collapsed run, SHA-256 guard, secret redaction, timeout=124, logs=%lu\n",
-               (unsigned long)logs.count);
+        // Verify pending alerts (job-ok notifyOnFinish=YES + job-tamper/timeout default notifyOnError=YES) & drain clears queue
+        NSArray<NSDictionary *> *alerts = [core drainPendingAlerts];
+        if (alerts.count == 0) {
+            fprintf(stderr, "FAIL: expected pending alerts from finished/error jobs\n");
+            return 10;
+        }
+        NSArray<NSDictionary *> *alertsAfterDrain = [core drainPendingAlerts];
+        if (alertsAfterDrain.count != 0) {
+            fprintf(stderr, "FAIL: expected 0 pending alerts after drain, got %lu\n", (unsigned long)alertsAfterDrain.count);
+            return 11;
+        }
+
+        printf("PASS backthread_crond self-test: 5 missed slots -> 1 collapsed run, SHA-256 guard, secret redaction, timeout=124, logs=%lu, alertsDrained=%lu\n",
+               (unsigned long)logs.count, (unsigned long)alerts.count);
         return 0;
     } @finally {
         [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];

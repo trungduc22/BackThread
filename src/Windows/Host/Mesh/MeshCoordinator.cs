@@ -229,7 +229,10 @@ public sealed class MeshCoordinator : IAsyncDisposable
                 DiscoveredMasters: mdnsBrowser?.Snapshot() ?? [],
                 SavedMasters: masters,
                 Transfers: transfers.Values.TakeLast(16).ToArray(),
-                AllowCornerCrossing: config.AllowCornerCrossing);
+                AllowCornerCrossing: config.AllowCornerCrossing,
+                RightClickAction: config.RightClickAction,
+                ScrollSensitivity: config.ScrollSensitivity,
+                QuickJumpHotkeyEnabled: config.QuickJumpHotkeyEnabled);
         }
     }
 
@@ -279,6 +282,15 @@ public sealed class MeshCoordinator : IAsyncDisposable
             }
             if (req.CornerDeadZonePx is int dz) config.CornerDeadZonePx = Math.Clamp(dz, 0, 200);
             if (req.SwapCtrlCmdForMac is bool swap) config.SwapCtrlCmdForMac = swap;
+            if (!string.IsNullOrWhiteSpace(req.RightClickAction))
+            {
+                string norm = req.RightClickAction.Trim().ToLowerInvariant();
+                config.RightClickAction = norm is "home" or "long_press" ? norm : "back_swipe";
+            }
+            if (req.ScrollSensitivity is double ss && double.IsFinite(ss))
+                config.ScrollSensitivity = Math.Clamp(ss, 0.5, 3.0);
+            if (req.QuickJumpHotkeyEnabled is bool qj)
+                config.QuickJumpHotkeyEnabled = qj;
             SaveConfig();
         }
 
@@ -286,11 +298,34 @@ public sealed class MeshCoordinator : IAsyncDisposable
         RefreshLocalLayoutNode();
         if (enableOsHooks && OperatingSystem.IsWindows())
         {
-            kvmBackend?.UpdateSettings(config.EdgeDwellMs, config.CornerDeadZonePx, config.AllowCornerCrossing);
+            kvmBackend?.UpdateSettings(
+                config.EdgeDwellMs,
+                config.CornerDeadZonePx,
+                config.AllowCornerCrossing,
+                config.ScrollSensitivity,
+                config.QuickJumpHotkeyEnabled);
             if (!config.KvmEnabled) ReleaseKvmControl();
             SyncEdgeDragWindows();
         }
+        _ = BroadcastLayoutSyncAsync(CancellationToken.None);
         return GetStatusSnapshot();
+    }
+
+    public void ToggleQuickJumpToFirstRemotePeer()
+    {
+        if (!config.KvmEnabled)
+            return;
+        string? activeTarget;
+        lock (stateGate) activeTarget = activeKvmTargetNodeId;
+        if (activeTarget is not null)
+        {
+            ReleaseKvmControl();
+            return;
+        }
+        var peer = meshPeers.Values.FirstOrDefault(p => p.SupportsKvm);
+        if (peer is null)
+            return;
+        OnLocalEdgeCrossed(new EdgeCrossingDecision(peer.NodeId, ScreenEdge.Left, 32768));
     }
 
     public async Task<MeshStatusSnapshot> UpdateLayoutAsync(MeshLayoutUpdateRequest request, CancellationToken ct)
@@ -767,13 +802,19 @@ public sealed class MeshCoordinator : IAsyncDisposable
         if (!OperatingSystem.IsWindows()) return;
 
         kvmBackend = new WindowsKvmBackend(Layout, localNodeId);
-        kvmBackend.UpdateSettings(config.EdgeDwellMs, config.CornerDeadZonePx, config.AllowCornerCrossing);
+        kvmBackend.UpdateSettings(
+            config.EdgeDwellMs,
+            config.CornerDeadZonePx,
+            config.AllowCornerCrossing,
+            config.ScrollSensitivity,
+            config.QuickJumpHotkeyEnabled);
         kvmBackend.Log += msg => Log?.Invoke(msg);
         kvmBackend.EdgeCrossed += OnLocalEdgeCrossed;
         kvmBackend.CapturedInput += OnLocalCapturedInput;
         kvmBackend.FailsafeReleased += OnLocalFailsafeReleased;
         kvmBackend.ReturnEdgeHit += OnRemoteTargetReturnEdgeHit;
         kvmBackend.ScreenMetricsChanged += _ => RefreshLocalLayoutNode(broadcastIfChanged: true);
+        kvmBackend.QuickJumpHotkeyPressed += ToggleQuickJumpToFirstRemotePeer;
         kvmBackend.Start();
 
         fileDragBackend = new WindowsFileDragBackend();
@@ -1640,7 +1681,7 @@ public sealed class MeshCoordinator : IAsyncDisposable
             try
             {
                 int[] edges = [.. Layout.GetActiveNeighborEdges(peer.NodeId).Select(e => (int)e)];
-                var body = WireJson.Object(("nodes", nodes), ("activeEdges", edges));
+                var body = WireJson.Object(("nodes", nodes), ("activeEdges", edges), ("rightClickAction", config.RightClickAction));
                 await peer.Connection.SendAsync(LogicalChannel.Control, Message.Create("mesh.layout.sync", body), ct);
             }
             catch { }

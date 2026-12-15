@@ -111,6 +111,13 @@ public sealed partial class AudioPage : Page
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
 
+    private void OnAudioSectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        string tag = (sender.SelectedItem as SelectorBarItem)?.Tag as string ?? "classic";
+        ClassicAudioPanel.Visibility = tag == "classic" ? Visibility.Visible : Visibility.Collapsed;
+        SurroundSyncPanel.Visibility = tag == "surround" ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private async void OnOutputModeSelected(object? sender, string mode)
     {
         try

@@ -446,6 +446,18 @@ public sealed class DaemonIpcHost : IAsyncDisposable
                 ?? throw new InvalidDataException("Invalid companion test payload");
             return await runtime.Companion.PushTestSurfaceAsync(req.DeviceId, req.Preset, req.PortalWindowId, ct).ConfigureAwait(false);
         });
+        Register(DaemonOperations.CompanionPrioritySet, async (p, ct) =>
+        {
+            var req = WireJson.Read<CompanionPrioritySetRequest>(p, Json)
+                ?? throw new InvalidDataException("Invalid companion priority payload");
+            return await runtime.Companion.SetPriorityOrderAsync(req.ProfileOrder, ct).ConfigureAwait(false);
+        });
+        Register(DaemonOperations.CompanionPinSet, async (p, ct) =>
+        {
+            var req = WireJson.Read<CompanionPinSetRequest>(p, Json)
+                ?? throw new InvalidDataException("Invalid companion pin payload");
+            return await runtime.Companion.SetPinAsync(req, ct).ConfigureAwait(false);
+        });
         Register(DaemonOperations.CronStatus, (_, _) =>
             Done(runtime.Cron.GetStatusSnapshot()));
         Register(DaemonOperations.CronJobUpsert, (p, _) =>
@@ -473,6 +485,8 @@ public sealed class DaemonIpcHost : IAsyncDisposable
             int limit = p.TryGetProperty("limit", out var lEl) && lEl.TryGetInt32(out int l) ? Math.Clamp(l, 1, 25) : 20;
             return await runtime.Cron.FetchLogsFromPeerAsync(limit, ct).ConfigureAwait(false);
         });
+        Register(DaemonOperations.CronAlertsDrain, async (_, ct) =>
+            await runtime.DrainCronAlertsAndNotifyAsync("iphone", "iPhone", ct).ConfigureAwait(false));
         Register(DaemonOperations.LiveActivityQuery, (_, _) =>
         {
             var now = DateTimeOffset.UtcNow;

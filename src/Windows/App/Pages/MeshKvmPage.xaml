@@ -10,8 +10,8 @@
         Subtitle="Flexible Master/Peer hub (up to 8 devices), 2D spatial mouse/keyboard sharing, and native cross-OS file drag.">
         <ds:SettingsPageLayout.HeaderAction>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button x:Name="ReleaseKvmButton" Content="Release KVM" Click="OnReleaseKvmClick" />
-                <Button x:Name="RefreshButton" Content="Refresh" Click="OnRefreshClick" />
+                <Button x:Name="ReleaseKvmButton" Content="Nhả KVM ngay" Click="OnReleaseKvmClick" />
+                <Button x:Name="RefreshButton" Content="Làm mới" Click="OnRefreshClick" />
             </StackPanel>
         </ds:SettingsPageLayout.HeaderAction>
         <ds:SettingsPageLayout.BannerContent>
@@ -19,184 +19,233 @@
         </ds:SettingsPageLayout.BannerContent>
 
         <StackPanel Spacing="12">
-            <!-- Flexible Hub Role -->
-            <TextBlock x:Name="RoleHeaderText" Text="Flexible Mesh Hub Role" Style="{StaticResource SettingsSectionHeaderStyle}" />
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="10">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                            <TextBlock x:Name="RoleTitleText" Text="Device role in BackThread Mesh" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                            <TextBlock x:Name="RoleSummaryText" Text="Loading Mesh status…" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
-                        </StackPanel>
-                        <ComboBox
-                            x:Name="RoleCombo"
-                            Grid.Column="1"
-                            MinWidth="180"
-                            VerticalAlignment="Center"
-                            SelectionChanged="OnRoleSelectionChanged">
-                            <ComboBoxItem Tag="Master" Content="Master Hub (Host)" />
-                            <ComboBoxItem Tag="Peer" Content="Peer Client" />
-                        </ComboBox>
-                    </Grid>
+            <SelectorBar x:Name="SectionSelector" SelectionChanged="OnSectionChanged">
+                <SelectorBarItem x:Name="TabLayoutItem" Text="Bố trí màn hình (2D)" IsSelected="True" Tag="layout" />
+                <SelectorBarItem x:Name="TabMouseIosItem" Text="Chuột iOS &amp; Phím tắt" Tag="mouse" />
+                <SelectorBarItem x:Name="TabDragClipItem" Text="Kéo thả tệp &amp; Clipboard" Tag="drag" />
+            </SelectorBar>
 
-                    <!-- Peer Client Master Pairing Section -->
-                    <StackPanel x:Name="PeerPairingPanel" Spacing="8" Visibility="Collapsed">
-                        <TextBlock x:Name="PairMasterLabel" Text="Connect to a Windows or macOS Master (paste Pairing URI from Master QR)" Style="{StaticResource SettingsDescriptionStyle}" />
-                        <Grid ColumnSpacing="8">
+            <!-- PANEL 1: Bố trí màn hình 2D + Role -->
+            <StackPanel x:Name="LayoutPanel" Spacing="12">
+                <TextBlock x:Name="RoleHeaderText" Text="Vai trò Hub Mesh linh hoạt" Style="{StaticResource SettingsSectionHeaderStyle}" />
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnSpacing="12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBox x:Name="PairingUriBox" PlaceholderText="backthread://pair#v=1&amp;pc=..." />
-                            <Button x:Name="PairMasterButton" Grid.Column="1" Content="Pair &amp; Connect" Style="{StaticResource AccentButtonStyle}" Click="OnPairMasterClick" />
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="RoleTitleText" Text="Vai trò thiết bị trong mạng Mesh" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="RoleSummaryText" Text="Đang tải trạng thái Mesh…" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ComboBox
+                                x:Name="RoleCombo"
+                                Grid.Column="1"
+                                MinWidth="180"
+                                VerticalAlignment="Center"
+                                SelectionChanged="OnRoleSelectionChanged">
+                                <ComboBoxItem Tag="Master" Content="Master Hub (Host)" />
+                                <ComboBoxItem Tag="Peer" Content="Peer Client" />
+                            </ComboBox>
                         </Grid>
-                        <TextBlock x:Name="SavedMastersText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
-                        <TextBlock x:Name="DiscoveredMastersText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+
+                        <StackPanel x:Name="PeerPairingPanel" Spacing="8" Visibility="Collapsed">
+                            <TextBlock x:Name="PairMasterLabel" Text="Kết nối tới Master Windows/macOS (dán Pairing URI từ QR):" Style="{StaticResource SettingsDescriptionStyle}" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="PairingUriBox" PlaceholderText="backthread://pair#v=1&amp;pc=..." />
+                                <Button x:Name="PairMasterButton" Grid.Column="1" Content="Ghép đôi &amp; Kết nối" Style="{StaticResource AccentButtonStyle}" Click="OnPairMasterClick" />
+                            </Grid>
+                            <TextBlock x:Name="SavedMastersText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                            <TextBlock x:Name="DiscoveredMastersText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
                     </StackPanel>
-                </StackPanel>
-            </Border>
+                </Border>
 
-            <!-- 2D Screen Layout Arrangement -->
-            <TextBlock x:Name="LayoutHeaderText" Text="2D Screen Layout Arrangement" Style="{StaticResource SettingsSectionHeaderStyle}" />
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="10">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock
-                            x:Name="LayoutHintText"
-                            Text="Drag screens to match their physical desk positions (Left, Right, Top, Bottom). Cursor &amp; file drags cross shared edges smoothly."
-                            Style="{StaticResource SettingsDescriptionStyle}"
-                            TextWrapping="Wrap"
-                            VerticalAlignment="Center" />
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
-                            <Button x:Name="AutoArrangeButton" Content="Auto Side-by-Side" Click="OnAutoArrangeClick" />
-                            <Button x:Name="SaveLayoutButton" Content="Save &amp; Sync Layout" Style="{StaticResource AccentButtonStyle}" Click="OnSaveLayoutClick" />
+                <TextBlock x:Name="LayoutHeaderText" Text="Sắp xếp vị trí màn hình 2D" Style="{StaticResource SettingsSectionHeaderStyle}" />
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                x:Name="LayoutHintText"
+                                Text="Kéo thả thiết bị khớp vị trí thực trên bàn (Trái, Phải, Trên, Dưới). Vạch sáng xanh chỉ cạnh đang chuyển màn."
+                                Style="{StaticResource SettingsDescriptionStyle}"
+                                TextWrapping="Wrap"
+                                VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="AutoArrangeButton" Content="Xếp ngang tự động" Click="OnAutoArrangeClick" />
+                                <Button x:Name="SaveLayoutButton" Content="Lưu &amp; Đồng bộ bố cục" Style="{StaticResource AccentButtonStyle}" Click="OnSaveLayoutClick" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Border
+                            CornerRadius="8"
+                            BorderThickness="1"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            Background="{ThemeResource LayerFillColorAltBrush}"
+                            Height="290">
+                            <Canvas x:Name="LayoutCanvas" Background="Transparent" SizeChanged="OnLayoutCanvasSizeChanged" />
+                        </Border>
+                        <TextBlock x:Name="NodesSummaryText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- PANEL 2: Chuột iOS, Góc chết & Phím tắt -->
+            <StackPanel x:Name="MouseIosPanel" Spacing="12" Visibility="Collapsed">
+                <TextBlock x:Name="KvmHeaderText" Text="Điều khiển KVM &amp; Cử chỉ chuột iOS" Style="{StaticResource SettingsSectionHeaderStyle}" />
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2">
+                                <TextBlock x:Name="KvmToggleTitle" Text="Chia sẻ Chuột &amp; Bàn phím 2D (Kênh 8)" Style="{StaticResource BodyTextBlockStyle}" />
+                                <TextBlock x:Name="KvmToggleDesc" Text="Thoát khẩn cấp: Ctrl+Alt+Home hoặc nhấn đúp Scroll Lock." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="KvmToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnKvmSettingsChanged" />
+                        </Grid>
+
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2">
+                                <TextBlock x:Name="QuickJumpTitle" Text="Phím tắt nhảy nhanh chuột sang iPhone (Ctrl+Alt+I)" Style="{StaticResource BodyTextBlockStyle}" />
+                                <TextBlock x:Name="QuickJumpDesc" Text="Nhấn Ctrl+Alt+I bất kỳ lúc nào để chuyển thẳng chuột sang iPhone hoặc thu hồi ngay về PC." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="QuickJumpToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" IsOn="True" Toggled="OnKvmSettingsChanged" />
+                        </Grid>
+
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2">
+                                <TextBlock x:Name="CornerCrossTitle" Text="Cho phép chuyển màn khi chạm góc" Style="{StaticResource BodyTextBlockStyle}" />
+                                <TextBlock x:Name="CornerCrossDesc" Text="Tắt: giữ vùng bảo vệ góc 24 px tránh bấm nhầm nút X / Start. Bật: chạm sát góc vẫn qua màn." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="AllowCornerCrossingToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnKvmSettingsChanged" />
+                        </Grid>
+
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2">
+                                <TextBlock x:Name="SwapCtrlCmdTitle" Text="Đảo Ctrl ↔ Cmd khi điều khiển macOS" Style="{StaticResource BodyTextBlockStyle}" />
+                                <TextBlock x:Name="SwapCtrlCmdDesc" Text="Ánh xạ phím tắt Ctrl trên Windows sang Command trên macOS." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="SwapCtrlCmdToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnKvmSettingsChanged" />
+                        </Grid>
+
+                        <StackPanel Spacing="4">
+                            <TextBlock x:Name="RightClickHeaderText" Text="Hành động khi nhấn Chuột phải trên iPhone:" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            <RadioButtons x:Name="RightClickRadios" MaxColumns="3" SelectionChanged="OnRightClickActionChanged">
+                                <RadioButton Content="Quay lại (Vuốt trái)" Tag="back_swipe" />
+                                <RadioButton Content="Về màn hình chính (Home)" Tag="home" />
+                                <RadioButton Content="Nhấn giữ (Long Press)" Tag="long_press" />
+                            </RadioButtons>
                         </StackPanel>
-                    </Grid>
 
-                    <Border
-                        CornerRadius="8"
-                        BorderThickness="1"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                        Background="{ThemeResource LayerFillColorAltBrush}"
-                        Height="290">
-                        <Canvas x:Name="LayoutCanvas" Background="Transparent" SizeChanged="OnLayoutCanvasSizeChanged" />
-                    </Border>
-                    <TextBlock x:Name="NodesSummaryText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
-                </StackPanel>
-            </Border>
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="180" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="64" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="ScrollSensitivityLabel" Text="Độ mượt cuộn iOS:" VerticalAlignment="Center" />
+                            <Slider
+                                x:Name="ScrollSensitivitySlider"
+                                Grid.Column="1"
+                                Minimum="0.5"
+                                Maximum="3.0"
+                                StepFrequency="0.1"
+                                Value="1.0"
+                                ValueChanged="OnScrollSensitivityChanged" />
+                            <TextBlock x:Name="ScrollSensitivityValueText" Grid.Column="2" Text="1.0x" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                        </Grid>
 
-            <!-- Spatial KVM & Cross-OS File Drag Controls -->
-            <TextBlock x:Name="KvmHeaderText" Text="Spatial KVM &amp; Seamless File Drag" Style="{StaticResource SettingsSectionHeaderStyle}" />
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="12">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2">
-                            <TextBlock x:Name="KvmToggleTitle" Text="Spatial Mouse &amp; Keyboard Sharing (Channel 8)" Style="{StaticResource BodyTextBlockStyle}" />
-                            <TextBlock x:Name="KvmToggleDesc" Text="Fail-safe release: Ctrl+Alt+Home or double Scroll Lock. 500ms disconnect watchdog prevents stuck keys." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
-                        </StackPanel>
-                        <ToggleSwitch x:Name="KvmToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnKvmSettingsChanged" />
-                    </Grid>
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="180" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="64" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="DwellLabelText" Text="Độ trễ giữ cạnh:" VerticalAlignment="Center" />
+                            <Slider
+                                x:Name="DwellSlider"
+                                Grid.Column="1"
+                                Minimum="0"
+                                Maximum="500"
+                                StepFrequency="10"
+                                Value="120"
+                                ValueChanged="OnDwellSliderChanged" />
+                            <TextBlock x:Name="DwellValueText" Grid.Column="2" Text="120 ms" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
 
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2">
-                            <TextBlock x:Name="CornerCrossTitle" Text="Allow screen crossing at corners" Style="{StaticResource BodyTextBlockStyle}" />
-                            <TextBlock x:Name="CornerCrossDesc" Text="Off: keeps a 24 px corner guard so hitting Close X or Start doesn't jump screens. On: touching corners crosses immediately." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
-                        </StackPanel>
-                        <ToggleSwitch x:Name="AllowCornerCrossingToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnKvmSettingsChanged" />
-                    </Grid>
+            <!-- PANEL 3: Kéo thả tệp & Clipboard -->
+            <StackPanel x:Name="DragClipboardPanel" Spacing="12" Visibility="Collapsed">
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2">
+                                <TextBlock x:Name="FileDragToggleTitle" Text="Kéo thả tệp gốc xuyên hệ điều hành (Cạnh 2px + Bulk TLS)" Style="{StaticResource BodyTextBlockStyle}" />
+                                <TextBlock x:Name="FileDragToggleDesc" Text="&lt;= 25 MB truyền ngầm khi chạm cạnh; &gt; 25 MB truyền trực tiếp khi thả + kiểm SHA-256." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="FileDragToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnKvmSettingsChanged" />
+                        </Grid>
+                        <TextBlock x:Name="BulkStatusText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                        <StackPanel x:Name="TransfersListPanel" Spacing="6" />
+                    </StackPanel>
+                </Border>
 
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2">
-                            <TextBlock x:Name="SwapCtrlCmdTitle" Text="Swap Ctrl ↔ Cmd when controlling macOS" Style="{StaticResource BodyTextBlockStyle}" />
-                            <TextBlock x:Name="SwapCtrlCmdDesc" Text="Maps Windows Ctrl+C/V/X/Z/A/S shortcuts naturally to macOS Command shortcuts." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
-                        </StackPanel>
-                        <ToggleSwitch x:Name="SwapCtrlCmdToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnKvmSettingsChanged" />
-                    </Grid>
-
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="64" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="DwellLabelText" Text="Edge dwell delay:" VerticalAlignment="Center" />
-                        <Slider
-                            x:Name="DwellSlider"
-                            Grid.Column="1"
-                            Minimum="0"
-                            Maximum="500"
-                            StepFrequency="10"
-                            Value="120"
-                            ValueChanged="OnDwellSliderChanged" />
-                        <TextBlock x:Name="DwellValueText" Grid.Column="2" Text="120 ms" VerticalAlignment="Center" HorizontalAlignment="Right" />
-                    </Grid>
-
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2">
-                            <TextBlock x:Name="FileDragToggleTitle" Text="Cross-OS Native Seamless File Drag (2px Edge Catcher + Bulk TLS)" Style="{StaticResource BodyTextBlockStyle}" />
-                            <TextBlock x:Name="FileDragToggleDesc" Text="Smart Hybrid: &lt;= 25 MB pre-streams in background; &gt; 25 MB &amp; folders stream on drop with zero temp zip. Always Copy + SHA-256 verified." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
-                        </StackPanel>
-                        <ToggleSwitch x:Name="FileDragToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnKvmSettingsChanged" />
-                    </Grid>
-
-                    <TextBlock x:Name="BulkStatusText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
-                    <StackPanel x:Name="TransfersListPanel" Spacing="6" />
-                </StackPanel>
-            </Border>
-
-            <!-- 4. Shared Clipboard & History -->
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="10">
-                    <TextBlock x:Name="ClipboardHeaderText" Text="Shared Clipboard Mesh (Text + PNG Images)" FontWeight="SemiBold" FontSize="15" />
-
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2">
-                            <TextBlock x:Name="ClipboardToggleTitle" Text="2-Way Shared Clipboard (Anti-Echo 15s Dedupe)" Style="{StaticResource BodyTextBlockStyle}" />
-                            <TextBlock x:Name="ClipboardToggleDesc" Text="Syncs copied text (&lt;= 256 KB) and PNG images (&lt;= 10 MB via Bulk TLS) across Windows, macOS, and iOS." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
-                        </StackPanel>
-                        <ToggleSwitch x:Name="ClipboardToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnClipboardSettingsChanged" />
-                    </Grid>
-
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="ClipboardImagesTitle" Text="Sync Clipboard Images (PNG via Bulk TLS)" VerticalAlignment="Center" Style="{StaticResource BodyTextBlockStyle}" />
-                        <ToggleSwitch x:Name="ClipboardImagesToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnClipboardSettingsChanged" />
-                    </Grid>
-
-                    <StackPanel x:Name="ClipboardHistoryPanel" Spacing="6" />
-                </StackPanel>
-            </Border>
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="10">
+                        <TextBlock x:Name="ClipboardHeaderText" Text="Clipboard dùng chung đa máy (Văn bản + Ảnh PNG)" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2">
+                                <TextBlock x:Name="ClipboardToggleTitle" Text="Đồng bộ Clipboard 2 chiều (Chống vọng 15 giây)" Style="{StaticResource BodyTextBlockStyle}" />
+                                <TextBlock x:Name="ClipboardToggleDesc" Text="Đồng bộ văn bản và ảnh PNG giữa Windows, macOS và iOS." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="ClipboardToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnClipboardSettingsChanged" />
+                        </Grid>
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="ClipboardImagesTitle" Text="Đồng bộ cả ảnh Clipboard (PNG qua Bulk TLS)" VerticalAlignment="Center" Style="{StaticResource BodyTextBlockStyle}" />
+                            <ToggleSwitch x:Name="ClipboardImagesToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Toggled="OnClipboardSettingsChanged" />
+                        </Grid>
+                        <StackPanel x:Name="ClipboardHistoryPanel" Spacing="6" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
         </StackPanel>
     </ds:SettingsPageLayout>
 </Page>

@@ -1,10 +1,19 @@
 #import "BTActivityTableViewController.h"
 #import "BTTheme.h"
+#if BT_BUILD_ROOTED
+#import "../CronDaemon/BTCronCore.h"
+#endif
 
 typedef NS_ENUM(NSInteger, BTActivitySection) {
     BTActivitySectionWorker = 0,
+#if BT_BUILD_ROOTED
+    BTActivitySectionCron = 1,
+    BTActivitySectionNotifications = 2,
+    BTActivitySectionCount = 3
+#else
     BTActivitySectionNotifications = 1,
     BTActivitySectionCount = 2
+#endif
 };
 
 @implementation BTActivityTableViewController {
@@ -12,6 +21,11 @@ typedef NS_ENUM(NSInteger, BTActivitySection) {
     BOOL _memoryPressure;
     NSDictionary *_bufferedStatus;
     NSArray<NSDictionary *> *_events;
+#if BT_BUILD_ROOTED
+    BTCronCore *_cronCore;
+    NSArray<NSDictionary *> *_cronSchedules;
+    NSArray<NSDictionary *> *_cronLogs;
+#endif
 }
 
 - (instancetype)initWithNativeStyle {
@@ -25,6 +39,11 @@ typedef NS_ENUM(NSInteger, BTActivitySection) {
         self.title = @"Activity";
         _events = @[];
         _bufferedStatus = @{};
+#if BT_BUILD_ROOTED
+        _cronCore = [[BTCronCore alloc] init];
+        _cronSchedules = @[];
+        _cronLogs = @[];
+#endif
     }
     return self;
 }
@@ -43,6 +62,31 @@ typedef NS_ENUM(NSInteger, BTActivitySection) {
                                                                              action:@selector(clearTapped)];
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self refreshCronStateAsync];
+}
+
+- (void)refreshCronStateAsync {
+#if BT_BUILD_ROOTED
+    BTCronCore *cron = _cronCore;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSArray<NSDictionary *> *scheds = [cron loadSchedules] ?: @[];
+        NSArray<NSDictionary *> *logs = [cron loadLogsWithLimit:6] ?: @[];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BTActivityTableViewController *strong = weakSelf;
+            if (!strong) return;
+            strong->_cronSchedules = scheds;
+            strong->_cronLogs = logs;
+            if (strong.isViewLoaded) {
+                [strong.tableView reloadData];
+            }
+        });
+    });
+#endif
+}
+
 - (void)clearTapped {
     if (self.onClearHistoryTapped) {
         self.onClearHistoryTapped();
@@ -58,6 +102,7 @@ typedef NS_ENUM(NSInteger, BTActivitySection) {
     _bufferedStatus = bufferedStatus ?: @{};
     _events = events ?: @[];
     self.navigationItem.rightBarButtonItem.enabled = (_events.count > 0);
+    [self refreshCronStateAsync];
     if (self.isViewLoaded) {
         [self.tableView reloadData];
     }
@@ -81,12 +126,21 @@ typedef NS_ENUM(NSInteger, BTActivitySection) {
     if (section == BTActivitySectionWorker) {
         return [self hasActiveJob] ? 2 : 1;
     }
+#if BT_BUILD_ROOTED
+    if (section == BTActivitySectionCron) {
+        return MAX((NSInteger)1, (NSInteger)(_cronSchedules.count + MIN((NSUInteger)3, _cronLogs.count)));
+    }
+#endif
     return MAX((NSInteger)1, (NSInteger)_events.count);
 }
 
 - (nullable NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    return section == BTActivitySectionWorker ? @"Background Worker" : @"Recent Notifications";
+    if (section == BTActivitySectionWorker) return @"Background Worker";
+#if BT_BUILD_ROOTED
+    if (section == BTActivitySectionCron) return @"Cron 24/7 (Trên máy)";
+#endif
+    return @"Recent Notifications";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -123,6 +177,44 @@ typedef NS_ENUM(NSInteger, BTActivitySection) {
         }
         return cell;
     }
+
+#if BT_BUILD_ROOTED
+    if (indexPath.section == BTActivitySectionCron) {
+        if (_cronSchedules.count == 0 && _cronLogs.count == 0) {
+            cell.textLabel.text = @"Chưa có lịch Cron nào";
+            cell.textLabel.textColor = [BTTheme textSecondary];
+            cell.detailTextLabel.text = @"Tạo & đồng bộ từ tab Workers & Cron trên Windows để chạy 24/7.";
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            return cell;
+        }
+        NSUInteger row = (NSUInteger)indexPath.row;
+        if (row < _cronSchedules.count) {
+            NSDictionary *job = _cronSchedules[row];
+            BOOL enabled = ![job[@"enabled"] respondsToSelector:@selector(boolValue)] || [job[@"enabled"] boolValue];
+            NSString *name = [job[@"name"] isKindOfClass:NSString.class] ? job[@"name"] : @"Cron Job";
+            NSString *kind = [job[@"scheduleKind"] isKindOfClass:NSString.class] ? job[@"scheduleKind"] : @"interval";
+            NSString *detail = [kind isEqualToString:@"interval"]
+                ? [NSString stringWithFormat:@"Mỗi %@ phút · %@", job[@"intervalMinutes"] ?: @60, job[@"shellCommand"] ?: @""]
+                : [NSString stringWithFormat:@"%@ %@ · %@", kind, job[@"timeOfDay"] ?: @"03:00", job[@"shellCommand"] ?: @""];
+            cell.textLabel.text = [NSString stringWithFormat:@"%@ %@", enabled ? @"●" : @"○", name];
+            cell.textLabel.textColor = enabled ? [BTTheme textPrimary] : [BTTheme textSecondary];
+            cell.detailTextLabel.text = detail;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        } else {
+            NSUInteger logIdx = row - _cronSchedules.count;
+            NSDictionary *log = (logIdx < _cronLogs.count) ? _cronLogs[logIdx] : @{};
+            NSInteger code = [log[@"exitCode"] integerValue];
+            NSString *name = [log[@"jobName"] isKindOfClass:NSString.class] ? log[@"jobName"] : @"Cron";
+            NSString *when = [log[@"finishedAtUtc"] isKindOfClass:NSString.class] ? log[@"finishedAtUtc"] : @"";
+            NSString *outText = [log[@"stdout"] isKindOfClass:NSString.class] ? log[@"stdout"] : @"";
+            cell.textLabel.text = [NSString stringWithFormat:@"%@ Log: %@ (exit %ld)", code == 0 ? @"✓" : @"✗", name, (long)code];
+            cell.textLabel.textColor = (code == 0) ? [BTTheme accentTeal] : [BTTheme accentRed];
+            cell.detailTextLabel.text = outText.length ? [NSString stringWithFormat:@"%@ · %@", when, outText] : when;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        }
+        return cell;
+    }
+#endif
 
     if (_events.count == 0) {
         cell.textLabel.text = @"No recent notifications";

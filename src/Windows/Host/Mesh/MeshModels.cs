@@ -60,6 +60,9 @@ public sealed record MeshKvmConfig
     public int CornerDeadZonePx { get; set; } = 24;
     public bool AllowCornerCrossing { get; set; }
     public bool SwapCtrlCmdForMac { get; set; } = true;
+    public string RightClickAction { get; set; } = "back_swipe"; // "back_swipe" | "home" | "long_press"
+    public double ScrollSensitivity { get; set; } = 1.0;
+    public bool QuickJumpHotkeyEnabled { get; set; } = true;
     public string? ActiveMasterPcId { get; set; }
     public MeshNodeLayout[] SavedLayout { get; set; } = [];
 }
@@ -74,7 +77,10 @@ public sealed record MeshKvmSettingsRequest(
     int? EdgeDwellMs = null,
     int? CornerDeadZonePx = null,
     bool? SwapCtrlCmdForMac = null,
-    bool? AllowCornerCrossing = null);
+    bool? AllowCornerCrossing = null,
+    string? RightClickAction = null,
+    double? ScrollSensitivity = null,
+    bool? QuickJumpHotkeyEnabled = null);
 
 public sealed record MeshActiveTransferSnapshot(
     string TransferId,
@@ -109,7 +115,10 @@ public sealed record MeshStatusSnapshot(
     BackThread.Transport.MdnsDiscoveredHost[] DiscoveredMasters,
     MeshMasterSummary[] SavedMasters,
     MeshActiveTransferSnapshot[] Transfers,
-    bool AllowCornerCrossing = false);
+    bool AllowCornerCrossing = false,
+    string RightClickAction = "back_swipe",
+    double ScrollSensitivity = 1.0,
+    bool QuickJumpHotkeyEnabled = true);
 
 public sealed record MeshMasterSummary(
     string PcId,

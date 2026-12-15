@@ -21,6 +21,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSArray<NSDictionary *> *)loadSchedules;
 - (NSDictionary<NSString *, NSDictionary *> *)loadState;
 - (NSArray<NSDictionary *> *)loadLogsWithLimit:(NSUInteger)limit;
+- (NSArray<NSDictionary *> *)drainPendingAlerts;
 
 /// Evaluates all enabled schedules at `nowDate` using anti-catchup-storm semantics and executes due jobs.
 /// Returns run logs created during this tick.

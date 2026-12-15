@@ -84,6 +84,12 @@ public sealed partial class MeshKvmPage : Page
         SwapCtrlCmdDesc.Text = L(
             "Maps Windows Ctrl+C/V/X/Z/A/S shortcuts naturally to macOS Command shortcuts.",
             "Tự động ánh xạ tổ hợp Ctrl+C/V/X/Z/A/S trên Windows sang Command trên macOS.");
+        QuickJumpTitle.Text = L("Quick-jump cursor hotkey to iPhone (Ctrl+Alt+I)", "Phím tắt nhảy nhanh chuột sang iPhone (Ctrl+Alt+I)");
+        QuickJumpDesc.Text = L(
+            "Press Ctrl+Alt+I anytime to jump directly to iPhone or immediately release back to PC.",
+            "Nhấn Ctrl+Alt+I bất kỳ lúc nào để chuyển thẳng chuột sang iPhone hoặc thu hồi ngay về PC.");
+        RightClickHeaderText.Text = L("iPhone Right-Click Action:", "Hành động khi nhấn Chuột phải trên iPhone:");
+        ScrollSensitivityLabel.Text = L("iOS Scroll Smoothness:", "Độ mượt cuộn iOS:");
         CornerCrossTitle.Text = L("Allow screen crossing at corners", "Cho phép chuyển màn khi chạm góc");
         CornerCrossDesc.Text = L(
             "Off: keeps a 24 px corner guard so Close X / Start clicks won't jump screens. On: touching corners crosses smoothly.",
@@ -193,6 +199,28 @@ public sealed partial class MeshKvmPage : Page
         await PushKvmSettingsAsync();
     }
 
+    private void OnSectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        string tag = (sender.SelectedItem as SelectorBarItem)?.Tag as string ?? "layout";
+        LayoutPanel.Visibility = tag == "layout" ? Visibility.Visible : Visibility.Collapsed;
+        MouseIosPanel.Visibility = tag == "mouse" ? Visibility.Visible : Visibility.Collapsed;
+        DragClipboardPanel.Visibility = tag == "drag" ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void OnRightClickActionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (suppressEvents) return;
+        await PushKvmSettingsAsync();
+    }
+
+    private async void OnScrollSensitivityChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (ScrollSensitivityValueText is not null)
+            ScrollSensitivityValueText.Text = $"{e.NewValue:0.0}x";
+        if (suppressEvents) return;
+        await PushKvmSettingsAsync();
+    }
+
     private async void OnDwellSliderChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
         if (DwellValueText is not null)
@@ -205,12 +233,16 @@ public sealed partial class MeshKvmPage : Page
     {
         try
         {
+            string rcAction = (RightClickRadios.SelectedItem as RadioButton)?.Tag as string ?? "back_swipe";
             var req = new MeshKvmSettingsDto(
                 KvmEnabled: KvmToggle.IsOn,
                 FileDragEnabled: FileDragToggle.IsOn,
                 EdgeDwellMs: (int)Math.Round(DwellSlider.Value),
                 SwapCtrlCmdForMac: SwapCtrlCmdToggle.IsOn,
-                AllowCornerCrossing: AllowCornerCrossingToggle.IsOn);
+                AllowCornerCrossing: AllowCornerCrossingToggle.IsOn,
+                RightClickAction: rcAction,
+                ScrollSensitivity: Math.Round(ScrollSensitivitySlider.Value, 1),
+                QuickJumpHotkeyEnabled: QuickJumpToggle.IsOn);
             var snap = await daemon.CallAsync(DaemonOperations.MeshKvmSettingsSet, req);
             RenderStatus(snap);
         }
@@ -344,6 +376,13 @@ public sealed partial class MeshKvmPage : Page
             FileDragToggle.IsOn = snap.Bool("fileDragEnabled");
             SwapCtrlCmdToggle.IsOn = snap.Bool("swapCtrlCmdForMac");
             AllowCornerCrossingToggle.IsOn = snap.Bool("allowCornerCrossing");
+            QuickJumpToggle.IsOn = !snap.TryGetProperty("quickJumpHotkeyEnabled", out var qjEl) || qjEl.ValueKind != JsonValueKind.False;
+            string rcAction = snap.Str("rightClickAction", "back_swipe");
+            int rcIdx = rcAction switch { "home" => 1, "long_press" => 2, _ => 0 };
+            RightClickRadios.SelectedIndex = rcIdx;
+            double scrollSens = snap.Num("scrollSensitivity") ?? 1.0;
+            ScrollSensitivitySlider.Value = Math.Clamp(scrollSens, 0.5, 3.0);
+            ScrollSensitivityValueText.Text = $"{ScrollSensitivitySlider.Value:0.0}x";
             int dwellMs = (int)(snap.Num("edgeDwellMs") ?? 120);
             DwellSlider.Value = Math.Clamp(dwellMs, 0, 500);
             DwellValueText.Text = $"{dwellMs} ms";

@@ -11,10 +11,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, nullable) void (^onVolumeChanged)(float value);
 @property(nonatomic, copy, nullable) void (^onOpenMediaVideoTapped)(void);
 @property(nonatomic, copy, nullable) void (^onDismissOverlayTapped)(void);
+@property(nonatomic, copy, nullable) void (^onPinToggleTapped)(void);
 
 - (void)installInSuperview:(UIView *)superview;
 - (void)setExpanded:(BOOL)expanded animated:(BOOL)animated;
 - (void)updateTitle:(NSString *)title artist:(NSString *)artist playing:(BOOL)playing volume:(float)volume;
+- (void)setPinned:(BOOL)pinned;
 
 @end
 

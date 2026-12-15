@@ -6,191 +6,222 @@
     Background="Transparent">
     <ds:SettingsPageLayout
         Title="Workers &amp; iPhone 24/7 Cron"
-        Subtitle="Power profile, compute offload guards, automation rules, and standalone 24/7 iPhone Shell/Cron scheduler.">
+        Subtitle="iPhone 24/7 Shell &amp; Cron Server (độc lập khi tắt laptop), thư viện 9 mẫu, nhật ký thực thi và tải PC.">
         <ds:SettingsPageLayout.HeaderAction>
-            <Button Content="Refresh" Click="OnRefreshClick" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Content="Đồng bộ sang iPhone" Style="{StaticResource AccentButtonStyle}" Click="OnCronSyncClick" />
+                <Button Content="Làm mới" Click="OnRefreshClick" />
+            </StackPanel>
         </ds:SettingsPageLayout.HeaderAction>
         <ds:SettingsPageLayout.BannerContent>
             <InfoBar x:Name="StatusInfoBar" IsOpen="False" IsClosable="True" Severity="Informational" />
         </ds:SettingsPageLayout.BannerContent>
 
-        <StackPanel Spacing="10">
-            <!-- iPhone 24/7 Shell & Cron Server -->
-            <TextBlock Text="iPhone 24/7 Shell &amp; Cron Server (Độc lập khi tắt laptop)" Style="{StaticResource SettingsSectionHeaderStyle}" />
+        <StackPanel Spacing="12">
+            <SelectorBar x:Name="WorkersSelector" SelectionChanged="OnWorkersSectionChanged">
+                <SelectorBarItem x:Name="TabCronJobsItem" Text="Lịch Cron 24/7" IsSelected="True" Tag="cron_jobs" />
+                <SelectorBarItem x:Name="TabCronTemplatesItem" Text="Thư viện 9 mẫu" Tag="cron_templates" />
+                <SelectorBarItem x:Name="TabCronLogsItem" Text="Nhật ký &amp; Thông báo" Tag="cron_logs" />
+                <SelectorBarItem x:Name="TabPcWorkersItem" Text="Tải &amp; Quy tắc PC" Tag="pc_workers" />
+            </SelectorBar>
 
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="10">
+            <!-- TAB 1: Lịch Cron 24/7 & Trình soạn thảo -->
+            <StackPanel x:Name="CronJobsSectionPanel" Spacing="10">
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="10">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="Soạn thảo lịch chạy &amp; Ký SHA-256" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            <TextBlock x:Name="CronSyncStatusText" Text="Đang kiểm tra trạng thái đồng bộ Cron..." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="2*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="90" />
+                                <ColumnDefinition Width="90" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="CronNameBox" Header="Tên tác vụ" PlaceholderText="Ví dụ: Check CI GitHub mỗi giờ" />
+                            <ComboBox x:Name="CronKindCombo" Grid.Column="1" Header="Loại lịch" HorizontalAlignment="Stretch" SelectedIndex="0">
+                                <ComboBoxItem Content="Mỗi N phút" Tag="interval" />
+                                <ComboBoxItem Content="Hàng ngày" Tag="daily" />
+                                <ComboBoxItem Content="Hàng tuần" Tag="weekly" />
+                                <ComboBoxItem Content="Hàng tháng" Tag="monthly" />
+                                <ComboBoxItem Content="Chạy 1 lần" Tag="once" />
+                            </ComboBox>
+                            <TextBox x:Name="CronIntervalBox" Grid.Column="2" Header="Phút" Text="60" />
+                            <TextBox x:Name="CronTimeBox" Grid.Column="3" Header="Giờ (HH:mm)" Text="03:00" />
+                            <ComboBox x:Name="CronPolicyCombo" Grid.Column="4" Header="Chính sách bỏ lỡ" HorizontalAlignment="Stretch" SelectedIndex="0">
+                                <ComboBoxItem Content="Chạy 1 lần mới nhất" Tag="run_latest_once" />
+                                <ComboBoxItem Content="Bỏ qua lần lỡ" Tag="skip" />
+                                <ComboBoxItem Content="Trong 15 phút" Tag="grace_window" />
+                            </ComboBox>
+                        </Grid>
+
+                        <TextBox
+                            x:Name="CronCommandBox"
+                            Header="Lệnh Shell (/bin/sh trên iPhone — ký SHA-256 tự động khi lưu)"
+                            AcceptsReturn="True"
+                            TextWrapping="Wrap"
+                            MinHeight="72"
+                            FontFamily="Consolas"
+                            PlaceholderText="echo 'Hello from iPhone 24/7 cron'; uptime" />
+
+                        <StackPanel Orientation="Horizontal" Spacing="16">
+                            <CheckBox x:Name="CronEnabledCheck" Content="Bật lịch chạy" IsChecked="True" />
+                            <CheckBox x:Name="CronNotifyErrorCheck" Content="Báo khi lỗi" IsChecked="True" />
+                            <CheckBox x:Name="CronNotifyFinishCheck" Content="Báo mỗi lần chạy xong" IsChecked="False" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="Lưu &amp; Ký SHA-256" Style="{StaticResource AccentButtonStyle}" Click="OnCronSaveClick" />
+                            <Button Content="Tạo mới" Click="OnCronResetEditorClick" />
+                            <Button Content="Đồng bộ sang iPhone" Click="OnCronSyncClick" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="Danh sách tác vụ đã lưu &amp; Chạy thử ngay" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <StackPanel x:Name="CronJobsPanel" Spacing="8" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- TAB 2: Thư viện 9 mẫu (3 nhóm) -->
+            <StackPanel x:Name="CronTemplatesSectionPanel" Spacing="10" Visibility="Collapsed">
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="10">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="Chọn nhanh từ thư viện 3 bộ mẫu (Mạng/Web · Media/Dev · Bảo trì iOS)" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            <TextBlock Text="Chọn mẫu bên dưới hoặc dùng danh sách thẻ để nạp thẳng vào trình soạn thảo." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="CronTemplateCombo" HorizontalAlignment="Stretch" SelectionChanged="OnTemplateSelectionChanged" />
+                            <Button Grid.Column="1" Content="Nạp mẫu này" Style="{StaticResource AccentButtonStyle}" Click="OnLoadTemplateClick" />
+                        </Grid>
+                        <TextBlock x:Name="CronTemplateDescText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel x:Name="CronTemplatesCatalogPanel" Spacing="8" />
+                </Border>
+            </StackPanel>
+
+            <!-- TAB 3: Nhật ký & Thông báo tồn đọng -->
+            <StackPanel x:Name="CronLogsSectionPanel" Spacing="10" Visibility="Collapsed">
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="8">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="Tải log từ iPhone" Style="{StaticResource AccentButtonStyle}" Click="OnCronFetchLogsClick" />
+                            <Button Content="Kéo thông báo tồn đọng" Click="OnCronDrainAlertsClick" />
+                        </StackPanel>
+                        <TextBlock Text="Kết quả chạy thử &amp; Nhật ký gần nhất" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <TextBlock x:Name="CronLiveOutputText" Text="Bấm 'Chạy thử ngay' hoặc 'Tải log từ iPhone' để xem stdout/stderr." FontFamily="Consolas" FontSize="12" IsTextSelectionEnabled="True" TextWrapping="Wrap" />
+                        <StackPanel x:Name="CronLogsPanel" Spacing="6" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- TAB 4: Tải & Quy tắc PC -->
+            <StackPanel x:Name="PcWorkersSectionPanel" Spacing="10" Visibility="Collapsed">
+                <TextBlock Text="Power &amp; compute offload" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="Power profile" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="Balances background sampling, offload eligibility, and power usage on this PC." Style="{StaticResource SettingsDescriptionStyle}" />
+                        </StackPanel>
+                        <ComboBox
+                            x:Name="PowerProfileCombo"
+                            Grid.Column="1"
+                            MinWidth="140"
+                            MaxWidth="170"
+                            VerticalAlignment="Center"
+                            SelectionChanged="OnPowerProfileChanged">
+                            <ComboBoxItem Content="Eco" Tag="Eco" />
+                            <ComboBoxItem Content="Balanced" Tag="Balanced" />
+                            <ComboBoxItem Content="Performance" Tag="Performance" />
+                        </ComboBox>
+                    </Grid>
+                </Border>
+
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
                     <StackPanel Spacing="2">
-                        <TextBlock Text="Thư viện 3 bộ mẫu tác vụ sẵn có (Mạng/Web · Media/Dev · Bảo trì iOS)" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                        <TextBlock x:Name="CronSyncStatusText" Text="Đang kiểm tra trạng thái đồng bộ Cron..." Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
+                        <TextBlock Text="iPhone compute eligibility" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
+                        <TextBlock x:Name="OffloadSummaryText" Text="Loading offload status…" Style="{StaticResource SettingsDescriptionStyle}" />
                     </StackPanel>
+                </Border>
 
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <ComboBox x:Name="CronTemplateCombo" HorizontalAlignment="Stretch" SelectionChanged="OnTemplateSelectionChanged" />
-                        <Button Grid.Column="1" Content="Nạp mẫu" Click="OnLoadTemplateClick" />
-                        <Button Grid.Column="2" Content="Đồng bộ sang iPhone" Style="{StaticResource AccentButtonStyle}" Click="OnCronSyncClick" />
-                    </Grid>
-                    <TextBlock x:Name="CronTemplateDescText" Style="{StaticResource SettingsDescriptionStyle}" TextWrapping="Wrap" />
-
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="2*" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="90" />
-                            <ColumnDefinition Width="90" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <TextBox x:Name="CronNameBox" Header="Tên tác vụ" PlaceholderText="Ví dụ: Check CI GitHub mỗi giờ" />
-                        <ComboBox x:Name="CronKindCombo" Grid.Column="1" Header="Loại lịch" HorizontalAlignment="Stretch" SelectedIndex="0">
-                            <ComboBoxItem Content="Mỗi N phút" Tag="interval" />
-                            <ComboBoxItem Content="Hàng ngày" Tag="daily" />
-                            <ComboBoxItem Content="Hàng tuần" Tag="weekly" />
-                            <ComboBoxItem Content="Hàng tháng" Tag="monthly" />
-                            <ComboBoxItem Content="Chạy 1 lần" Tag="once" />
-                        </ComboBox>
-                        <TextBox x:Name="CronIntervalBox" Grid.Column="2" Header="Phút" Text="60" />
-                        <TextBox x:Name="CronTimeBox" Grid.Column="3" Header="Giờ (HH:mm)" Text="03:00" />
-                        <ComboBox x:Name="CronPolicyCombo" Grid.Column="4" Header="Chính sách bỏ lỡ" HorizontalAlignment="Stretch" SelectedIndex="0">
-                            <ComboBoxItem Content="Chạy 1 lần mới nhất" Tag="run_latest_once" />
-                            <ComboBoxItem Content="Bỏ qua lần lỡ" Tag="skip" />
-                            <ComboBoxItem Content="Trong 15 phút" Tag="grace_window" />
-                        </ComboBox>
-                    </Grid>
-
-                    <TextBox
-                        x:Name="CronCommandBox"
-                        Header="Lệnh Shell (/bin/sh trên iPhone — ký SHA-256 tự động khi lưu)"
-                        AcceptsReturn="True"
-                        TextWrapping="Wrap"
-                        MinHeight="72"
-                        FontFamily="Consolas"
-                        PlaceholderText="echo 'Hello from iPhone 24/7 cron'; uptime" />
-
-                    <StackPanel Orientation="Horizontal" Spacing="16">
-                        <CheckBox x:Name="CronEnabledCheck" Content="Bật lịch chạy" IsChecked="True" />
-                        <CheckBox x:Name="CronNotifyErrorCheck" Content="Báo khi lỗi" IsChecked="True" />
-                        <CheckBox x:Name="CronNotifyFinishCheck" Content="Báo mỗi lần chạy xong" IsChecked="False" />
+                <Expander
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    Header="Offload decision evaluator">
+                    <StackPanel Spacing="10" Padding="4,6">
+                        <TextBlock Text="Test whether a sample worker job would run locally or offload to iPhone." Style="{StaticResource SettingsDescriptionStyle}" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="96" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="JobKindBox" HorizontalAlignment="Stretch" SelectedIndex="0">
+                                <ComboBoxItem Content="ocr.extract" />
+                                <ComboBoxItem Content="media.transcode" />
+                                <ComboBoxItem Content="audio.classify" />
+                            </ComboBox>
+                            <TextBox x:Name="PayloadMbBox" Grid.Column="1" Text="4.0" PlaceholderText="MB" />
+                            <Button Grid.Column="2" Content="Evaluate" Click="OnEvaluateClick" />
+                        </Grid>
+                        <TextBlock x:Name="EvalResultText" Style="{StaticResource SettingsDescriptionStyle}" />
                     </StackPanel>
+                </Expander>
 
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button Content="Lưu &amp; Ký SHA-256" Style="{StaticResource AccentButtonStyle}" Click="OnCronSaveClick" />
-                        <Button Content="Tạo mới" Click="OnCronResetEditorClick" />
-                        <Button Content="Tải log từ iPhone" Click="OnCronFetchLogsClick" />
+                <TextBlock Text="Automation rules &amp; charge guard" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
+                    <StackPanel Spacing="10">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="Automation rules" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
+                            <TextBlock x:Name="RulesSummaryText" Text="Loading rules…" Style="{StaticResource SettingsDescriptionStyle}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="Pause 60 min" Click="OnPauseRulesClick" />
+                            <Button Content="Resume" Click="OnResumeRulesClick" />
+                        </StackPanel>
                     </StackPanel>
-                </StackPanel>
-            </Border>
+                </Border>
 
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="8">
-                    <TextBlock Text="Danh sách tác vụ đã lưu &amp; Chạy thử ngay" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                    <StackPanel x:Name="CronJobsPanel" Spacing="8" />
-                </StackPanel>
-            </Border>
-
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="6">
-                    <TextBlock Text="Kết quả chạy thử &amp; Nhật ký từ iPhone" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                    <TextBlock x:Name="CronLiveOutputText" Text="Bấm 'Chạy thử ngay' hoặc 'Tải log từ iPhone' để xem stdout/stderr." FontFamily="Consolas" FontSize="12" IsTextSelectionEnabled="True" TextWrapping="Wrap" />
-                    <StackPanel x:Name="CronLogsPanel" Spacing="6" />
-                </StackPanel>
-            </Border>
-
-            <!-- Existing Power & Compute Offload -->
-            <TextBlock Text="Power &amp; compute offload" Style="{StaticResource SettingsSectionHeaderStyle}" />
-
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Spacing="2" VerticalAlignment="Center">
-                        <TextBlock Text="Power profile" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="Balances background sampling, offload eligibility, and power usage on this PC." Style="{StaticResource SettingsDescriptionStyle}" />
-                    </StackPanel>
-                    <ComboBox
-                        x:Name="PowerProfileCombo"
-                        Grid.Column="1"
-                        MinWidth="140"
-                        MaxWidth="170"
-                        VerticalAlignment="Center"
-                        SelectionChanged="OnPowerProfileChanged">
-                        <ComboBoxItem Content="Eco" Tag="Eco" />
-                        <ComboBoxItem Content="Balanced" Tag="Balanced" />
-                        <ComboBoxItem Content="Performance" Tag="Performance" />
-                    </ComboBox>
-                </Grid>
-            </Border>
-
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="2">
-                    <TextBlock Text="iPhone compute eligibility" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                    <TextBlock x:Name="OffloadSummaryText" Text="Loading offload status…" Style="{StaticResource SettingsDescriptionStyle}" />
-                </StackPanel>
-            </Border>
-
-            <Expander
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Stretch"
-                Header="Offload decision evaluator">
-                <StackPanel Spacing="10" Padding="4,6">
-                    <TextBlock Text="Test whether a sample worker job would run locally or offload to iPhone." Style="{StaticResource SettingsDescriptionStyle}" />
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="96" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <ComboBox x:Name="JobKindBox" HorizontalAlignment="Stretch" SelectedIndex="0">
-                            <ComboBoxItem Content="ocr.extract" />
-                            <ComboBoxItem Content="media.transcode" />
-                            <ComboBoxItem Content="audio.classify" />
-                        </ComboBox>
-                        <TextBox x:Name="PayloadMbBox" Grid.Column="1" Text="4.0" PlaceholderText="MB" />
-                        <Button Grid.Column="2" Content="Evaluate" Click="OnEvaluateClick" />
-                    </Grid>
-                    <TextBlock x:Name="EvalResultText" Style="{StaticResource SettingsDescriptionStyle}" />
-                </StackPanel>
-            </Expander>
-
-            <TextBlock Text="Automation rules &amp; charge guard" Style="{StaticResource SettingsSectionHeaderStyle}" />
-
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="10">
+                <Border Style="{StaticResource SettingsRowBorderStyle}">
                     <StackPanel Spacing="2">
-                        <TextBlock Text="Automation rules" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                        <TextBlock x:Name="RulesSummaryText" Text="Loading rules…" Style="{StaticResource SettingsDescriptionStyle}" />
+                        <TextBlock Text="Charge Guard" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
+                        <TextBlock x:Name="ChargeGuardText" Text="Loading Charge Guard status…" Style="{StaticResource SettingsDescriptionStyle}" />
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button Content="Pause 60 min" Click="OnPauseRulesClick" />
-                        <Button Content="Resume" Click="OnResumeRulesClick" />
+                </Border>
+
+                <TextBlock Text="System monitors" Style="{StaticResource SettingsSectionHeaderStyle}" />
+
+                <Expander
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    Header="GPU &amp; developer environment telemetry">
+                    <StackPanel Spacing="6" Padding="4,6">
+                        <TextBlock x:Name="GpuSummaryText" Text="Checking GPU telemetry…" Style="{StaticResource SettingsDescriptionStyle}" />
+                        <TextBlock x:Name="DevSummaryText" Text="Checking dev environment…" Style="{StaticResource SettingsDescriptionStyle}" />
                     </StackPanel>
-                </StackPanel>
-            </Border>
-
-            <Border Style="{StaticResource SettingsRowBorderStyle}">
-                <StackPanel Spacing="2">
-                    <TextBlock Text="Charge Guard" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
-                    <TextBlock x:Name="ChargeGuardText" Text="Loading Charge Guard status…" Style="{StaticResource SettingsDescriptionStyle}" />
-                </StackPanel>
-            </Border>
-
-            <TextBlock Text="System monitors" Style="{StaticResource SettingsSectionHeaderStyle}" />
-
-            <Expander
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Stretch"
-                Header="GPU &amp; developer environment telemetry">
-                <StackPanel Spacing="6" Padding="4,6">
-                    <TextBlock x:Name="GpuSummaryText" Text="Checking GPU telemetry…" Style="{StaticResource SettingsDescriptionStyle}" />
-                    <TextBlock x:Name="DevSummaryText" Text="Checking dev environment…" Style="{StaticResource SettingsDescriptionStyle}" />
-                </StackPanel>
-            </Expander>
+                </Expander>
+            </StackPanel>
         </StackPanel>
     </ds:SettingsPageLayout>
 </Page>
